@@ -399,8 +399,74 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   html[data-theme="dark"] .theme-toggle .ico-sun{display:block}
   html[data-theme="dark"] .theme-toggle .ico-moon{display:none}
   html[data-theme="dark"] .theme-toggle:hover{border-color:rgba(255,106,61,.42)}
+  .chart{touch-action:pan-y}
+  @media (max-width:900px), (hover:none) and (pointer:coarse){
+    html,body{scrollbar-width:none;-ms-overflow-style:none}
+    html::-webkit-scrollbar,body::-webkit-scrollbar{display:none;width:0;height:0}
+    .cmp-list{scrollbar-width:none;-ms-overflow-style:none}
+    .cmp-list::-webkit-scrollbar{display:none;width:0;height:0}
+  }
+  @media (min-width:901px){
+    .wrap.wide .dtop{padding-right:48px}
+  }
+  @media (max-width:1290px) and (min-width:901px){
+    .dtop{padding-right:48px}
+  }
   @media (max-width:900px){
-    .theme-toggle{top:10px;right:10px;width:36px;height:36px}
+    .theme-toggle{position:absolute;top:10px;right:10px;width:36px;height:36px}
+    .dtop{display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;gap:8px;margin:0 2px 12px}
+    .dtop .back{justify-self:start;min-height:36px}
+    .dtop .seg{justify-self:center;max-width:100%}
+    .rank-tr.row:hover{background:transparent}
+    .rank-tr.row:hover::before{opacity:0}
+    .rank-tr.row:hover .rkno,.rank-tr.row:hover .av{transform:none}
+    .rank-tr.row:active{background:var(--surface-2)}
+    .rank-tr.row:active::before{opacity:1}
+    .cmp-search{height:40px;font-size:16px}
+    .cmp-opt{padding:9px 9px;min-height:44px}
+    .cmp-remove{width:28px;height:28px;font-size:17px}
+    .cmp-pill,.cmp-btn{height:36px}
+    .chtip{max-width:calc(100% - 8px)}
+    .chtip .trow .tn{max-width:118px}
+    .chtip .trow .tv{padding-left:10px}
+  }
+  @media (max-width:560px){
+    .dctl{gap:10px}
+    .cmp-pill .nm{max-width:112px}
+  }
+  @media (max-width:380px){
+    .wrap{padding:0 6px 32px}
+    .controls{gap:8px 8px;padding:12px 0 8px}
+    .seg button{padding:8px 15px;font-size:12.5px}
+    .seg.seg-country button{padding:8px 9px;font-size:11.5px}
+    .dtop .seg button{padding:7px 9px;font-size:11.5px}
+    .table{border-radius:20px}
+    .rank-tr{grid-template-columns:34px minmax(0,1fr) auto;column-gap:8px}
+    .row,.skel-row{padding:12px 10px}
+    .rkno{min-width:32px;height:32px;font-size:13.5px;padding:0 5px}
+    .gm{gap:8px}
+    .av{width:36px;height:36px;border-radius:11px}
+    .av .fb{font-size:14px}
+    .gname{font-size:13px;gap:5px}
+    .u-date{font-size:12.5px}
+    .u-aged{font-size:10.5px;padding:2px 6px;gap:4px}
+    .dcard{padding:14px 12px 10px}
+    .dhead{gap:12px}
+    .av.big{width:60px;height:60px;border-radius:17px}
+    .av.big .fb{font-size:23px}
+    .dname{font-size:19px;flex-wrap:wrap;overflow-wrap:anywhere}
+    .dsub{font-size:12px}
+    .dstats{gap:6px;margin-top:12px}
+    .stat{padding:6px 8px;font-size:11.5px;gap:5px}
+    .stat strong{font-size:12.5px}
+    .stat .u-aged{font-size:11px}
+    .chips{max-width:100%;gap:2px;padding:3px}
+    .chip{padding:6px 8px;font-size:11.5px}
+    .cmp-actions{gap:6px}
+    .cmp-pill{font-size:12px}
+    .cmp-pill .nm{max-width:104px}
+    .chartbox{border-radius:18px}
+    .cmp-list{max-height:240px}
   }
 </style>
 </head>
@@ -729,6 +795,17 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     });
     return out;
   }
+  function thinLabelIdx(set, vals, n, maxLabels){
+    if (!set || set.size <= maxLabels) return set;
+    const bucket = Math.ceil(n / maxLabels);
+    const best = new Map();
+    set.forEach(i=>{
+      const k = Math.floor(i / bucket);
+      const cur = best.get(k);
+      if (cur == null || (vals[i] != null && (vals[cur] == null || vals[i] < vals[cur]))) best.set(k, i);
+    });
+    return new Set(best.values());
+  }
   function drawChart(){
     const box = document.getElementById('chart');
     if (!box) return;
@@ -775,10 +852,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const updRGB = dark ? '91,155,255' : '37,99,235';
     const updStroke = dark ? '#5b9bff' : '#2563eb';
     const focusStroke = dark ? 'rgba(255,255,255,.26)' : 'rgba(20,24,31,.24)';
-    const W = Math.max(320, box.clientWidth || 900);
+    const W = Math.max(220, Math.floor(box.clientWidth || 900));
     const H = Math.max(360, Math.round(box.getBoundingClientRect().height || (W < 560 ? 500 : 680)));
     const showUpdText = dt.range !== 'year';
-    const ml = 58, mr = 30, mb = 42;
+    const narrow = W < 320;
+    const ml = narrow ? 42 : 58, mr = narrow ? 18 : 30, mb = 42;
     const mt = dt.range === 'year' ? 30 : (dt.range === '3m' ? 58 : 44);
     const iw = W - ml - mr, ih = H - mt - mb;
     let maxRank = 0;
@@ -804,7 +882,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     // x 轴日期刻度（按可用宽度控制密度，窄屏自动减少避免重叠）
     let xlab = '';
     const xi = [];
-    const maxXLabels = Math.max(4, Math.min(12, Math.floor(W / 145)));
+    const maxXLabels = W < 260 ? 2 : (W < 330 ? 3 : Math.max(4, Math.min(12, Math.floor(W / 145))));
     if (n <= maxXLabels){ for (let i=0;i<n;i++) xi.push(i); }
     else { for (let k=0;k<maxXLabels;k++) xi.push(Math.round(k * (n - 1) / (maxXLabels - 1))); }
     const seenXi = new Set();
@@ -828,7 +906,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
 
     // 哪些点要直接显示名次数字：近一周/近一个月全部显示；近三个月/近一年按更新节点分段，每个区间只标排名最高的点（名次数值最小）
     const labelIdx = computeLabelIdx(pts.map(p=> p.v), updIdxs);
+    const labelCap = Math.max(4, Math.min(8, Math.floor(iw / 38)));
     const showDots = n <= 62;
+    const mainLabelIdx = (W < 480 && n > 10) ? thinLabelIdx(labelIdx, pts.map(p=>p.v), n, labelCap) : labelIdx;
     let mainPath = '', mainDots = '', cmpPaths = '', cmpDots = '', labels = '';
     let penMain = false;
     const mainLabelY = new Map();
@@ -852,7 +932,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       mainPath += (penMain ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1) + ' ';
       penMain = true;
       if (showDots) mainDots += '<circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="3.6" fill="'+COLOR+'" stroke="'+dotStroke+'" stroke-width="1.8"></circle>';
-      if (labelIdx.has(i)){
+      if (mainLabelIdx.has(i)){
         const above = (y - mt) >= 20;
         const ly = above ? y - 11 : y + 19;
         mainLabelY.set(i, ly);
@@ -862,9 +942,10 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       }
     });
     activeComps.forEach(c=>{
-      const cLabelIdx = activeComps.length === 1
+      let cLabelIdx = activeComps.length === 1
         ? computeLabelIdx(c.vals, updIdxs)
         : computeLabelIdx(c.vals, updIdxs, true);
+      if (W < 480 && n > 10) cLabelIdx = thinLabelIdx(cLabelIdx, c.vals, n, labelCap);
       let cPath = '', cDots = '', penCmp = false;
       c.vals.forEach((cv, i)=>{
         if (cv == null){ penCmp = false; return; }
@@ -980,11 +1061,19 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     }
     hit.addEventListener('pointermove', ev=> showTipAt(ev.clientX));
     hit.addEventListener('pointerdown', ev=> showTipAt(ev.clientX));
-    hit.addEventListener('pointerleave', function(){
-      focus.style.display = 'none';
-      tip.style.display = 'none';
-    });
+    hit.addEventListener('pointerleave', ev=>{ if (ev.pointerType !== 'touch') hideChartTip(); });
+    hit.addEventListener('pointercancel', hideChartTip);
   }
+  function hideChartTip(){
+    const focus = document.getElementById('chFocus');
+    const tip = document.getElementById('chtip');
+    if (focus) focus.style.display = 'none';
+    if (tip) tip.style.display = 'none';
+  }
+  document.addEventListener('pointerdown', e=>{
+    if (e.target && e.target.closest && e.target.closest('#chHit')) return;
+    hideChartTip();
+  }, true);
 
   /* ===== 渲染入口 ===== */
   function render(){
