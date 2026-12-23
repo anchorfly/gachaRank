@@ -549,14 +549,18 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   }
   function devLabel(dev){ return (dev || state.device) === 'iphone' ? 'iPhone' : 'iPad'; }
   function chartLabel(){ return state.chart === 'game' ? '游戏总榜' : 'iOS 总榜'; }
-  function countrySegHtml(id){
+  function countrySegHtml(id, includeAll, selected){
+    const opts = includeAll ? [['all','所有']].concat(COUNTRIES) : COUNTRIES;
+    const cur = selected || curCountry();
     return '<div class="seg seg-country" id="'+id+'">'+
-      COUNTRIES.map(c=>'<button type="button" data-country="'+c[0]+'"'+(curCountry()===c[0]?' class="on"':'')+'>'+c[1]+'</button>').join('')+
+      opts.map(c=>'<button type="button" data-country="'+c[0]+'"'+(cur===c[0]?' class="on"':'')+'>'+c[1]+'</button>').join('')+
       '</div>';
   }
   function syncSegs(){
     document.querySelectorAll('#chartSeg button').forEach(b=> b.classList.toggle('on', b.dataset.chart === state.chart));
-    document.querySelectorAll('#countrySeg button, #dCountry button').forEach(b=> b.classList.toggle('on', b.dataset.country === curCountry()));
+    document.querySelectorAll('#countrySeg button').forEach(b=> b.classList.toggle('on', b.dataset.country === curCountry()));
+    const dc = (state.view === 'detail' && state.detail) ? (state.detail.country || curCountry()) : curCountry();
+    document.querySelectorAll('#dCountry button').forEach(b=> b.classList.toggle('on', b.dataset.country === dc));
   }
   function rankField(chart){ return chart === 'game' ? 'game' : 'ios'; }
   function rankList(chart){
@@ -688,7 +692,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const g = findGame(dt.id);
     const platformLabel = devLabel(dt.platform);
     if (!g){
-      return '<div class="detail"><div class="dtop"><a class="back" href="#/">← 返回榜单</a>'+countrySegHtml('dCountry')+'</div>'+
+      return '<div class="detail"><div class="dtop"><a class="back" href="#/">← 返回榜单</a>'+countrySegHtml('dCountry', true, dt.country || curCountry())+'</div>'+
         '<div class="table"><div class="empty"><b>找不到这款游戏</b>它可能不在当前收录的二游名单中</div></div></div>';
     }
     const rks = detailGameRanks(dt.id, dt.platform);
@@ -699,26 +703,29 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       '<span class="stat"><span class="sl">游戏总榜</span><strong class="rk">'+(rks.game!=null?'#'+rks.game:'未上榜')+'</strong></span>'+
       '</div>';
     const cmps = dt.cmps || [];
-    let cmpHtml = '<div class="cmp-actions">';
-    cmps.forEach(c=>{
-      const cg = findGame(c.id);
-      if (!cg) return;
-      cmpHtml += '<span class="cmp-pill'+(c.error?' err':'')+'"'+(c.error?' title="'+esc(c.error)+'"':'')+'>'+
-        avatarHtml(cg,'cmp-av')+'<span class="nm">'+esc(cg.name)+'</span>'+
-        (c.error ? '<button type="button" class="cmp-retry" data-cmp-id="'+esc(c.id)+'">重试</button>' : '')+
-        '<button type="button" class="cmp-remove" data-cmp-id="'+esc(c.id)+'" aria-label="取消对比">×</button></span>';
-    });
-    if (cmps.length < MAX_CMPS){
-      cmpHtml += '<button class="btn cmp-btn" type="button" id="cmpBtn">'+(cmps.length?'＋ 添加':'＋ 对比')+'</button>';
+    let cmpHtml = '';
+    if (dt.country !== 'all'){
+      cmpHtml = '<div class="cmp-actions">';
+      cmps.forEach(c=>{
+        const cg = findGame(c.id);
+        if (!cg) return;
+        cmpHtml += '<span class="cmp-pill'+(c.error?' err':'')+'"'+(c.error?' title="'+esc(c.error)+'"':'')+'>'+
+          avatarHtml(cg,'cmp-av')+'<span class="nm">'+esc(cg.name)+'</span>'+
+          (c.error ? '<button type="button" class="cmp-retry" data-cmp-id="'+esc(c.id)+'">重试</button>' : '')+
+          '<button type="button" class="cmp-remove" data-cmp-id="'+esc(c.id)+'" aria-label="取消对比">×</button></span>';
+      });
+      if (cmps.length < MAX_CMPS){
+        cmpHtml += '<button class="btn cmp-btn" type="button" id="cmpBtn">'+(cmps.length?'＋ 添加':'＋ 对比')+'</button>';
+      }
+      cmpHtml += '</div><div class="cmp-host" id="dPickerHost">'+(dt.pickerOpen?cmpPickerHtml(dt):'')+'</div>';
     }
-    cmpHtml += '</div>';
-    let html = '<div class="detail"><div class="dtop"><a class="back" href="#/">← 返回榜单</a>'+countrySegHtml('dCountry')+'</div>'+
+    let html = '<div class="detail"><div class="dtop"><a class="back" href="#/">← 返回榜单</a>'+countrySegHtml('dCountry', true, dt.country || curCountry())+'</div>'+
       '<div class="dcard"><div class="dhead">'+avatarHtml(g,'big')+
       '<div class="dinfo"><div class="dname">'+esc(g.name)+gameTag(g)+'</div>'+
       statsHtml+'</div></div>'+
       '<div class="dctl"><div class="chips" id="dRange">'+
       [['week','近一周'],['month','近一个月'],['3m','近三个月'],['year','近一年']].map(x=>'<button type="button" class="chip'+(dt.range===x[0]?' on':'')+'" data-range="'+x[0]+'">'+x[1]+'</button>').join('')+
-      '</div>'+cmpHtml+'<div class="cmp-host" id="dPickerHost">'+(dt.pickerOpen?cmpPickerHtml(dt):'')+'</div></div>'+
+      '</div>'+cmpHtml+'</div>'+
       '<div id="dBody">';
     if (dt.loading){
       html += renderChartSkeleton();
@@ -806,6 +813,224 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     });
     return new Set(best.values());
   }
+  function drawAllCountriesChart(box, dt, legendEl){
+    const d = dt.data || {};
+    const byCountry = d.by_country || d.byCountry || {};
+    const dark = isDark();
+    const colors = dark
+      ? {cn:'#ff7a45', jp:'#5aa9ff', kr:'#c084fc', tw:'#34d399', us:'#f472b6'}
+      : {cn:'#f4511e', jp:'#2563eb', kr:'#7c3aed', tw:'#0b8f7b', us:'#db2777'};
+    const entries = [];
+    COUNTRIES.forEach(c=>{
+      const code = c[0], label = c[1];
+      const cd = byCountry[code];
+      if (!cd || !cd.ok) return;
+      const picked = pickRankSeries(cd, code);
+      if (!picked) return;
+      entries.push({code: code, label: label, picked: picked, pts: picked.pts, color: colors[code] || '#ff6a3d'});
+    });
+    if (!entries.length){
+      box.innerHTML = '<div class="chempty">暂无排名趋势数据</div>';
+      if (legendEl) legendEl.innerHTML = '';
+      return;
+    }
+    // 以所有地区出现过的日期并集作为统一横轴
+    const dateMap = new Map();
+    entries.forEach(e=> e.pts.forEach(p=>{
+      const k = fmtFullDate(p.ts);
+      if (!dateMap.has(k)) dateMap.set(k, p.ts);
+    }));
+    const dates = Array.from(dateMap.keys()).sort();
+    const pts = dates.map(ds=> ({ts: dateMap.get(ds)}));
+    const n = pts.length;
+    entries.forEach(e=>{
+      const m = new Map();
+      e.pts.forEach(p=> m.set(fmtFullDate(p.ts), p.v));
+      e.vals = dates.map(ds=>{
+        const v = m.get(ds);
+        return (typeof v === 'number' && v > 0) ? v : null;
+      });
+    });
+    const gNow = findGame(dt.id) || {};
+    const dotStroke = dark ? '#151b24' : '#fffdf9';
+    const gridStrong = dark ? 'rgba(255,255,255,.26)' : 'rgba(20,24,31,.22)';
+    const gridSoft = dark ? 'rgba(255,255,255,.11)' : 'rgba(20,24,31,.09)';
+    const updRGB = dark ? '91,155,255' : '37,99,235';
+    const focusStroke = dark ? 'rgba(255,255,255,.26)' : 'rgba(20,24,31,.24)';
+    const W = Math.max(220, Math.floor(box.clientWidth || 900));
+    const H = Math.max(360, Math.round(box.getBoundingClientRect().height || (W < 560 ? 500 : 680)));
+    const showUpdText = dt.range !== 'year';
+    const narrow = W < 320;
+    const ml = narrow ? 42 : 58, mr = narrow ? 18 : 30, mb = 42;
+    const mt = dt.range === 'year' ? 30 : (dt.range === '3m' ? 58 : 44);
+    const iw = W - ml - mr, ih = H - mt - mb;
+    let maxRank = 0;
+    entries.forEach(e=> e.vals.forEach(v=>{ if (v != null && v > maxRank) maxRank = v; }));
+    const yMax = niceRankMax(Math.max(maxRank, 10));
+    const xAt = i => n === 1 ? ml + iw / 2 : ml + iw * i / (n - 1);
+    const yAt = r => mt + ih * (r - 1) / (yMax - 1);
+
+    let grid = '';
+    let ticks;
+    const tickSets = {'5':[1,3,5], '10':[1,5,10], '20':[1,5,10,15,20], '30':[1,10,20,30],
+      '50':[1,10,20,30,40,50], '100':[1,20,40,60,80,100]};
+    if (tickSets[yMax]) ticks = tickSets[yMax].slice();
+    else { ticks = []; for (let k=0;k<=5;k++) ticks.push(Math.round(1 + (yMax - 1) * k / 5)); }
+    ticks.forEach(v=>{
+      const y = yAt(v);
+      grid += '<line x1="'+ml+'" y1="'+y.toFixed(1)+'" x2="'+(W-mr)+'" y2="'+y.toFixed(1)+'" stroke="'+(v===1?gridStrong:gridSoft)+'"'+(v===1?'':' stroke-dasharray="4 5"')+'"></line>';
+      grid += '<text class="ax" x="'+(ml-10)+'" y="'+(y+4).toFixed(1)+'" text-anchor="end">'+v+'</text>';
+    });
+
+    let xlab = '';
+    const xi = [];
+    const maxXLabels = W < 260 ? 2 : (W < 330 ? 3 : Math.max(4, Math.min(12, Math.floor(W / 145))));
+    if (n <= maxXLabels){ for (let i=0;i<n;i++) xi.push(i); }
+    else { for (let k=0;k<maxXLabels;k++) xi.push(Math.round(k * (n - 1) / (maxXLabels - 1))); }
+    const seenXi = new Set();
+    xi.forEach(i=>{
+      if (seenXi.has(i)) return;
+      seenXi.add(i);
+      const anchor = n === 1 ? 'middle' : (i === 0 ? 'start' : (i === n - 1 ? 'end' : 'middle'));
+      xlab += '<text class="xl" x="'+xAt(i).toFixed(1)+'" y="'+(H-14)+'" text-anchor="'+anchor+'">'+fmtCnDate(pts[i].ts)+'</text>';
+    });
+
+    // 更新节点：合并各地区更新日期
+    const dateIdx = new Map();
+    dates.forEach((ds, i)=> dateIdx.set(ds, i));
+    const updIdxSet = new Set();
+    entries.forEach(e=>{
+      const cd = byCountry[e.code] || {};
+      const udates = Array.isArray(cd.update_dates) ? cd.update_dates : (Array.isArray(cd.versions) ? cd.versions.map(v=>v && v.date) : []);
+      udates.forEach(ds=>{ if (ds && dateIdx.has(ds)) updIdxSet.add(dateIdx.get(ds)); });
+    });
+    if (!updIdxSet.size && (gNow.update_date || gNow.version) && dateIdx.has(gNow.update_date || gNow.version)) updIdxSet.add(dateIdx.get(gNow.update_date || gNow.version));
+    const updIdxs = Array.from(updIdxSet).sort((a,b)=> a - b);
+
+    const showDots = n <= 62;
+    const labelCap = W < 480 ? (n <= 10 ? 3 : 2) : (n <= 10 ? n : 4);
+    const labelSets = entries.map(e=>{
+      let set = new Set();
+      if (n <= 10){
+        e.vals.forEach((v,i)=>{ if (v != null) set.add(i); });
+      } else {
+        set = computeLabelIdx(e.vals, updIdxs, true);
+      }
+      if (set.size > labelCap) set = thinLabelIdx(set, e.vals, n, labelCap);
+      return set;
+    });
+    let allPaths = '', allDots = '', labels = '';
+    const labelsByIndex = new Map();
+    const addUsedY = (i, ly)=>{ if (!labelsByIndex.has(i)) labelsByIndex.set(i, []); labelsByIndex.get(i).push(ly); };
+    const hasCollision = (i, ly)=>{
+      const arr = labelsByIndex.get(i);
+      return !!(arr && arr.some(v=> Math.abs(v - ly) < 15));
+    };
+    const labelPos = (x, txt, i)=>{
+      const half = String(txt).length * 4.3;
+      if (i === 0 && x - half < ml - 6) return {x: x + 4, anchor: 'start'};
+      return {x: x, anchor: 'middle'};
+    };
+    entries.forEach((e, si)=>{
+      let path = '', dots = '', pen = false;
+      e.vals.forEach((v, i)=>{
+        if (v == null){ pen = false; return; }
+        const x = xAt(i), y = yAt(v);
+        path += (pen ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1) + ' ';
+        pen = true;
+        if (showDots) dots += '<circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="3.4" fill="'+e.color+'" stroke="'+dotStroke+'" stroke-width="1.6"></circle>';
+        if (labelSets[si].has(i)){
+          const cands = [y-11,y-25,y-39,y-53,y-67,y-81,y+19,y+33,y+47,y+61];
+          let ly = null;
+          for (let k=0;k<cands.length;k++){
+            const cand = cands[k];
+            if (cand >= 10 && cand <= mt + ih + 4 && !hasCollision(i, cand)){ ly = cand; break; }
+          }
+          if (ly != null){
+            addUsedY(i, ly);
+            const lp = labelPos(x, v, i);
+            labels += '<text class="ptlab cmp" style="fill:'+e.color+'" x="'+lp.x.toFixed(1)+'" y="'+ly.toFixed(1)+'" text-anchor="'+lp.anchor+'">'+v+'</text>';
+          }
+        }
+      });
+      if (path.trim()) allPaths += '<path d="'+path.trim()+'" fill="none" stroke="'+e.color+'" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"></path>';
+      allDots += dots;
+    });
+
+    let updLine = '', updTag = '';
+    const updAlpha = updIdxs.length > 8 ? '.30' : (updIdxs.length > 3 ? '.45' : '.65');
+    const rowLastX = [];
+    updIdxs.forEach(idx=>{
+      const ux = xAt(idx);
+      updLine += '<line x1="'+ux.toFixed(1)+'" y1="'+mt+'" x2="'+ux.toFixed(1)+'" y2="'+(mt+ih)+'" stroke="rgba('+updRGB+','+updAlpha+')" stroke-dasharray="4 4" stroke-width="1.1"></line>';
+      if (showUpdText){
+        let row = 0;
+        while (row < 2 && rowLastX[row] != null && ux - rowLastX[row] < 32) row++;
+        rowLastX[row] = ux;
+        const ly = mt - 12 - row * 15;
+        updTag += '<text class="updlab" x="'+ux.toFixed(1)+'" y="'+ly.toFixed(1)+'" text-anchor="middle">更新</text>';
+      }
+    });
+
+    const svg =
+      '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" role="img" aria-label="各地区排名趋势折线图">'+
+      grid + xlab + updLine +
+      allPaths + allDots + labels + updTag +
+      '<g id="chFocus" style="display:none"><line id="chLine" y1="'+mt+'" y2="'+(mt+ih)+'" stroke="'+focusStroke+'" stroke-dasharray="3 3"></line><g id="chDots"></g></g>'+
+      '<rect id="chHit" x="'+ml+'" y="'+mt+'" width="'+iw+'" height="'+ih+'" fill="transparent"></rect>'+
+      '</svg><div class="chtip" id="chtip"></div>';
+    box.innerHTML = svg;
+    if (legendEl){
+      legendEl.innerHTML = entries.map(e=> '<span class="lg"><i style="background:'+e.color+'"></i>'+esc(e.label)+'</span>').join('');
+    }
+
+    const hit = document.getElementById('chHit');
+    const focus = document.getElementById('chFocus');
+    const fline = document.getElementById('chLine');
+    const fdots = document.getElementById('chDots');
+    const tip = document.getElementById('chtip');
+    if (!hit) return;
+    function showTipAt(clientX){
+      const svgEl = box.querySelector('svg');
+      const srect = svgEl.getBoundingClientRect();
+      const brect = box.getBoundingClientRect();
+      const x = clientX - srect.left;
+      let i = n === 1 ? 0 : Math.round((x - ml) / iw * (n - 1));
+      i = Math.max(0, Math.min(n - 1, i));
+      const px = xAt(i);
+      focus.style.display = '';
+      fline.setAttribute('x1', px); fline.setAttribute('x2', px);
+      let fd = '', yTop = null;
+      entries.forEach(e=>{
+        const cv = e.vals[i];
+        if (cv == null) return;
+        const py = yAt(cv);
+        if (yTop == null || py < yTop) yTop = py;
+        fd += '<circle cx="'+px.toFixed(1)+'" cy="'+py.toFixed(1)+'" r="5.2" fill="'+e.color+'" stroke="'+dotStroke+'" stroke-width="2.2"></circle>';
+      });
+      fdots.innerHTML = fd;
+      let tipHtml = '<b>'+fmtFullDate(pts[i].ts)+'</b>';
+      entries.forEach(e=>{
+        const cv = e.vals[i];
+        tipHtml += '<div class="trow"><i style="background:'+e.color+'"></i><span class="tn">'+esc(e.label)+'</span><span class="tv">'+(cv != null ? '#' + cv : '未上榜')+'</span></div>';
+      });
+      tip.innerHTML = tipHtml;
+      tip.style.display = 'block';
+      const tw = tip.offsetWidth || 130;
+      let left = px;
+      if (tw > W - 8) left = W / 2;
+      else {
+        if (left - tw / 2 < 4) left = tw / 2 + 4;
+        if (left + tw / 2 > W - 4) left = W - tw / 2 - 4;
+      }
+      tip.style.left = (left + (srect.left - brect.left)) + 'px';
+      tip.style.top = (Math.max(4, (yTop != null ? yTop - 24 - tip.offsetHeight : mt + 8)) + (srect.top - brect.top)) + 'px';
+    }
+    hit.addEventListener('pointermove', ev=> showTipAt(ev.clientX));
+    hit.addEventListener('pointerdown', ev=> showTipAt(ev.clientX));
+    hit.addEventListener('pointerleave', ev=>{ if (ev.pointerType !== 'touch') hideChartTip(); });
+    hit.addEventListener('pointercancel', hideChartTip);
+  }
   function drawChart(){
     const box = document.getElementById('chart');
     if (!box) return;
@@ -813,6 +1038,10 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (!dt || !dt.data) return;
     const d = dt.data;
     const dCountry = dt.country || curCountry();
+    if (dCountry === 'all'){
+      drawAllCountriesChart(box, dt, document.getElementById('clegend'));
+      return;
+    }
     const picked = pickRankSeries(d, dCountry);
     const pts = picked ? picked.pts : null;
     const legendEl = document.getElementById('clegend');
@@ -1300,21 +1529,59 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function ensureAllCmps(dt, fresh){
     (dt && dt.cmps ? dt.cmps : []).forEach(item=>{ ensureCmpTrend(dt, item, fresh); });
   }
+  function peekAllTrends(id, range){
+    const need = COUNTRIES.map(c=>c[0]).filter(c=> !!gameCountryAppid(id, c));
+    if (!need.length) return {ts: Date.now(), data: {ok: true, by_country: {}}};
+    const map = {};
+    let have = 0, oldest = Infinity;
+    need.forEach(c=>{
+      const item = peekTrend(id, range, c);
+      if (item && item.data){
+        map[c] = item.data;
+        have++;
+        if (item.ts < oldest) oldest = item.ts;
+      }
+    });
+    if (have < need.length) return null;
+    COUNTRIES.forEach(c=>{
+      if (!(c[0] in map)){
+        const item = peekTrend(id, range, c[0]);
+        if (item && item.data) map[c[0]] = item.data;
+      }
+    });
+    return {ts: oldest === Infinity ? Date.now() : oldest, data: {ok: true, by_country: map}};
+  }
+  function loadAllTrends(id, range, fresh){
+    const cs = COUNTRIES.map(c=>c[0]);
+    return Promise.all(cs.map(c=> loadTrend(id, range, c, fresh).catch(err=> ({
+      ok: false, error: (err && err.message) ? err.message : String(err)
+    })))).then(arr=>{
+      const by_country = {};
+      let okAny = false;
+      cs.forEach((c, i)=>{
+        by_country[c] = arr[i];
+        if (arr[i] && arr[i].ok) okAny = true;
+      });
+      if (!okAny) throw new Error('排名趋势抓取失败');
+      return {ok: true, by_country: by_country};
+    });
+  }
   async function fetchTrend(fresh){
     const dt = state.detail;
     if (!dt) return;
     const rng = dt.range, ctry = dt.country || curCountry();
+    const isAll = ctry === 'all';
     if (!fresh){
-      const c = peekTrend(dt.id, rng, ctry);
+      const c = isAll ? peekAllTrends(dt.id, rng) : peekTrend(dt.id, rng, ctry);
       if (c && c.data){
         dt.loading = false;
         dt.error = null;
         dt.data = c.data;
         dt.hidden = new Set();
         render();
-        ensureAllCmps(dt, false);
+        if (!isAll) ensureAllCmps(dt, false);
         if (Date.now() - c.ts >= TREND_TTL_MS){
-          loadTrend(dt.id, rng, ctry, false).then(j=>{
+          (isAll ? loadAllTrends(dt.id, rng, false) : loadTrend(dt.id, rng, ctry, false)).then(j=>{
             if (state.detail !== dt || dt.range !== rng || dt.country !== ctry) return;
             dt.data = j;
             dt.error = null;
@@ -1328,7 +1595,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     dt.error = null;
     render();
     try {
-      const j = await loadTrend(dt.id, rng, ctry, fresh);
+      const j = isAll ? await loadAllTrends(dt.id, rng, fresh) : await loadTrend(dt.id, rng, ctry, fresh);
       if (state.detail !== dt || dt.range !== rng || dt.country !== ctry) return;
       dt.data = j;
       dt.hidden = new Set();
@@ -1338,7 +1605,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (state.detail !== dt || dt.range !== rng || dt.country !== ctry) return;
     dt.loading = false;
     render();
-    if (!dt.error) ensureAllCmps(dt, fresh);
+    if (!dt.error && !isAll) ensureAllCmps(dt, fresh);
   }
 
   /* ===== 路由（#/game/<id>） ===== */
@@ -1379,28 +1646,37 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function setCountry(c){
     if (!COUNTRY_LABEL[c] || c === curCountry()) return;
     state.country = c;
-    if (state.view === 'detail' && state.detail){
-      const dt = state.detail;
-      dt.country = c;
+    if (state.d && !rankList(state.chart).filter(matchQ).length){
+      const other = state.chart === 'game' ? 'ios' : 'game';
+      if (rankList(other).filter(matchQ).length) state.chart = other;
+    }
+    render();
+  }
+  function setDetailCountry(c){
+    const dt = state.detail;
+    if (!dt) return;
+    if (c !== 'all' && !COUNTRY_LABEL[c]) return;
+    if (dt.country === c && (c === 'all' || state.country === c)) return;
+    if (c !== 'all') state.country = c;
+    dt.country = c;
+    dt.pickerOpen = false;
+    dt.cmpQ = '';
+    dt.error = null;
+    dt.hidden = new Set();
+    dt.data = null;
+    dt.loading = true;
+    if (c !== 'all'){
       const tc = peekTrend(dt.id, dt.range, c);
       dt.data = (tc && tc.data) ? tc.data : null;
       dt.loading = !dt.data;
-      dt.error = null;
-      dt.hidden = new Set();
       (dt.cmps || []).forEach(x=>{
         const cx = peekTrend(x.id, dt.range, c);
         x.data = (cx && cx.data) ? cx.data : null;
         x.loading = false;
         x.error = null;
       });
-      fetchTrend();
-      return;
     }
-    if (state.d && !rankList(state.chart).filter(matchQ).length){
-      const other = state.chart === 'game' ? 'ios' : 'game';
-      if (rankList(other).filter(matchQ).length) state.chart = other;
-    }
-    render();
+    fetchTrend();
   }
   document.getElementById('listControls').addEventListener('click', e=>{
     const cb = e.target.closest('#countrySeg button[data-country]');
@@ -1412,7 +1688,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   });
   document.getElementById('main').addEventListener('click', e=>{
     const cb = e.target.closest('#dCountry button[data-country]');
-    if (cb){ setCountry(cb.dataset.country); return; }
+    if (cb){ setDetailCountry(cb.dataset.country); return; }
     const row = e.target.closest('.rank-tr.row[data-id]');
     if (row){
       savedListScroll = window.scrollY || window.pageYOffset || 0;
