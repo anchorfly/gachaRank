@@ -115,7 +115,7 @@ def main():
     )
     old_trend = ("const url = '/api/trend?id=' + encodeURIComponent(id) + '&range=' + encodeURIComponent(range) +\n"
                  "      '&country=' + encodeURIComponent(ctry) + (fresh ? '&fresh=1' : '');")
-    new_trend = "const url = 'trends/' + encodeURIComponent(id) + '_' + encodeURIComponent(ctry) + '_' + encodeURIComponent(range) + '.json';"
+    new_trend = "const url = 'trends/' + encodeURIComponent(id) + '_' + encodeURIComponent(ctry) + '_' + encodeURIComponent(range) + '.json?ts=' + Date.now();"
     if old_trend not in html2:
         # 兼容换行/空格差异
         html2 = re.sub(r"const url = '/api/trend\?id=' \+ encodeURIComponent\(id\) \+ '&range=' \+ encodeURIComponent\(range\) \+\s*'&country=' \+ encodeURIComponent\(ctry\) \+ \(fresh \? '&fresh=1' : ''\);", new_trend, html2)

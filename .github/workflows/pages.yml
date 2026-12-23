@@ -42,6 +42,11 @@ jobs:
         env:
           QIMAI_COOKIE: ${{ secrets.QIMAI_COOKIE }}
         run: python static_build.py dist
+      - name: Upload live snapshot to Render
+        continue-on-error: true
+        env:
+          QIMAI_COOKIE: ${{ secrets.QIMAI_COOKIE }}
+        run: python upload_snapshot.py dist
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

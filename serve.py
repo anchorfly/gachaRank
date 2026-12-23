@@ -11,7 +11,7 @@
 api.qimai.cn 发起签名请求（/app/rank 畅销榜 × iPhone/iPad + /app/appinfo），
 现场聚合后返回。页面每 60 秒自动刷新一次。
 """
-import json, os, sys, time, threading, subprocess, webbrowser, re
+import json, os, sys, time, threading, subprocess, webbrowser, re, hashlib, hmac, io, tarfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -485,16 +485,74 @@ def public_index_html():
     html = open(os.path.join(BASE, 'index.html'), encoding='utf-8').read()
     if os.environ.get('PORT'):
         old_data = "fetch('/api/data' + (force ? '?fresh=1' : ''), {cache:'no-store'})"
-        new_data = "fetch('" + STATIC_DATA_BASE + "data.json?ts=' + Date.now(), {cache:'no-store'})"
+        new_data = "fetch('/live/data.json?ts=' + Date.now(), {cache:'no-store'})"
         if old_data in html:
             html = html.replace(old_data, new_data)
         old_trend = r"const url = '/api/trend\?id=' \+ encodeURIComponent\(id\) \+ '&range=' \+ encodeURIComponent\(range\) \+\s*'&country=' \+ encodeURIComponent\(ctry\) \+ \(fresh \? '&fresh=1' : ''\);"
-        new_trend = "const url = '" + STATIC_DATA_BASE + "trends/' + encodeURIComponent(id) + '_' + encodeURIComponent(ctry) + '_' + encodeURIComponent(range) + '.json';"
+        new_trend = "const url = '/live/trends/' + encodeURIComponent(id) + '_' + encodeURIComponent(ctry) + '_' + encodeURIComponent(range) + '.json?ts=' + Date.now();"
         html = re.sub(old_trend, new_trend, html)
         if "'/api/data'" in html or "'/api/trend" in html:
             print('WARN: static API rewrite incomplete', flush=True)
     _INDEX_CACHE = html
     return html
+
+
+# ---------------- 云端实时快照（由 GitHub Actions / 本地刷新进程上传） ----------------
+LIVE_FILES = {}
+LIVE_META = {'ts': 0, 'data_fetched_at': '', 'count': 0}
+LIVE_LOCK = threading.Lock()
+INGEST_KEY = hashlib.sha256(COOKIE.encode('utf-8')).hexdigest() if COOKIE else ''
+LIVE_SNAPSHOT_FILE = os.path.join('/tmp', 'gacharank_live_snapshot.tar.gz')
+
+
+def _extract_live_bundle(body):
+    files = {}
+    total = 0
+    with tarfile.open(fileobj=io.BytesIO(body), mode='r:gz') as tf:
+        for m in tf.getmembers():
+            if not m.isfile() or m.size > 8 * 1024 * 1024:
+                continue
+            name = m.name.lstrip('./')
+            if name != 'data.json' and not re.match(r'^trends/[0-9A-Za-z_\-]+\.json$', name):
+                continue
+            total += m.size
+            if total > 40 * 1024 * 1024:
+                raise ValueError('snapshot too large')
+            f = tf.extractfile(m)
+            if f is None:
+                continue
+            files[name] = f.read()
+    if 'data.json' not in files:
+        raise ValueError('missing data.json')
+    try:
+        fetched_at = (json.loads(files['data.json'].decode('utf-8')) or {}).get('fetched_at') or ''
+    except Exception:
+        fetched_at = ''
+    return files, fetched_at
+
+
+def _apply_live_bundle(body, persist=True):
+    files, fetched_at = _extract_live_bundle(body)
+    now = time.time()
+    with LIVE_LOCK:
+        LIVE_FILES.clear()
+        LIVE_FILES.update(files)
+        LIVE_META.update({'ts': now, 'data_fetched_at': fetched_at, 'count': len(files)})
+    if persist:
+        try:
+            tmp = LIVE_SNAPSHOT_FILE + '.tmp'
+            with open(tmp, 'wb') as f:
+                f.write(body)
+            os.replace(tmp, LIVE_SNAPSHOT_FILE)
+        except Exception:
+            pass
+
+
+try:
+    if os.environ.get('PORT') and os.path.exists(LIVE_SNAPSHOT_FILE):
+        _apply_live_bundle(open(LIVE_SNAPSHOT_FILE, 'rb').read(), persist=False)
+except Exception:
+    pass
 
 # ---------------- 收入预估（流水折线图） ----------------
 REV_TTL = 300
@@ -832,10 +890,62 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/ping':
             self._send(200, json.dumps({'ok': True, 'app': 'qimai-live', 'time': time.time()}))
             return
+        if path == '/live/status' or path == '/api/live/status':
+            with LIVE_LOCK:
+                meta = dict(LIVE_META)
+            self._send(200, json.dumps({'ok': True, 'has_snapshot': meta.get('count', 0) > 0, **meta}, ensure_ascii=False))
+            return
+        if path == '/live/data.json':
+            with LIVE_LOCK:
+                buf = LIVE_FILES.get('data.json')
+            if buf is not None:
+                self._send(200, buf, 'application/json; charset=utf-8')
+            else:
+                self._send(302, b'', 'text/plain; charset=utf-8', {'Location': STATIC_DATA_BASE + 'data.json'})
+            return
+        if path.startswith('/live/trends/'):
+            name = path[len('/live/trends/'):]
+            if not re.match(r'^[0-9A-Za-z_\-]+\.json$', name):
+                self._send(404, json.dumps({'ok': False, 'error': 'not found'}))
+                return
+            rel = 'trends/' + name
+            with LIVE_LOCK:
+                buf = LIVE_FILES.get(rel)
+            if buf is not None:
+                self._send(200, buf, 'application/json; charset=utf-8')
+            else:
+                self._send(302, b'', 'text/plain; charset=utf-8', {'Location': STATIC_DATA_BASE + rel})
+            return
         if path == '/favicon.ico':
             self._send(204, b'')
             return
         self._send(404, json.dumps({'ok': False, 'error': 'not found'}))
+
+    def do_POST(self):
+        p = urlparse(self.path)
+        if p.path != '/api/ingest':
+            self._send(404, json.dumps({'ok': False, 'error': 'not found'}))
+            return
+        key = (self.headers.get('X-Ingest-Key') or '').strip()
+        if not INGEST_KEY or not key or not hmac.compare_digest(key, INGEST_KEY):
+            self._send(403, json.dumps({'ok': False, 'error': 'forbidden'}))
+            return
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+        except Exception:
+            length = 0
+        if length <= 0 or length > 12 * 1024 * 1024:
+            self._send(413, json.dumps({'ok': False, 'error': 'bad length'}))
+            return
+        body = self.rfile.read(length)
+        try:
+            _apply_live_bundle(body, persist=True)
+        except Exception as e:
+            self._send(400, json.dumps({'ok': False, 'error': str(e)[:200]}, ensure_ascii=False))
+            return
+        with LIVE_LOCK:
+            meta = dict(LIVE_META)
+        self._send(200, json.dumps({'ok': True, 'files': meta.get('count', 0), 'bytes': length, 'ts': meta.get('ts', 0), 'data_fetched_at': meta.get('data_fetched_at', '')}, ensure_ascii=False))
 
 
 def find_port():
