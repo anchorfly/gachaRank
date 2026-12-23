@@ -62,7 +62,7 @@ def main():
     ok_rank = data.get('ok_rank', 0) or 0
     need_rank = data.get('need_rank', 0) or 0
     if need_rank >= 20 and ok_rank < int(need_rank * 0.9):
-        raise SystemExit('rank data incomplete ok_rank=%s need=%s' % (ok_rank, need_rank))
+        raise SystemExit('qimai rate limited: rank data incomplete ok_rank=%s need=%s' % (ok_rank, need_rank))
     with open(os.path.join(out_dir, 'data.json'), 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, separators=(',', ':'))
     print('data.json games=%d ok_rank=%d in %.1fs' % (len(data['devices']['iphone']['games']), data.get('ok_rank', 0), time.time() - t0), flush=True)
