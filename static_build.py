@@ -1,0 +1,99 @@
+# -*- coding: utf-8 -*-
+"""把当前服务端数据预先抓取成纯静态文件，供 GitHub Pages 免费托管。
+
+用法：
+    python static_build.py [输出目录]
+
+生成：
+    index.html（把 /api/data、/api/trend 改成静态文件路径）
+    data.json（榜单快照）
+    trends/<appid>_<range>.json（每款游戏 4 个时间范围的趋势）
+"""
+import json, os, re, shutil, sys, time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, BASE)
+
+
+def main():
+    out_dir = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(BASE, 'dist_static')
+    os.makedirs(os.path.join(out_dir, 'trends'), exist_ok=True)
+
+    import serve
+
+    # 静态构建只使用已有更新缓存，不启动后台 TapTap 抓取线程
+    serve.UPDATES.ensure_updates = lambda games=None: None
+
+    # 1) 榜单数据
+    t0 = time.time()
+    data = serve.STORE.refresh()
+    if not data or not data.get('ok'):
+        raise SystemExit('rank data failed')
+    with open(os.path.join(out_dir, 'data.json'), 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, separators=(',', ':'))
+    print('data.json games=%d ok_rank=%d in %.1fs' % (len(data['devices']['iphone']['games']), data.get('ok_rank', 0), time.time() - t0), flush=True)
+
+    # 2) 全部游戏 × 全部时间范围的趋势
+    games = json.load(open(os.path.join(BASE, 'games.json'), encoding='utf-8'))
+    jobs = [(g['id'], rng) for g in games for rng in serve.TREND_RANGES]
+    t1 = time.time()
+    failed = []
+
+    def run_job(job):
+        appid, rng = job
+        try:
+            r = serve.fetch_trend(appid, rng, fresh=True)
+        except Exception as e:
+            r = {'ok': False, 'error': str(e)[:200]}
+        return appid, rng, r
+
+    def write_trend(appid, rng, r):
+        with open(os.path.join(out_dir, 'trends', '%s_%s.json' % (appid, rng)), 'w', encoding='utf-8') as f:
+            json.dump(r, f, ensure_ascii=False, separators=(',', ':'))
+
+    with ThreadPoolExecutor(max_workers=12) as ex:
+        futs = [ex.submit(run_job, j) for j in jobs]
+        for fut in as_completed(futs):
+            appid, rng, r = fut.result()
+            if r.get('ok'):
+                write_trend(appid, rng, r)
+            else:
+                failed.append((appid, rng))
+    if failed:
+        print('retrying failed trends:', failed, flush=True)
+        still = []
+        for appid, rng in failed:
+            appid, rng, r = run_job((appid, rng))
+            if r.get('ok'):
+                write_trend(appid, rng, r)
+            else:
+                still.append((appid, rng, r.get('error')))
+        if still:
+            print('still failed:', still[:10], flush=True)
+    print('trends total=%d failed=%d in %.1fs' % (len(jobs), len(failed), time.time() - t1), flush=True)
+
+    # 3) 改写前端接口地址为静态相对路径
+    html = open(os.path.join(BASE, 'index.html'), encoding='utf-8').read()
+    html2 = html.replace(
+        "fetch('/api/data' + (force ? '?fresh=1' : ''), {cache:'no-store'})",
+        "fetch('data.json', {cache:'no-store'})",
+    )
+    old_trend = ("const url = '/api/trend?id=' + encodeURIComponent(id) + '&range=' + encodeURIComponent(range) +\n"
+                 "      (fresh ? '&fresh=1' : '');")
+    new_trend = "const url = 'trends/' + encodeURIComponent(id) + '_' + encodeURIComponent(range) + '.json';"
+    if old_trend not in html2:
+        # 兼容换行/空格差异
+        html2 = re.sub(r"const url = '/api/trend\?id=' \+ encodeURIComponent\(id\) \+ '&range=' \+ encodeURIComponent\(range\) \+\s*\(fresh \? '&fresh=1' : ''\);", new_trend, html2)
+    else:
+        html2 = html2.replace(old_trend, new_trend)
+    if "'/api/data'" in html2 or "'/api/trend" in html2:
+        print('WARN: api path replacement incomplete', flush=True)
+    with open(os.path.join(out_dir, 'index.html'), 'w', encoding='utf-8') as f:
+        f.write(html2)
+    open(os.path.join(out_dir, '.nojekyll'), 'w').write('')
+    print('done ->', out_dir, flush=True)
+
+
+if __name__ == '__main__':
+    main()
