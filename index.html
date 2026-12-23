@@ -157,7 +157,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   .empty b{display:block;font-size:18px;color:var(--ink);margin-bottom:6px}
 
   /* ===== 游戏详情 ===== */
-  .detail{padding-top:8px;animation:panelIn .3s var(--ease) both}
+  .detail{padding-top:8px}
   .dtop{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 2px 16px}
   .dtop .back{margin:0}
   .dtop .seg button{padding:7px 13px;font-size:12.5px}
@@ -222,7 +222,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     background:var(--surface);position:relative;overflow:hidden;
     box-shadow:0 18px 42px -30px rgba(20,24,31,.28), inset 0 1px 0 #fff}
   .chart{position:relative;width:100%;height:var(--chart-h)}
-  .chart svg{display:block;animation:panelIn .32s var(--ease) both}
+  .chart svg{display:block}
   .chart-skeleton{position:relative;height:var(--chart-h);padding:48px 46px 42px 58px;display:flex;flex-direction:column;justify-content:space-between}
   .skel-gl{height:1px;width:100%;background:#eee8dc}
   .chart-skeleton .skel-wave{position:absolute;left:58px;right:46px;top:120px;height:150px;border-radius:18px;opacity:.5}
@@ -930,26 +930,6 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         : '';
     }
 
-    /* 折线绘制动画 */
-    if (!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)){
-      const paths = box.querySelectorAll('svg > path');
-      for (let pi = 0; pi < paths.length; pi++){
-        const linePath = paths[pi];
-        if (!linePath.getTotalLength) continue;
-        try {
-          const len = linePath.getTotalLength();
-          if (len && isFinite(len)){
-            linePath.style.strokeDasharray = len;
-            linePath.style.strokeDashoffset = len;
-            linePath.getBoundingClientRect();
-            linePath.style.transition = 'stroke-dashoffset .7s cubic-bezier(.22,.8,.3,1)';
-            linePath.style.strokeDashoffset = '0';
-            setTimeout(()=>{ linePath.style.transition=''; linePath.style.strokeDasharray=''; linePath.style.strokeDashoffset=''; }, 820);
-          }
-        } catch (e){}
-      }
-    }
-
     const hit = document.getElementById('chHit');
     const focus = document.getElementById('chFocus');
     const fline = document.getElementById('chLine');
@@ -1191,10 +1171,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       const c = peekTrend(cid, rng, ctry);
       if (c && c.data){
         if (alive()){
+          const changed = item.data !== c.data || item.loading || !!item.error;
           item.data = c.data;
           item.loading = false;
           item.error = null;
-          render();
+          if (changed) render();
         }
         if (Date.now() - c.ts < TREND_TTL_MS) return Promise.resolve();
         return loadTrend(cid, rng, ctry, false).then(j=>{
@@ -1312,11 +1293,17 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (state.view === 'detail' && state.detail){
       const dt = state.detail;
       dt.country = c;
-      dt.data = null;
-      dt.loading = true;
+      const tc = peekTrend(dt.id, dt.range, c);
+      dt.data = (tc && tc.data) ? tc.data : null;
+      dt.loading = !dt.data;
       dt.error = null;
       dt.hidden = new Set();
-      (dt.cmps || []).forEach(x=>{ x.data = null; x.loading = false; x.error = null; });
+      (dt.cmps || []).forEach(x=>{
+        const cx = peekTrend(x.id, dt.range, c);
+        x.data = (cx && cx.data) ? cx.data : null;
+        x.loading = false;
+        x.error = null;
+      });
       fetchTrend();
       return;
     }
