@@ -8,13 +8,13 @@
 
 本模块改为：
 - 主来源：TapTap 官方论坛的版本更新/维护公告（解析公告里的实际维护更新日期）；
-- 官方补充：阴阳师官网公告列表（每周维护更新公告）；
+- 官方补充：阴阳师官网公告列表（每周维护更新公告）、FGO 国服官网公告（维护公告与公告内的内容开放节点）；
 - 基线：App Store 官方 lookup 接口的 currentVersionReleaseDate（按北京时间换算）；
 - 更新节点：官方公告日期 + 七麦版本历史里的主版本号（x.y.0，UTC 日期 +1 天）+ App Store 最新版本日期。
 
 缓存写入 updates_cache.json，默认 12 小时内复用；过期后在后台刷新，不阻塞页面。
 """
-import json, os, re, time, threading
+import json, os, re, time, threading, html
 from datetime import datetime, date, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -317,6 +317,117 @@ def fetch_yys_updates(today):
     return list(out.values())
 
 
+FGO_APPID = '1108397779'
+FGO_NEWS_LIST = 'https://api.biligame.com/news/list.action'
+FGO_NEWS_DETAIL = 'https://api.biligame.com/news/%s.action'
+
+
+def _fgo_plain_text(raw):
+    t = re.sub(r'<[^>]+>', '\n', raw or '')
+    return html.unescape(t)
+
+
+def _fgo_detail_milestones(nid, pub, today, title):
+    """解析 FGO 官方公告里的内容开放节点（例如终章公告中的 12/23 团体战）。
+    只取公告发布日之后、今天之前且带开始/开放等语义的日期，排除截止/结束日期。"""
+    try:
+        r = requests.get(FGO_NEWS_DETAIL % str(nid), headers={'User-Agent': TT_UA, 'Accept': 'application/json'}, timeout=(3, 8))
+        if r.status_code != 200:
+            return []
+        body = r.json()
+        content = ((body.get('data') or {}).get('content') or '')
+    except Exception:
+        return []
+    if not content:
+        return []
+    text = _fgo_plain_text(content)
+    ct = int(datetime.combine(pub, datetime.strptime('12:00', '%H:%M').time()).timestamp())
+    out = {}
+    for m in re.finditer(DATE, text):
+        g = m.groups()
+        d = _infer_date(g[0], g[1], g[2], ct) if g[0] else _infer_date(None, g[3], g[4], ct)
+        if not d or d < pub or d > today:
+            continue
+        ctx = text[max(0, m.start() - 36):m.end() + 50]
+        if re.search(r'为止|截止|结束|关闭|删除|关闭时间', ctx):
+            continue
+        if not re.search(r'开始|开幕|开放|登场|出现|上线|举办|追加|实装|公开|维护后|实施|开启|更新', ctx):
+            continue
+        ds = d.strftime('%Y-%m-%d')
+        if ds not in out:
+            out[ds] = {'date': ds, 'title': title[:70], 'ct': 0, 'source': 'official'}
+    return list(out.values())
+
+
+def fetch_fgo_updates(today):
+    """FGO 国服官网公告：维护公告标题直接给出维护日期，近期公告正文补充内容开放时间。"""
+    s = requests.Session()
+    s.headers.update({'User-Agent': TT_UA, 'Accept': 'application/json'})
+    cutoff = today - timedelta(days=400)
+    items, seen = [], set()
+    for page in range(1, 13):
+        try:
+            r = s.get(FGO_NEWS_LIST, params={
+                'gameExtensionId': '45', 'positionId': '2', 'pageNum': str(page),
+                'pageSize': '30', 'typeId': '',
+            }, timeout=(3, 8))
+            if r.status_code != 200:
+                break
+            j = r.json()
+        except Exception:
+            break
+        data = j.get('data') or []
+        if not data:
+            break
+        recent_in_page = 0
+        for it in data:
+            nid = str(it.get('id') or '')
+            created = str(it.get('createTime') or '')
+            title = (it.get('title') or '').strip()
+            if not nid:
+                continue
+            try:
+                pub = datetime.strptime(created[:10], '%Y-%m-%d').date()
+            except Exception:
+                continue
+            if pub < cutoff:
+                continue
+            recent_in_page += 1
+            if nid in seen:
+                continue
+            seen.add(nid)
+            items.append({'id': nid, 'title': title, 'pub': pub})
+        if page > 1 and recent_in_page == 0:
+            break
+    out = {}
+    for it in items:
+        title, pub, nid = it['title'], it['pub'], it['id']
+        if not title or pub > today:
+            continue
+        if re.search(r'维护|更新', title) and not re.search(r'预告|前瞻|预下载|情报', title):
+            ds = None
+            m = re.search(FULL, title)
+            if m:
+                try:
+                    ds = date(int(m.group(1)), int(m.group(2)), int(m.group(3))).strftime('%Y-%m-%d')
+                except Exception:
+                    ds = None
+            if not ds:
+                ds = pub.strftime('%Y-%m-%d')
+            try:
+                dd = date.fromisoformat(ds)
+            except Exception:
+                dd = None
+            if dd and dd <= today and (today - dd).days <= 400:
+                out[ds] = {'date': ds, 'title': title[:70], 'ct': 0, 'source': 'official'}
+        if (today - pub).days <= 21:
+            for x in _fgo_detail_milestones(nid, pub, today, title):
+                prev = out.get(x['date'])
+                if prev is None or len(x['title']) > len(prev.get('title') or ''):
+                    out[x['date']] = x
+    return sorted(out.values(), key=lambda x: x['date'])
+
+
 def _add_days(ds, n):
     try:
         return (date.fromisoformat(ds) + timedelta(days=n)).strftime('%Y-%m-%d')
@@ -330,6 +441,9 @@ def _build_one(g, today, taptap_map, versions_cache):
     posts = []
     if name == '阴阳师':
         for x in fetch_yys_updates(today):
+            names[x['date']] = x
+    elif aid == FGO_APPID:
+        for x in fetch_fgo_updates(today):
             names[x['date']] = x
     else:
         ttid = taptap_map.get(aid) or 0
@@ -378,8 +492,14 @@ def _build_one(g, today, taptap_map, versions_cache):
             if x.get('source') in ('taptap', 'official') and x.get('date', '') > forum_latest:
                 forum_latest = x['date']
         if dd and dd <= today and (not forum_latest or ad > forum_latest):
-            if ad not in names:
-                names[ad] = {'date': ad, 'title': ('App Store 版本 ' + av).strip(), 'ct': 0, 'source': 'appstore'}
+            # 官方内容更新后 1-2 天内上架的商店小版本（如鸣潮 4.0 次日 4.0.1）只是商店跟进，不是新的内容更新日
+            try:
+                gap_from_forum = (dd - date.fromisoformat(forum_latest)).days if forum_latest else None
+            except Exception:
+                gap_from_forum = None
+            if not (gap_from_forum is not None and 0 <= gap_from_forum <= 2):
+                if ad not in names:
+                    names[ad] = {'date': ad, 'title': ('App Store 版本 ' + av).strip(), 'ct': 0, 'source': 'appstore'}
     arr = sorted(names.values(), key=lambda x: x['date'])
     latest = arr[-1]['date'] if arr else ''
     return aid, {
