@@ -75,12 +75,13 @@ def run_cycle():
         except Exception:
             pass
         log('cycle timeout tail=%s' % last_refresh_log())
-        return
+        return False
     dt = time.time() - t0
     out = (out or '').strip().replace('\n', ' | ')[:300]
     err = (err or '').strip().replace('\n', ' | ')[:300]
     tail = last_refresh_log()
     log('cycle rc=%s %.1fs tail=%s out=%s err=%s' % (p.returncode, dt, tail, out, err))
+    return p.returncode == 0
 
 
 def main():
@@ -93,8 +94,11 @@ def main():
     while time.monotonic() < deadline and cycles < max_cycles:
         if refresh_once.in_fast_window(now_bj()):
             cycle_start = time.time()
-            run_cycle()
+            ok = run_cycle()
             cycles += 1
+            if not ok:
+                log('cycle failed; handing over to fresh cloud runner')
+                break
             if cycles >= max_cycles:
                 break
             remain = deadline - time.monotonic()
