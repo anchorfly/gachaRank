@@ -23,6 +23,7 @@ import updates_source as UPDATES
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 GAMES = json.load(open(os.path.join(BASE, 'games.json'), encoding='utf-8'))
+PRIMARY_COUNTRY = {str(g['id']): (g.get('primary') or 'cn') for g in GAMES}
 COUNTRIES = ('cn', 'jp', 'kr', 'tw', 'us')
 try:
     COUNTRY_APPIDS = json.load(open(os.path.join(BASE, 'country_appids.json'), encoding='utf-8'))
@@ -31,13 +32,15 @@ except Exception:
 
 
 def appid_for(game_id, country):
-    """返回某款游戏在指定地区的 App Store 编号；没有海外版本时返回 None。"""
+    """返回某款游戏在指定地区的 App Store 编号；没有对应地区版本时返回 None。"""
     gid = str(game_id)
-    if country == 'cn':
-        return gid
     m = COUNTRY_APPIDS.get(gid) or {}
     val = m.get(country)
-    return str(val) if val else None
+    if val:
+        return str(val)
+    if country == PRIMARY_COUNTRY.get(gid, 'cn'):
+        return gid
+    return None
 
 
 def _load_cookie():
@@ -202,13 +205,14 @@ class Store:
     def refresh(self):
         t0 = time.time()
         now = time.time()
-        need_meta = (not self.meta) or (now - self.meta_ts > META_TTL)
+        need_meta = (not self.meta) or (now - self.meta_ts > META_TTL) or any(str(g['id']) not in self.meta for g in GAMES)
 
         items, keys = [], []
         for g in GAMES:
             aid = g['id']
             if need_meta:
-                items.append({'path': '/app/appinfo', 'params': {'appid': aid, 'country': 'cn'}})
+                mcountry = PRIMARY_COUNTRY.get(str(aid), 'cn')
+                items.append({'path': '/app/appinfo', 'params': {'appid': appid_for(aid, mcountry), 'country': mcountry}})
                 keys.append(('info', aid))
             for country in COUNTRIES:
                 rid = appid_for(aid, country)
@@ -603,7 +607,8 @@ def fetch_versions(appid):
         if c and now - c['ts'] < VERSION_TTL:
             return c['data']
     try:
-        url = sign([{'path': '/app/version', 'params': {'appid': appid, 'country': 'cn'}}])[0]
+        country = PRIMARY_COUNTRY.get(str(appid), 'cn')
+        url = sign([{'path': '/app/version', 'params': {'appid': appid, 'country': country}}])[0]
         j = http_get_json(url)
         if not isinstance(j, dict) or j.get('code') != 10000:
             return []

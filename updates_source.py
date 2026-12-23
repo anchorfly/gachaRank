@@ -269,9 +269,9 @@ def fetch_tt_posts(ttid):
     return list(seen.values())
 
 
-def fetch_appstore_date(appid):
+def fetch_appstore_date(appid, country='cn'):
     try:
-        r = requests.get('https://itunes.apple.com/lookup', params={'id': str(appid), 'country': 'cn'}, timeout=(3, 8))
+        r = requests.get('https://itunes.apple.com/lookup', params={'id': str(appid), 'country': country}, timeout=(3, 8))
         res = r.json().get('results') or []
         if not res:
             return '', ''
@@ -367,7 +367,7 @@ def _build_one(g, today, taptap_map, versions_cache):
     # App Store 官方版本日期（北京时间）
     # 只有当公告源没有覆盖到该日期（或它比公告最新日期更新）时才加节点；
     # 否则会把“商店安装包重新提审日”误当成内容更新节点（如奇迹暖暖 13.1.0 包 7/21 提审、实际 6/18 已更新）。
-    ad, av = fetch_appstore_date(aid)
+    ad, av = fetch_appstore_date(aid, g.get('primary') or 'cn')
     if ad:
         try:
             dd = date.fromisoformat(ad)

@@ -581,7 +581,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     '1611712418',
     '1590274853','1539331414',
     '6754017631',
-    '6447541184','1544031895','1423525213','1554443522','1606311056','1639079058','1507863649','1562260653','1596540193'
+    '6447541184','1544031895','1423525213','1554443522','1606311056','1639079058','1507863649','1562260653','1596540193',
+    '6756641135','6762111285'
   ];
   const CMP_MAIN_RANK = new Map(CMP_MAIN_IDS.map((id, i)=>[id, i]));
   function cmpOptionsHtml(dt){
@@ -1141,7 +1142,6 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     return best;
   }
   function gameCountryAppid(id, country){
-    if (country === 'cn') return 'cn';
     const cd = state.cd && state.cd[country];
     const list = (cd && cd.list) || [];
     const g = list.find(x=> String(x.id) === String(id));
@@ -1159,7 +1159,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       }
     }
     const prev = trendCache.get(key) || null;
-    if (ctry !== 'cn' && !gameCountryAppid(id, ctry)){
+    if (!gameCountryAppid(id, ctry)){
       const empty = {ok: true, game_id: String(id), country: ctry, range: range, series: [], empty_reason: '暂无排名趋势数据'};
       const ts = Date.now();
       trendCache.set(key, {ts: ts, data: empty, promise: null});

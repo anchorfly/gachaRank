@@ -41,8 +41,8 @@ def main():
             list(ex.map(serve.fetch_versions, stale_versions))
         print('versions refreshed=%d in %.1fs' % (len(stale_versions), time.time() - tv), flush=True)
 
-    # 更新日期缓存过期时同步刷新
-    if (not serve.UPDATES._CACHE) or (now - serve.UPDATES._CACHE_TS > serve.UPDATES.TTL):
+    # 更新日期缓存过期或新增游戏缺缓存时同步刷新
+    if (not serve.UPDATES._CACHE) or (now - serve.UPDATES._CACHE_TS > serve.UPDATES.TTL) or any(g['id'] not in serve.UPDATES._CACHE for g in games):
         tu = time.time()
         cache = serve.UPDATES.build_updates_cache(games)
         if cache.get('games'):
