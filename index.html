@@ -185,12 +185,63 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   .stat .rk{color:#c2410c}
   .stat .u-aged{border:0;background:transparent;padding:0;font-size:12px}
   .dctl{display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px;margin:20px 0 14px;padding-top:18px;border-top:1px solid var(--line-soft)}
-  .chips{display:inline-flex;gap:4px;padding:4px;border-radius:999px;background:#f1ece2;border:1px solid #e7e0d2}
+  .chips{display:inline-flex;flex-wrap:wrap;gap:4px;padding:4px;border-radius:20px;background:#f1ece2;border:1px solid #e7e0d2}
   .chip{border:0;background:transparent;color:#696255;font-size:12.5px;font-weight:600;
     padding:7px 16px;border-radius:999px;cursor:pointer;font-family:inherit;transition:all .18s var(--ease);white-space:nowrap}
   .chip:hover{color:#14181f}
   .chip.on{background:var(--accent);color:#fff;font-weight:750;
     box-shadow:0 6px 14px -8px rgba(244,81,30,.75)}
+  .chip .car{display:inline-block;margin-left:4px;font-size:10px;opacity:.75;transform:translateY(-1px)}
+  .range-wrap{position:relative;max-width:100%}
+  .date-pop-host{position:absolute;left:0;top:calc(100% + 8px);z-index:45;width:min(580px,calc(100vw - 48px))}
+  .date-pop-host:empty{display:none}
+  .dp-backdrop{display:none}
+  .date-pop{background:var(--surface);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow);padding:14px;color:var(--ink);font-size:12.5px}
+  .date-pop.single{width:min(340px,100%)}
+  .dp-head{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+  .dp-field{flex:1;min-width:130px;display:flex;flex-direction:column;gap:3px;border:1px solid var(--line);border-radius:12px;padding:7px 10px;background:var(--surface-2)}
+  .dp-field .dp-lab{font-size:10.5px;color:var(--muted);font-weight:600;letter-spacing:.02em}
+  .dp-field b{font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--ink)}
+  .dp-field.active{border-color:var(--accent);box-shadow:0 0 0 2px rgba(244,81,30,.10)}
+  .dp-to{color:var(--muted);flex:none}
+  .dp-nav{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+  .dp-arrow{width:30px;height:30px;border-radius:9px;border:1px solid var(--line);background:var(--surface-2);color:var(--ink);cursor:pointer;font-size:16px;line-height:1;font-family:inherit;display:inline-grid;place-items:center;padding:0}
+  .dp-arrow:hover:not(:disabled){border-color:#f1b69c;color:var(--accent);background:var(--accent-soft)}
+  .dp-arrow:disabled{opacity:.35;cursor:default}
+  .dp-months{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+  .dp-months.single{grid-template-columns:minmax(0,270px);justify-content:center}
+  .dp-month{min-width:0}
+  .dp-mtitle{text-align:center;font-size:13px;font-weight:700;margin-bottom:8px;color:var(--ink)}
+  .dp-week,.dp-days{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}
+  .dp-week span{text-align:center;font-size:11px;color:var(--muted);padding:3px 0 5px;font-weight:600}
+  .dp-day{height:32px;border:0;background:transparent;color:var(--ink-2);font-size:12.5px;font-family:inherit;border-radius:8px;cursor:pointer;padding:0;font-variant-numeric:tabular-nums}
+  .dp-day:hover:not(:disabled){background:var(--accent-soft);color:var(--accent)}
+  .dp-day.in-range{background:var(--accent-soft);color:var(--accent);border-radius:0}
+  .dp-day.sel-start,.dp-day.sel-end{background:var(--accent);color:#fff;font-weight:750;border-radius:8px}
+  .dp-day.today:not(.sel-start):not(.sel-end){box-shadow:inset 0 0 0 1px var(--accent);color:var(--accent)}
+  .dp-day:disabled{opacity:.28;cursor:default}
+  .dp-blank{height:32px}
+  .dp-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--line-soft)}
+  .dp-foot .btn{height:32px}
+  .dp-apply{background:var(--accent);border-color:var(--accent);color:#fff}
+  .dp-apply:hover:not(:disabled){background:var(--accent-2);border-color:var(--accent-2);color:#fff}
+  .dp-apply:disabled{opacity:.45;cursor:default}
+  @media (max-width:760px){
+    .date-pop-host{position:fixed;left:0;right:0;top:0;bottom:0;width:auto;z-index:100;display:flex;align-items:center;justify-content:center;padding:12px;pointer-events:none}
+    .dp-backdrop{display:block;position:absolute;inset:0;background:rgba(10,14,20,.45);pointer-events:auto}
+    .date-pop{position:relative;width:min(580px,100%);max-height:86vh;overflow:auto;pointer-events:auto;scrollbar-width:none;-ms-overflow-style:none}
+    .date-pop::-webkit-scrollbar{display:none;width:0;height:0}
+  }
+  @media (max-width:560px){
+    .date-pop{width:min(360px,100%);padding:12px}
+    .dp-months{grid-template-columns:1fr}
+    .dp-month.alt{display:none}
+    .dp-head{gap:6px}
+    .dp-field{min-width:0;padding:6px 8px}
+    .dp-field b{font-size:12px}
+    .dp-day{height:34px}
+    .dp-blank{height:34px}
+  }
   .cmp-actions{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .cmp-btn{height:32px;border-radius:999px;padding:0 13px;font-weight:700;box-shadow:none}
   .cmp-pill{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 5px 0 5px;border-radius:999px;
@@ -385,6 +436,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   html[data-theme="dark"] .chips{background:#171e27;border-color:#293342}
   html[data-theme="dark"] .chip{color:#9aa6b8}
   html[data-theme="dark"] .chip:hover{color:#f0f3f8}
+  html[data-theme="dark"] .chip.on{color:#fff}
   html[data-theme="dark"] .chartbox{box-shadow:0 18px 42px -30px rgba(0,0,0,.75), inset 0 1px 0 rgba(255,255,255,.04)}
   html[data-theme="dark"] .skel-gl{background:#243040}
   html[data-theme="dark"] .chart text.ax,
@@ -687,6 +739,229 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (!host) return;
     host.innerHTML = dt.pickerOpen ? cmpPickerHtml(dt) : '';
   }
+  /* ===== 自定义日期范围 ===== */
+  function pad2(n){ return (n < 10 ? '0' : '') + n; }
+  function dateStrOf(d){ return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+  function addDaysStr(ds, delta){
+    const p = String(ds).split('-').map(Number);
+    const d = new Date(Date.UTC(p[0], p[1] - 1, p[2] + delta));
+    return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate());
+  }
+  function daysBetweenStr(a, b){
+    const pa = String(a).split('-').map(Number), pb = String(b).split('-').map(Number);
+    return Math.round((Date.UTC(pb[0], pb[1] - 1, pb[2]) - Date.UTC(pa[0], pa[1] - 1, pa[2])) / 86400000);
+  }
+  function todayDateStr(){ return dateStrOf(new Date()); }
+  function customSpanDays(dt){
+    if (!dt || dt.range !== 'custom' || !dt.custom || !dt.custom.start || !dt.custom.end) return 0;
+    return Math.max(1, daysBetweenStr(dt.custom.start, dt.custom.end) + 1);
+  }
+  function isWideRange(dt){
+    return !!dt && (dt.range === 'year' || (dt.range === 'custom' && customSpanDays(dt) >= 180));
+  }
+  function baseTrendRange(range){ return range === 'custom' ? 'year' : range; }
+  function chartRangeMeta(dt){
+    const rng = dt ? dt.range : 'week';
+    const span = rng === 'custom' ? customSpanDays(dt) : (rng === 'year' ? 365 : (rng === '3m' ? 92 : (rng === 'month' ? 30 : 7)));
+    const yearLike = rng === 'year' || (rng === 'custom' && span >= 180);
+    const longLike = rng === '3m' || (rng === 'custom' && span > 35 && span < 180);
+    return {yearLike: yearLike, longLike: longLike, showUpdText: !yearLike, mt: yearLike ? 30 : (longLike ? 58 : 44)};
+  }
+  function dateChipText(ds){
+    const p = String(ds).split('-');
+    return p[0] + '.' + p[1] + '.' + p[2];
+  }
+  function rangeChipLabel(dt){
+    if (dt && dt.range === 'custom' && dt.custom && dt.custom.start && dt.custom.end){
+      const a = dateChipText(dt.custom.start), b = dateChipText(dt.custom.end);
+      if (dt.custom.start.slice(0,4) === dt.custom.end.slice(0,4)) return a + '-' + b.slice(5);
+      return a + '-' + b;
+    }
+    return '自定义';
+  }
+  function customBounds(){
+    const max = todayDateStr();
+    return {min: addDaysStr(max, -364), max: max};
+  }
+  function initDateDraft(dt){
+    const bounds = customBounds();
+    let start = '', end = '';
+    if (dt.custom && dt.custom.start && dt.custom.end){ start = dt.custom.start; end = dt.custom.end; }
+    else {
+      const backs = {week:6, month:29, '3m':91, year:364};
+      end = bounds.max;
+      start = addDaysStr(end, -(backs[dt.range] != null ? backs[dt.range] : 29));
+    }
+    if (start < bounds.min) start = bounds.min;
+    if (end > bounds.max) end = bounds.max;
+    if (start > end){ const t = start; start = end; end = t; }
+    let anchor = end;
+    if (daysBetweenStr(start, end) <= 62) anchor = start;
+    const p = anchor.split('-').map(Number);
+    return {start: start, end: end, y: p[0], m: p[1]};
+  }
+  function filterSeriesByRange(pts, start, end){
+    if (!pts) return null;
+    const out = pts.filter(p=>{
+      const ds = fmtFullDate(p.ts);
+      return ds >= start && ds <= end;
+    });
+    return out.some(p=> p.v != null) ? out : null;
+  }
+  function monthKey(y, m){ return y * 12 + (m - 1); }
+  function shiftMonth(y, m, delta){
+    const k = y * 12 + (m - 1) + delta;
+    return {y: Math.floor(k / 12), m: (k % 12) + 1};
+  }
+  function calendarMonthHtml(y, m, draft, bounds, cls){
+    const firstDow = new Date(Date.UTC(y, m - 1, 1)).getUTCDay();
+    const total = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    let cells = '';
+    for (let i = 0; i < firstDow; i++) cells += '<span class="dp-blank"></span>';
+    const start = draft.start, end = draft.end;
+    for (let d = 1; d <= total; d++){
+      const ds = y + '-' + pad2(m) + '-' + pad2(d);
+      const disabled = ds < bounds.min || ds > bounds.max;
+      const isStart = ds === start, isEnd = ds === end;
+      const inRange = !!(start && end && ds > start && ds < end);
+      let c = 'dp-day';
+      if (ds === bounds.max) c += ' today';
+      if (inRange) c += ' in-range';
+      if (isStart) c += ' sel-start';
+      if (isEnd) c += ' sel-end';
+      cells += '<button type="button" class="'+c+'" data-dp="day" data-date="'+ds+'"'+(disabled?' disabled':'')+' aria-label="'+ds+'">'+d+'</button>';
+    }
+    return '<div class="dp-month'+(cls?' '+cls:'')+'"><div class="dp-mtitle">'+y+'年'+m+'月</div>'+
+      '<div class="dp-week"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>'+
+      '<div class="dp-days">'+cells+'</div></div>';
+  }
+  function datePopHtml(dt){
+    const draft = dt.dateDraft;
+    if (!draft) return '';
+    const bounds = customBounds();
+    const next = shiftMonth(draft.y, draft.m, 1);
+    const minP = bounds.min.split('-').map(Number), maxP = bounds.max.split('-').map(Number);
+    const minK = monthKey(minP[0], minP[1]), maxK = monthKey(maxP[0], maxP[1]);
+    const curK = monthKey(draft.y, draft.m), nextK = monthKey(next.y, next.m);
+    const hasNext = nextK <= maxK;
+    const monthsHtml = calendarMonthHtml(draft.y, draft.m, draft, bounds, '') +
+      (hasNext ? calendarMonthHtml(next.y, next.m, draft, bounds, 'alt') : '');
+    const pickingEnd = !!(draft.start && !draft.end);
+    const fields = '<div class="dp-head">'+
+      '<div class="dp-field'+(pickingEnd?'':' active')+'"><span class="dp-lab">开始日期</span><b>'+(draft.start || '请选择')+'</b></div>'+
+      '<span class="dp-to">—</span>'+
+      '<div class="dp-field'+(pickingEnd?' active':'')+'"><span class="dp-lab">结束日期</span><b>'+(draft.end || '请选择')+'</b></div>'+
+      '</div>';
+    return '<div class="dp-backdrop" data-dp="cancel"></div>'+
+      '<div class="date-pop'+(hasNext?'':' single')+'" id="datePop" role="dialog" aria-label="选择日期范围">'+
+      fields+
+      '<div class="dp-nav"><button type="button" class="dp-arrow" data-dp="prev" aria-label="上个月"'+(curK > minK ? '' : ' disabled')+'>‹</button>'+
+      '<button type="button" class="dp-arrow" data-dp="next" aria-label="下个月"'+(curK < maxK ? '' : ' disabled')+'>›</button></div>'+
+      '<div class="dp-months'+(hasNext?'':' single')+'">'+monthsHtml+'</div>'+
+      '<div class="dp-foot"><button type="button" class="btn" data-dp="cancel">取消</button>'+
+      '<button type="button" class="btn dp-apply" data-dp="apply"'+((draft.start && draft.end)?'':' disabled')+'>确定</button></div>'+
+      '</div>';
+  }
+  function renderDatePopHost(){
+    const dt = state.detail, host = document.getElementById('datePopHost');
+    if (!dt || !host) return;
+    host.innerHTML = dt.dateOpen ? datePopHtml(dt) : '';
+  }
+  function syncRangeChips(){
+    const dt = state.detail, box = document.getElementById('dRange');
+    if (!dt || !box) return;
+    box.querySelectorAll('.chip[data-range]').forEach(b=>{
+      const r = b.dataset.range;
+      const on = r === 'custom' ? (dt.range === 'custom' || dt.dateOpen) : (dt.range === r && !dt.dateOpen);
+      b.classList.toggle('on', on);
+      if (r === 'custom') b.innerHTML = esc(rangeChipLabel(dt)) + '<span class="car">▾</span>';
+    });
+  }
+  function openDatePop(){
+    const dt = state.detail;
+    if (!dt) return;
+    dt.dateDraft = initDateDraft(dt);
+    dt.dateOpen = true;
+    dt.pickerOpen = false; dt.cmpQ = '';
+    const ph = document.getElementById('dPickerHost');
+    if (ph) ph.innerHTML = '';
+    renderDatePopHost();
+    syncRangeChips();
+  }
+  function closeDatePop(){
+    const dt = state.detail;
+    if (!dt || !dt.dateOpen) return;
+    dt.dateOpen = false;
+    dt.dateDraft = null;
+    renderDatePopHost();
+    syncRangeChips();
+  }
+  function handleDatePopAction(action, date){
+    const dt = state.detail;
+    if (!dt || !dt.dateOpen || !dt.dateDraft) return;
+    const draft = dt.dateDraft;
+    if (action === 'cancel'){ closeDatePop(); return; }
+    if (action === 'apply'){
+      if (!draft.start || !draft.end) return;
+      setDetailRange('custom', {start: draft.start, end: draft.end});
+      return;
+    }
+    if (action === 'prev' || action === 'next'){
+      const bounds = customBounds();
+      const minP = bounds.min.split('-').map(Number), maxP = bounds.max.split('-').map(Number);
+      const shifted = shiftMonth(draft.y, draft.m, action === 'prev' ? -1 : 1);
+      const k = monthKey(shifted.y, shifted.m);
+      if (k < monthKey(minP[0], minP[1]) || k > monthKey(maxP[0], maxP[1])) return;
+      draft.y = shifted.y; draft.m = shifted.m;
+      renderDatePopHost();
+      return;
+    }
+    if (action === 'day' && date){
+      const bounds = customBounds();
+      if (date < bounds.min || date > bounds.max) return;
+      if (!draft.start || (draft.start && draft.end)){
+        draft.start = date;
+        draft.end = '';
+      } else if (date < draft.start){
+        draft.end = draft.start;
+        draft.start = date;
+      } else {
+        draft.end = date;
+      }
+      renderDatePopHost();
+    }
+  }
+  function setDetailRange(rng, custom){
+    const dt = state.detail;
+    if (!dt) return;
+    dt.range = rng;
+    dt.custom = rng === 'custom' ? custom : null;
+    dt.dateOpen = false;
+    dt.dateDraft = null;
+    dt.pickerOpen = false;
+    dt.cmpQ = '';
+    dt.error = null;
+    dt.hidden = new Set();
+    dt.data = null;
+    dt.loading = true;
+    const baseRng = baseTrendRange(rng);
+    const ctry = dt.country || curCountry();
+    if (ctry === 'all'){
+      const ta = peekAllTrends(dt.id, baseRng);
+      if (ta && ta.data){ dt.data = ta.data; dt.loading = false; }
+      (dt.cmps || []).forEach(x=>{ x.data = null; x.loading = false; x.error = null; });
+    } else {
+      const tc = peekTrend(dt.id, baseRng, ctry);
+      if (tc && tc.data){ dt.data = tc.data; dt.loading = false; }
+      (dt.cmps || []).forEach(x=>{
+        const cx = peekTrend(x.id, baseRng, ctry);
+        x.data = (cx && cx.data) ? cx.data : null;
+        x.loading = false;
+        x.error = null;
+      });
+    }
+    fetchTrend();
+  }
   function renderDetailView(){
     const dt = state.detail;
     const g = findGame(dt.id);
@@ -719,13 +994,15 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       }
       cmpHtml += '</div><div class="cmp-host" id="dPickerHost">'+(dt.pickerOpen?cmpPickerHtml(dt):'')+'</div>';
     }
+    const rangeBtns = [['week','近一周'],['month','近一个月'],['3m','近三个月'],['year','近一年']].map(x=>
+      '<button type="button" class="chip'+((dt.range===x[0] && !dt.dateOpen)?' on':'')+'" data-range="'+x[0]+'">'+x[1]+'</button>').join('')+
+      '<button type="button" class="chip chip-custom'+((dt.range==='custom'||dt.dateOpen)?' on':'')+'" data-range="custom">'+esc(rangeChipLabel(dt))+'<span class="car">▾</span></button>';
     let html = '<div class="detail"><div class="dtop"><a class="back" href="#/">← 返回榜单</a>'+countrySegHtml('dCountry', true, dt.country || curCountry())+'</div>'+
       '<div class="dcard"><div class="dhead">'+avatarHtml(g,'big')+
       '<div class="dinfo"><div class="dname">'+esc(g.name)+gameTag(g)+'</div>'+
       statsHtml+'</div></div>'+
-      '<div class="dctl"><div class="chips" id="dRange">'+
-      [['week','近一周'],['month','近一个月'],['3m','近三个月'],['year','近一年']].map(x=>'<button type="button" class="chip'+(dt.range===x[0]?' on':'')+'" data-range="'+x[0]+'">'+x[1]+'</button>').join('')+
-      '</div>'+cmpHtml+'</div>'+
+      '<div class="dctl"><div class="range-wrap"><div class="chips" id="dRange">'+rangeBtns+
+      '</div><div class="date-pop-host" id="datePopHost">'+(dt.dateOpen ? datePopHtml(dt) : '')+'</div></div>'+cmpHtml+'</div>'+
       '<div id="dBody">';
     if (dt.loading){
       html += renderChartSkeleton();
@@ -762,11 +1039,15 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const pts = s.points.map(p=> ({ts: p[0], v: (p && typeof p[1] === 'number' && p[1] > 0) ? p[1] : null}));
     return pts.some(p=> p.v != null) ? pts : null;
   }
-  function pickRankSeries(data, country){
+  function pickRankSeries(data, country, dt){
     const list = ((data && data.series) || []).filter(Boolean);
     const total = list.find(s=> String(s.id) === '36' || /^总榜/.test(s.name || ''));
     const game = list.find(s=> String(s.id) === '6014' || /^游戏\(/.test(s.name || ''));
-    const tp = seriesPoints(total), gp = seriesPoints(game);
+    let tp = seriesPoints(total), gp = seriesPoints(game);
+    if (dt && dt.range === 'custom' && dt.custom){
+      tp = filterSeriesByRange(tp, dt.custom.start, dt.custom.end);
+      gp = filterSeriesByRange(gp, dt.custom.start, dt.custom.end);
+    }
     if ((country || 'cn') === 'us'){
       const tc = tp ? tp.filter(p=> p.v != null).length : 0;
       const gc = gp ? gp.filter(p=> p.v != null).length : 0;
@@ -825,12 +1106,12 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       const code = c[0], label = c[1];
       const cd = byCountry[code];
       if (!cd || !cd.ok) return;
-      const picked = pickRankSeries(cd, code);
+      const picked = pickRankSeries(cd, code, dt);
       if (!picked) return;
       entries.push({code: code, label: label, picked: picked, pts: picked.pts, color: colors[code] || '#ff6a3d'});
     });
     if (!entries.length){
-      box.innerHTML = '<div class="chempty">暂无排名趋势数据</div>';
+      box.innerHTML = '<div class="chempty">'+(dt.range === 'custom' ? '所选日期暂无排名数据' : '暂无排名趋势数据')+'</div>';
       if (legendEl) legendEl.innerHTML = '';
       return;
     }
@@ -859,10 +1140,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const focusStroke = dark ? 'rgba(255,255,255,.26)' : 'rgba(20,24,31,.24)';
     const W = Math.max(220, Math.floor(box.clientWidth || 900));
     const H = Math.max(360, Math.round(box.getBoundingClientRect().height || (W < 560 ? 500 : 680)));
-    const showUpdText = dt.range !== 'year';
+    const meta = chartRangeMeta(dt);
+    const showUpdText = meta.showUpdText;
     const narrow = W < 320;
     const ml = narrow ? 42 : 58, mr = narrow ? 18 : 30, mb = 42;
-    const mt = dt.range === 'year' ? 30 : (dt.range === '3m' ? 58 : 44);
+    const mt = meta.mt;
     const iw = W - ml - mr, ih = H - mt - mb;
     let maxRank = 0;
     entries.forEach(e=> e.vals.forEach(v=>{ if (v != null && v > maxRank) maxRank = v; }));
@@ -1042,11 +1324,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       drawAllCountriesChart(box, dt, document.getElementById('clegend'));
       return;
     }
-    const picked = pickRankSeries(d, dCountry);
+    const picked = pickRankSeries(d, dCountry, dt);
     const pts = picked ? picked.pts : null;
     const legendEl = document.getElementById('clegend');
     if (!pts){
-      box.innerHTML = '<div class="chempty">暂无排名趋势数据</div>';
+      box.innerHTML = '<div class="chempty">'+(dt.range === 'custom' ? '所选日期暂无排名数据' : '暂无排名趋势数据')+'</div>';
       if (legendEl) legendEl.innerHTML = '';
       return;
     }
@@ -1063,7 +1345,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       let vals = null;
       if (c.data && c.data.ok){
         const map = new Map();
-        const cpObj = pickRankSeries(c.data, dCountry);
+        const cpObj = pickRankSeries(c.data, dCountry, dt);
         const cp = cpObj ? cpObj.pts : null;
         if (cp) cp.forEach(p=> map.set(fmtFullDate(p.ts), p.v));
         vals = pts.map(p=>{
@@ -1083,10 +1365,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const focusStroke = dark ? 'rgba(255,255,255,.26)' : 'rgba(20,24,31,.24)';
     const W = Math.max(220, Math.floor(box.clientWidth || 900));
     const H = Math.max(360, Math.round(box.getBoundingClientRect().height || (W < 560 ? 500 : 680)));
-    const showUpdText = dt.range !== 'year';
+    const meta = chartRangeMeta(dt);
+    const showUpdText = meta.showUpdText;
     const narrow = W < 320;
     const ml = narrow ? 42 : 58, mr = narrow ? 18 : 30, mb = 42;
-    const mt = dt.range === 'year' ? 30 : (dt.range === '3m' ? 58 : 44);
+    const mt = meta.mt;
     const iw = W - ml - mr, ih = H - mt - mb;
     let maxRank = 0;
     pts.forEach(p=>{ if (p.v != null && p.v > maxRank) maxRank = p.v; });
@@ -1303,6 +1586,15 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (e.target && e.target.closest && e.target.closest('#chHit')) return;
     hideChartTip();
   }, true);
+  document.addEventListener('pointerdown', e=>{
+    const dt = state.detail;
+    if (!dt || !dt.dateOpen) return;
+    if (e.target && e.target.closest && (e.target.closest('#datePop') || e.target.closest('[data-dp]') || e.target.closest('#dRange button[data-range="custom"]'))) return;
+    closeDatePop();
+  }, true);
+  document.addEventListener('keydown', e=>{
+    if (e.key === 'Escape' && state.detail && state.detail.dateOpen) closeDatePop();
+  });
 
   /* ===== 渲染入口 ===== */
   function render(){
@@ -1310,7 +1602,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const foot = document.getElementById('foot');
     const main = document.getElementById('main');
     const wrap = document.querySelector('.wrap');
-    if (wrap) wrap.classList.toggle('wide', state.view === 'detail' && !!state.detail && state.detail.range === 'year');
+    if (wrap) wrap.classList.toggle('wide', state.view === 'detail' && isWideRange(state.detail));
     if (state.view === 'detail'){
       listCtl.style.display = 'none';
       foot.style.display = 'none';
@@ -1483,10 +1775,10 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   }
   function ensureCmpTrend(dt, item, fresh){
     if (!dt || !item) return Promise.resolve();
-    const cid = item.id, rng = dt.range, ctry = dt.country || curCountry();
+    const cid = item.id, rng = dt.range, baseRng = baseTrendRange(rng), ctry = dt.country || curCountry();
     const alive = ()=> state.detail === dt && dt.country === ctry && (dt.cmps || []).indexOf(item) >= 0 && dt.range === rng;
     if (!fresh){
-      const c = peekTrend(cid, rng, ctry);
+      const c = peekTrend(cid, baseRng, ctry);
       if (c && c.data){
         if (alive()){
           const changed = item.data !== c.data || item.loading || !!item.error;
@@ -1496,7 +1788,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
           if (changed) render();
         }
         if (Date.now() - c.ts < TREND_TTL_MS) return Promise.resolve();
-        return loadTrend(cid, rng, ctry, false).then(j=>{
+        return loadTrend(cid, baseRng, ctry, false).then(j=>{
           if (!alive()) return;
           item.data = j;
           item.loading = false;
@@ -1513,7 +1805,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       if (!hadData) item.data = null;
       if (hadErr) render();
     }
-    return loadTrend(cid, rng, ctry, fresh).then(j=>{
+    return loadTrend(cid, baseRng, ctry, fresh).then(j=>{
       if (!alive()) return;
       item.data = j;
       item.loading = false;
@@ -1569,10 +1861,10 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   async function fetchTrend(fresh){
     const dt = state.detail;
     if (!dt) return;
-    const rng = dt.range, ctry = dt.country || curCountry();
+    const rng = dt.range, baseRng = baseTrendRange(rng), ctry = dt.country || curCountry();
     const isAll = ctry === 'all';
     if (!fresh){
-      const c = isAll ? peekAllTrends(dt.id, rng) : peekTrend(dt.id, rng, ctry);
+      const c = isAll ? peekAllTrends(dt.id, baseRng) : peekTrend(dt.id, baseRng, ctry);
       if (c && c.data){
         dt.loading = false;
         dt.error = null;
@@ -1581,7 +1873,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         render();
         if (!isAll) ensureAllCmps(dt, false);
         if (Date.now() - c.ts >= TREND_TTL_MS){
-          (isAll ? loadAllTrends(dt.id, rng, false) : loadTrend(dt.id, rng, ctry, false)).then(j=>{
+          (isAll ? loadAllTrends(dt.id, baseRng, false) : loadTrend(dt.id, baseRng, ctry, false)).then(j=>{
             if (state.detail !== dt || dt.range !== rng || dt.country !== ctry) return;
             dt.data = j;
             dt.error = null;
@@ -1595,7 +1887,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     dt.error = null;
     render();
     try {
-      const j = isAll ? await loadAllTrends(dt.id, rng, fresh) : await loadTrend(dt.id, rng, ctry, fresh);
+      const j = isAll ? await loadAllTrends(dt.id, baseRng, fresh) : await loadTrend(dt.id, baseRng, ctry, fresh);
       if (state.detail !== dt || dt.range !== rng || dt.country !== ctry) return;
       dt.data = j;
       dt.hidden = new Set();
@@ -1618,8 +1910,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (m){
       const id = m[1];
       if (!state.detail || state.detail.id !== id){
-        state.detail = {id: id, platform: 'iphone', country: curCountry(), range: 'week', data: null, loading: true, error: null, hidden: new Set(),
-          cmps: [], pickerOpen: false, cmpQ: ''};
+        state.detail = {id: id, platform: 'iphone', country: curCountry(), range: 'week', custom: null, data: null, loading: true, error: null, hidden: new Set(),
+          cmps: [], pickerOpen: false, cmpQ: '', dateOpen: false, dateDraft: null};
         state.view = 'detail';
         fetchTrend();
       } else {
@@ -1661,16 +1953,19 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     dt.country = c;
     dt.pickerOpen = false;
     dt.cmpQ = '';
+    dt.dateOpen = false;
+    dt.dateDraft = null;
     dt.error = null;
     dt.hidden = new Set();
     dt.data = null;
     dt.loading = true;
+    const baseRng = baseTrendRange(dt.range);
     if (c !== 'all'){
-      const tc = peekTrend(dt.id, dt.range, c);
+      const tc = peekTrend(dt.id, baseRng, c);
       dt.data = (tc && tc.data) ? tc.data : null;
       dt.loading = !dt.data;
       (dt.cmps || []).forEach(x=>{
-        const cx = peekTrend(x.id, dt.range, c);
+        const cx = peekTrend(x.id, baseRng, c);
         x.data = (cx && cx.data) ? cx.data : null;
         x.loading = false;
         x.error = null;
@@ -1696,18 +1991,22 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       location.hash = '#/game/' + row.dataset.id;
       return;
     }
+    const dpBtn = e.target.closest('[data-dp]');
+    if (dpBtn && state.detail && state.detail.dateOpen){
+      handleDatePopAction(dpBtn.dataset.dp, dpBtn.dataset.date);
+      return;
+    }
     const rbtn = e.target.closest('#dRange .chip[data-range]');
     if (rbtn){
       const dt = state.detail;
       const rng = rbtn.dataset.range;
-      if (!dt || dt.loading || dt.range === rng) return;
-      dt.range = rng;
-      dt.data = null;
-      (dt.cmps || []).forEach(c=>{ c.data = null; c.loading = false; c.error = null; });
-      dt.pickerOpen = false;
-      dt.cmpQ = '';
-      dt.hidden = new Set();
-      fetchTrend();
+      if (!dt || dt.loading) return;
+      if (rng === 'custom'){
+        if (dt.dateOpen) closeDatePop(); else openDatePop();
+        return;
+      }
+      if (dt.range === rng) return;
+      setDetailRange(rng, null);
       return;
     }
     if (e.target.closest('#dRetry')){
