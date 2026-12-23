@@ -360,7 +360,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--line);background:var(--surface);
     color:var(--ink);cursor:pointer;box-shadow:var(--shadow-sm);
     transition:color .18s var(--ease),border-color .18s var(--ease),background .18s var(--ease),transform .18s var(--ease)}
-  .theme-toggle:hover{color:var(--accent);border-color:#f1b69c;background:var(--accent-soft);transform:translateY(-1px)}
+  @media (hover:hover) and (pointer:fine){
+    .theme-toggle:hover{color:var(--accent);border-color:#f1b69c;background:var(--accent-soft);transform:translateY(-1px)}
+  }
   .theme-toggle svg{width:18px;height:18px;display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
   .theme-toggle .ico-sun{display:none}
 
@@ -450,7 +452,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   html[data-theme="dark"] .chtip{background:#1e2735;border-color:rgba(255,255,255,.14);box-shadow:0 18px 40px -12px rgba(0,0,0,.8)}
   html[data-theme="dark"] .theme-toggle .ico-sun{display:block}
   html[data-theme="dark"] .theme-toggle .ico-moon{display:none}
-  html[data-theme="dark"] .theme-toggle:hover{border-color:rgba(255,106,61,.42)}
+  @media (hover:hover) and (pointer:fine){
+    html[data-theme="dark"] .theme-toggle:hover{border-color:rgba(255,106,61,.42)}
+  }
   .chart{touch-action:pan-y}
   @media (max-width:900px), (hover:none) and (pointer:coarse){
     html,body{scrollbar-width:none;-ms-overflow-style:none}
@@ -466,6 +470,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   }
   @media (max-width:900px){
     .theme-toggle{position:absolute;top:10px;right:10px;width:36px;height:36px}
+    .theme-toggle:hover{color:var(--ink);border-color:var(--line);background:var(--surface);transform:none}
+    html[data-theme="dark"] .theme-toggle:hover{color:var(--ink);border-color:var(--line);background:var(--surface)}
+    .chip.on{box-shadow:none}
     .dtop{display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;gap:8px;margin:0 2px 12px}
     .dtop .back{justify-self:start;min-height:36px}
     .dtop .seg{justify-self:center;max-width:100%}
@@ -481,6 +488,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     .chtip{max-width:calc(100% - 8px)}
     .chtip .trow .tn{max-width:118px}
     .chtip .trow .tv{padding-left:10px}
+  }
+  @media (hover:none) and (pointer:coarse){
+    .theme-toggle:focus-visible{outline:none}
   }
   @media (max-width:560px){
     .dctl{gap:10px}
