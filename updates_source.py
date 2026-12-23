@@ -1,0 +1,424 @@
+# -*- coding: utf-8 -*-
+"""
+游戏更新时间来源
+------------------------------------------------
+旧的“更新时间”直接取七麦 appinfo 的 App Store 版本日期，存在两个问题：
+1. App Store 接口给的是 UTC 日期，北京时间凌晨发布时会提前一天（原神 7.3 / 鸣潮 4.0 等）；
+2. 不少老游戏靠热更新/资源更新，App Store 安装包长期不提审（奇迹暖暖等），日期严重滞后。
+
+本模块改为：
+- 主来源：TapTap 官方论坛的版本更新/维护公告（解析公告里的实际维护更新日期）；
+- 官方补充：阴阳师官网公告列表（每周维护更新公告）；
+- 基线：App Store 官方 lookup 接口的 currentVersionReleaseDate（按北京时间换算）；
+- 更新节点：官方公告日期 + 七麦版本历史里的主版本号（x.y.0，UTC 日期 +1 天）+ App Store 最新版本日期。
+
+缓存写入 updates_cache.json，默认 12 小时内复用；过期后在后台刷新，不阻塞页面。
+"""
+import json, os, re, time, threading
+from datetime import datetime, date, timedelta
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+import requests
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+UPDATES_FILE = os.path.join(BASE, 'updates_cache.json')
+MAP_FILE = os.path.join(BASE, 'taptap_map.json')
+VERSIONS_FILE = os.path.join(BASE, 'versions_cache.json')
+GAMES_FILE = os.path.join(BASE, 'games.json')
+
+TTL = 12 * 3600
+TT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
+XUA = 'V=1&PN=WebApp&LANG=zh_CN&VN_CODE=100000000&LOC=CN&PLT=PC&DS=Android'
+TT_FORUM = 'https://www.taptap.cn/webapiv2/forum-feed-search/v1/by-keyword'
+TT_KWS = ['更新公告', '维护公告', '版本更新', '更新说明', '更新维护']
+WORKERS = 8
+
+ALIAS_APPID = {
+    '1569029742': '1467190251',   # 云·原神 -> 原神
+    '6475038985': '1523037824',   # 云·星穹铁道 -> 崩坏：星穹铁道
+    '6503421200': '1606359076',   # 云·绝区零 -> 绝区零
+    '6478398975': '6450693428',   # 云·鸣潮 -> 鸣潮
+}
+
+_LOCK = threading.Lock()
+_REFRESHING = False
+_CACHE = None
+_CACHE_TS = 0.0
+
+
+# ---------------- 缓存读写 / 对外接口 ----------------
+def _load_cache():
+    global _CACHE, _CACHE_TS
+    try:
+        raw = json.load(open(UPDATES_FILE, encoding='utf-8'))
+        if isinstance(raw, dict) and isinstance(raw.get('games'), dict):
+            _CACHE = raw['games']
+            _CACHE_TS = float(raw.get('ts') or 0)
+    except Exception:
+        pass
+
+
+def _read_games():
+    try:
+        return json.load(open(GAMES_FILE, encoding='utf-8'))
+    except Exception:
+        return []
+
+
+def ensure_updates(games=None):
+    """缓存过期时启动后台刷新（不阻塞调用方）"""
+    global _REFRESHING
+    with _LOCK:
+        if _CACHE is None:
+            _load_cache()
+        if _CACHE is not None and _CACHE_TS and (time.time() - _CACHE_TS < TTL):
+            return
+        if _REFRESHING:
+            return
+        _REFRESHING = True
+    games = games or _read_games()
+    threading.Thread(target=_refresh_worker, args=(games,), daemon=True).start()
+
+
+def _refresh_worker(games):
+    global _CACHE, _CACHE_TS, _REFRESHING
+    try:
+        cache = build_updates_cache(games)
+        if cache.get('games'):
+            tmp = UPDATES_FILE + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(cache, f, ensure_ascii=False, separators=(',', ':'))
+            os.replace(tmp, UPDATES_FILE)
+            _CACHE = cache['games']
+            _CACHE_TS = float(cache.get('ts') or time.time())
+    except Exception:
+        pass
+    finally:
+        with _LOCK:
+            _REFRESHING = False
+
+
+def get_update(appid):
+    if _CACHE is None:
+        _load_cache()
+    return (_CACHE or {}).get(str(appid))
+
+
+def get_update_dates(appid):
+    info = get_update(appid) or {}
+    return [x.get('date') for x in (info.get('dates') or []) if x.get('date')]
+
+
+# ---------------- 日期解析 ----------------
+FULL = r'(20\d{2})\s*[年/.\-]\s*(\d{1,2})\s*[月/.\-]\s*(\d{1,2})\s*日?'
+MD = r'(\d{1,2})\s*月\s*(\d{1,2})\s*日'
+DATE = r'(?:' + FULL + r'|' + MD + r')'
+
+
+def _infer_date(y, m, d, ct):
+    try:
+        if y:
+            return date(int(y), int(m), int(d))
+        cd = datetime.fromtimestamp(ct).date()
+        best = None
+        for yy in (cd.year - 1, cd.year, cd.year + 1):
+            try:
+                c = date(yy, int(m), int(d))
+            except Exception:
+                continue
+            if best is None or abs((c - cd).days) < abs((best - cd).days):
+                best = c
+        return best
+    except Exception:
+        return None
+
+
+def parse_update_date(p):
+    title = p.get('title') or ''
+    summary = p.get('summary') or ''
+    ct = p.get('ct') or 0
+    if not ct:
+        return None
+    cdate = datetime.fromtimestamp(ct).date()
+    text = title + '\n' + summary
+    cands = []
+
+    def add(d, pri):
+        if not d:
+            return
+        delta = (d - cdate).days
+        if -3 <= delta <= 45:
+            cands.append((pri, delta, d))
+
+    def dates_in(seg):
+        out = []
+        for m in re.finditer(DATE, seg):
+            g = m.groups()
+            d = _infer_date(g[0], g[1], g[2], ct) if g[0] else _infer_date(None, g[3], g[4], ct)
+            if d:
+                out.append(d)
+        return out
+
+    for m in re.finditer(r'(?:更新维护时间|更新开始时间|维护时间|更新时间|维护更新开始时间|停服维护时间|维护更新时段|更新维护时段|实施时间|开启时间|开放时间)[^0-9]{0,14}' + DATE, text):
+        g = m.groups()
+        add(_infer_date(g[0], g[1], g[2], ct) if g[0] else _infer_date(None, g[3], g[4], ct), 10)
+    for d in dates_in(title):
+        add(d, 9)
+    for m in re.finditer(r'(?:将于|预计于|预计将于|将在|定于|即将于|会于|会在|计划于)[^，。；;\n]{0,12}' + DATE, text):
+        g = m.groups()
+        add(_infer_date(g[0], g[1], g[2], ct) if g[0] else _infer_date(None, g[3], g[4], ct), 8)
+    for m in re.finditer(r'(?:版本更新|更新维护|停服更新|维护更新|版本开启|版本上线|更新公告|维护公告|更新说明|更新完成|已更新)', text):
+        for d in dates_in(text[m.end():m.end() + 55]):
+            add(d, 7)
+    for m in re.finditer(DATE + r'.{0,14}(?:更新|维护|开启|上线)', text):
+        g = m.groups()
+        add(_infer_date(g[0], g[1], g[2], ct) if g[0] else _infer_date(None, g[3], g[4], ct), 7)
+    if not cands:
+        if re.search(r'版本更新公告|更新公告|维护公告|更新说明|停服维护公告|停机维护公告|版本开启|版本上线|版本平衡性调整|更新完成公告', title) and not re.search(r'预告|前瞻|预下载|情报', title):
+            add(cdate, 5)
+    if not cands:
+        return None
+    cands.sort(key=lambda x: (-x[0], abs(x[1] - 1)))
+    return cands[0][2]
+
+
+HARD_BAD = re.compile(r'停止更新|停止运营|停运|关服|恢复更新|活动跃迁|唤取|卡池|礼包|优惠|问卷|反馈|补偿|中奖|开奖|直播|鉴赏|皮肤|时装|套装|角色|CG|壁纸|表情包|福利|预约|抽奖|云游戏|下载安装|客户端下载|版本已更新至|新闻|公告解读')
+SOFT_BAD = re.compile(r'前瞻|情报|预告|预下载')
+GOOD = re.compile(r'更新公告|维护公告|更新说明|维护说明|更新维护|维护更新|停服更新|停服维护|停机维护|停机更新|更新通知|更新的通知|更新预告|维护预告|版本更新|版本开启|版本上线|版本前瞻|更新前瞻|更新内容|更新介绍|版本维护|版本平衡性调整|版本调整|更新情报|维护通知|维护结束|停服维护结束|内容更新|更新完成')
+STRONG = re.compile(r'版本更新|更新公告|维护公告|更新说明|更新维护|维护更新|停服更新|停服维护|停机维护|停机更新|更新通知|版本开启|版本上线|版本平衡性调整|更新预告|维护预告')
+
+
+def _officialish(p, name):
+    v = p.get('vreason') or ''
+    a = p.get('author') or ''
+    if re.search(r'官方|运营|制作组|团队|小助手|版主|GM|管理员|社区|客服|协会', v):
+        return True
+    if re.search(r'官方|运营|制作组|团队|小助手|版主|院司|协会', a):
+        return True
+    if v and name in v and not re.search(r'视频作者|玩赏家|攻略|主播|UP主', v):
+        return True
+    if a == name:
+        return True
+    # 少数官方运营/社区账号没有认证标识，但长期发布官方模板公告
+    if name == '恋与深空' and a == '米拉尔沃斯':
+        return True
+    if name == '火环' and a in ('阿尔法', '黄金鸮商会'):
+        return True
+    if name == '物华弥新' and a == '桃不掉了':
+        return True
+    if name == '行界' and a == '叮叮当':
+        return True
+    return False
+
+
+def _keep_post(p, name):
+    t = p.get('title') or ''
+    if HARD_BAD.search(t):
+        return False
+    if not _officialish(p, name):
+        return False
+    if SOFT_BAD.search(t) and not STRONG.search(t):
+        return False
+    return bool(GOOD.search(t))
+
+
+# ---------------- 网络抓取 ----------------
+_TT_LOCAL = threading.local()
+
+
+def _tt_session():
+    s = getattr(_TT_LOCAL, 's', None)
+    if s is None:
+        s = requests.Session()
+        s.headers.update({'User-Agent': TT_UA, 'Accept': 'application/json'})
+        _TT_LOCAL.s = s
+    return s
+
+
+def fetch_tt_posts(ttid):
+    if not ttid:
+        return []
+    s = _tt_session()
+    seen = {}
+    for kw in TT_KWS:
+        try:
+            r = s.get(TT_FORUM, params={'kw': kw, 'sort': 'created', 'app_id': str(ttid), 'limit': '30', 'X-UA': XUA}, timeout=(3, 8))
+            if r.status_code != 200:
+                continue
+            j = r.json()
+        except Exception:
+            continue
+        for it in ((j.get('data') or {}).get('list') or []):
+            m = it.get('moment') or {}
+            top = ((m.get('extended_entities') or {}).get('topics') or [{}])[0]
+            au = (m.get('author') or {}).get('user') or {}
+            ver = au.get('verified') or {}
+            pid = str(m.get('id') or '')
+            ct = m.get('created_time') or m.get('publish_time') or 0
+            if not pid or not ct:
+                continue
+            seen[pid] = {
+                'id': pid,
+                'title': (top.get('title') or (m.get('sharing') or {}).get('title') or '').strip(),
+                'summary': (top.get('summary') or '').strip()[:1200],
+                'ct': int(ct),
+                'author': (au.get('name') or '').strip(),
+                'vreason': (ver.get('reason') or '').strip(),
+            }
+        time.sleep(0.04)
+    return list(seen.values())
+
+
+def fetch_appstore_date(appid):
+    try:
+        r = requests.get('https://itunes.apple.com/lookup', params={'id': str(appid), 'country': 'cn'}, timeout=(3, 8))
+        res = r.json().get('results') or []
+        if not res:
+            return '', ''
+        x = res[0]
+        raw = x.get('currentVersionReleaseDate') or ''
+        dt = datetime.strptime(raw, '%Y-%m-%dT%H:%M:%SZ') + timedelta(hours=8)
+        return dt.strftime('%Y-%m-%d'), x.get('version') or ''
+    except Exception:
+        return '', ''
+
+
+def fetch_yys_updates(today):
+    """阴阳师官网公告列表：抓取近一年每周的维护更新公告日期"""
+    out = {}
+    s = requests.Session()
+    s.headers.update({'User-Agent': TT_UA})
+    for page in range(1, 16):
+        url = 'https://yys.163.com/m/gonggao/' if page == 1 else 'https://yys.163.com/m/gonggao/index_%d.html' % page
+        try:
+            r = s.get(url, timeout=(3, 8))
+            r.encoding = 'utf-8'
+            t = r.text
+        except Exception:
+            break
+        found = 0
+        pat = r'<a href="//yys\.163\.com/gonggao/(\d{4})(\d{2})(\d{2})/[^"]+" title="([^"]*?(\d{1,2})月(\d{1,2})日维护更新公告)"'
+        for m in re.finditer(pat, t):
+            try:
+                py, pm, pd, title, mm, dd = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4), int(m.group(5)), int(m.group(6))
+                pub = date(py, pm, pd)
+                d = date(pub.year, mm, dd)
+                if (pub - d).days > 20:
+                    d = date(pub.year + 1, mm, dd)
+                if d > today + timedelta(days=1) or (today - d).days > 400:
+                    continue
+                ds = d.strftime('%Y-%m-%d')
+                out[ds] = {'date': ds, 'title': title[:70], 'ct': 0, 'source': 'official'}
+                found += 1
+            except Exception:
+                continue
+        if page > 1 and found == 0:
+            break
+    return list(out.values())
+
+
+def _add_days(ds, n):
+    try:
+        return (date.fromisoformat(ds) + timedelta(days=n)).strftime('%Y-%m-%d')
+    except Exception:
+        return ds
+
+
+def _build_one(g, today, taptap_map, versions_cache):
+    name, aid = g['name'], g['id']
+    names = {}
+    posts = []
+    if name == '阴阳师':
+        for x in fetch_yys_updates(today):
+            names[x['date']] = x
+    else:
+        ttid = taptap_map.get(aid) or 0
+        posts = fetch_tt_posts(ttid) if ttid else []
+    for p in posts:
+        if not _keep_post(p, name):
+            continue
+        ud = parse_update_date(p)
+        if not ud or ud > today:
+            continue
+        if (today - ud).days > 400:
+            continue
+        ds = ud.strftime('%Y-%m-%d')
+        prev = names.get(ds)
+        if prev is None or (p.get('ct') or 0) > (prev.get('ct') or 0):
+            names[ds] = {'date': ds, 'title': p['title'][:70], 'ct': p.get('ct') or 0, 'source': 'taptap'}
+    # 七麦版本历史作为主版本节点兜底（UTC 日期 +1 天为北京时间）
+    vhist = (versions_cache.get(aid) or {}).get('data') or []
+    for v in vhist:
+        ds = v.get('date')
+        ver = str(v.get('version') or '')
+        if not ds:
+            continue
+        if not (ver.endswith('.0') or re.match(r'^\d+(\.\d+)?$', ver)):
+            continue
+        ds2 = _add_days(ds, 1)
+        try:
+            dd = date.fromisoformat(ds2)
+        except Exception:
+            continue
+        if dd > today or (today - dd).days > 400:
+            continue
+        if ds2 not in names:
+            names[ds2] = {'date': ds2, 'title': ('版本 ' + ver) if ver else '版本更新', 'ct': 0, 'source': 'qimai'}
+    # App Store 官方版本日期（北京时间）
+    # 只有当公告源没有覆盖到该日期（或它比公告最新日期更新）时才加节点；
+    # 否则会把“商店安装包重新提审日”误当成内容更新节点（如奇迹暖暖 13.1.0 包 7/21 提审、实际 6/18 已更新）。
+    ad, av = fetch_appstore_date(aid)
+    if ad:
+        try:
+            dd = date.fromisoformat(ad)
+        except Exception:
+            dd = None
+        forum_latest = ''
+        for x in names.values():
+            if x.get('source') in ('taptap', 'official') and x.get('date', '') > forum_latest:
+                forum_latest = x['date']
+        if dd and dd <= today and (not forum_latest or ad > forum_latest):
+            if ad not in names:
+                names[ad] = {'date': ad, 'title': ('App Store 版本 ' + av).strip(), 'ct': 0, 'source': 'appstore'}
+    arr = sorted(names.values(), key=lambda x: x['date'])
+    latest = arr[-1]['date'] if arr else ''
+    return aid, {
+        'latest': latest,
+        'latest_source': arr[-1]['source'] if arr else '',
+        'latest_title': arr[-1]['title'] if arr else '',
+        'dates': arr,
+    }
+
+
+def build_updates_cache(games=None):
+    games = games or _read_games()
+    today = datetime.now().date()
+    try:
+        taptap_map = json.load(open(MAP_FILE, encoding='utf-8'))
+    except Exception:
+        taptap_map = {}
+    try:
+        versions_cache = json.load(open(VERSIONS_FILE, encoding='utf-8'))
+    except Exception:
+        versions_cache = {}
+    out = {}
+    with ThreadPoolExecutor(max_workers=WORKERS) as ex:
+        futs = [ex.submit(_build_one, g, today, taptap_map, versions_cache) for g in games]
+        for f in as_completed(futs):
+            try:
+                aid, info = f.result()
+                out[aid] = info
+            except Exception:
+                continue
+    for cid, baseid in ALIAS_APPID.items():
+        if baseid in out:
+            out[cid] = json.loads(json.dumps(out[baseid]))
+    return {
+        'ts': time.time(),
+        'updated_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'games': out,
+    }
+
+
+# 载入磁盘缓存（供服务启动时直接读取）
+_load_cache()

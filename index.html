@@ -1,0 +1,1353 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>二次元手游畅销榜 · 七麦数据</title>
+<script>
+try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.dataset.theme='dark'; }catch(e){}
+</script>
+<style>
+:root{
+    --paper:#f4f1e9;
+    --surface:#fffdf9;
+    --surface-2:#faf7f0;
+    --ink:#14181f;
+    --ink-2:#2d3442;
+    --muted:#716a5c;
+    --faint:#9b9486;
+    --line:#e6dfd2;
+    --line-soft:#f0ebe1;
+    --accent:#f4511e;
+    --accent-2:#ff8a5b;
+    --accent-soft:#fff1e8;
+    --blue:#2563eb;
+    --cmp:#0b8f7b;
+    --green:#0c9b6c;
+    --amber:#b45309;
+    --red:#d92d20;
+    --ease:cubic-bezier(.22,.8,.3,1);
+    --shadow:0 28px 64px -36px rgba(20,24,31,.34), 0 2px 8px rgba(20,24,31,.04);
+    --shadow-sm:0 10px 24px -16px rgba(20,24,31,.3);
+    --chart-h:clamp(560px, 66vh, 800px);
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%;scrollbar-color:#d7d0c1 transparent}
+  body{
+    margin:0;color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei","Noto Sans SC","Segoe UI",Roboto,sans-serif;
+    background:
+      radial-gradient(1000px 520px at 6% -12%, rgba(244,81,30,.15), transparent 62%),
+      radial-gradient(920px 520px at 98% -8%, rgba(37,99,235,.09), transparent 60%),
+      linear-gradient(180deg,#faf8f2 0%, #f2eee5 100%);
+    background-attachment:fixed;
+    min-height:100vh;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+    overflow-x:clip;
+  }
+  ::selection{background:rgba(244,81,30,.20);color:var(--ink)}
+  body::-webkit-scrollbar{width:10px}
+  body::-webkit-scrollbar-thumb{background:#d8d1c2;border-radius:99px;border:3px solid transparent;background-clip:padding-box}
+  body::-webkit-scrollbar-thumb:hover{background:#c7bfae;border:3px solid transparent;background-clip:padding-box}
+  .wrap{max-width:1180px;margin:0 auto;padding:0 24px 64px}
+  .grow{flex:1}
+  button,a{-webkit-tap-highlight-color:transparent}
+  button:focus-visible,a:focus-visible{outline:2px solid rgba(244,81,30,.65);outline-offset:2px}
+  @keyframes panelIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+  @keyframes rowIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
+  @keyframes shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .skel{position:relative;overflow:hidden;border-radius:8px;background:linear-gradient(90deg,#ebe5d9 20%,#f7f3ea 38%,#ebe5d9 56%);background-size:200% 100%;animation:shimmer 1.25s linear infinite}
+  @media (prefers-reduced-motion:reduce){
+    *,*::before,*::after{animation-duration:.001ms !important;animation-iteration-count:1 !important;transition-duration:.001ms !important;scroll-behavior:auto !important}
+  }
+
+  /* ===== 顶部控制栏 ===== */
+  .controls{position:sticky;top:0;z-index:40;padding:16px 0 14px;
+    display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px 12px}
+  .controls::before{content:"";position:absolute;left:50%;top:0;bottom:0;width:100vw;transform:translateX(-50%);z-index:-1;
+    background:linear-gradient(180deg,rgba(250,248,242,.95) 62%,rgba(250,248,242,0));
+    backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);pointer-events:none}
+  .seg{display:inline-flex;padding:4px;border-radius:999px;border:1px solid #ddd5c5;
+    background:#ebe5d8;flex:none;
+    box-shadow:inset 0 1px 2px rgba(20,24,31,.06), 0 10px 24px -18px rgba(20,24,31,.35)}
+  .seg button{border:0;background:transparent;color:#6d6658;font-size:13px;padding:9px 22px;border-radius:999px;
+    cursor:pointer;font-weight:700;font-family:inherit;letter-spacing:.02em;white-space:nowrap;
+    transition:color .18s var(--ease),background .18s var(--ease),box-shadow .18s var(--ease)}
+  .seg button:not(.on):hover{color:#14181f;background:rgba(255,255,255,.5)}
+  .seg button.on{background:#14181f;color:#fff;
+    box-shadow:0 6px 16px -6px rgba(20,24,31,.48)}
+  .btn{height:34px;padding:0 14px;border-radius:11px;border:1px solid var(--line);background:var(--surface);
+    color:var(--ink);font-size:12.5px;font-weight:600;cursor:pointer;font-family:inherit;transition:.16s;
+    display:inline-flex;align-items:center;text-decoration:none;white-space:nowrap;box-shadow:var(--shadow-sm)}
+  .btn:hover{border-color:#f1b69c;color:var(--accent);background:var(--accent-soft)}
+  .btn:disabled{opacity:.5;cursor:default}
+
+  /* ===== 榜单表格 ===== */
+  .table{position:relative;max-width:560px;margin:0 auto;border:1px solid var(--line);border-radius:24px;overflow:hidden;
+    background:var(--surface);
+    box-shadow:var(--shadow)}
+  .tr{display:grid;column-gap:14px;align-items:center}
+  .rank-tr{grid-template-columns:72px minmax(0,1fr) 128px}
+  .thead{height:46px;padding:0 22px;font-size:11px;font-weight:700;letter-spacing:.16em;color:#8e8778;
+    border-bottom:1px solid var(--line);background:linear-gradient(180deg,#fbf9f4,#f8f5ee)}
+  .thead>div:first-child{text-align:center}
+  .thead>div:last-child{text-align:right}
+  .row{position:relative;height:72px;padding:0 22px;border-bottom:1px solid var(--line-soft);
+    transition:background .18s var(--ease)}
+  .row::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--accent);
+    opacity:0;transition:opacity .18s var(--ease)}
+  .row:hover{background:#fff8f2}
+  .row:hover::before{opacity:1}
+  .row:last-child{border-bottom:none}
+  .rank-tr.row{cursor:pointer}
+  .c-rk{display:flex;justify-content:center}
+  .c-upd{display:flex;justify-content:flex-end;min-width:0}
+
+  .rkno{display:inline-grid;place-items:center;min-width:40px;height:36px;padding:0 8px;border-radius:11px;
+    font-size:16px;font-weight:800;font-variant-numeric:tabular-nums;color:#8a8272;
+    background:transparent;border:1px solid transparent;
+    transition:transform .2s var(--ease),background .2s var(--ease),box-shadow .2s var(--ease)}
+  .row:hover .rkno{transform:translateY(-1px)}
+  .rkno.n1{background:#14181f;color:#fff;border-color:#14181f;
+    box-shadow:0 10px 20px -10px rgba(20,24,31,.55)}
+  .rkno.n2{background:#e9e3d6;color:#2d281f;border-color:#ddd5c4}
+  .rkno.n3{background:#f6d8c5;color:#7a3417;border-color:#edc4aa}
+
+  .gm{display:flex;align-items:center;gap:14px;min-width:0}
+  .av{position:relative;flex:none;width:44px;height:44px;border-radius:13px;overflow:hidden;
+    box-shadow:0 0 0 1px rgba(20,24,31,.08), 0 8px 18px -10px rgba(20,24,31,.38);
+    transition:transform .22s var(--ease),box-shadow .22s var(--ease)}
+  .row:hover .av{transform:scale(1.06) rotate(-2deg);box-shadow:0 0 0 1px rgba(20,24,31,.1), 0 12px 22px -10px rgba(20,24,31,.42)}
+  .av .fb{position:absolute;inset:0;display:grid;place-items:center;font-weight:800;font-size:17px;color:#14181f}
+  .av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+  .av.big{width:88px;height:88px;border-radius:24px;box-shadow:0 0 0 1px rgba(20,24,31,.08), 0 18px 34px -18px rgba(20,24,31,.42)}
+  .av.big .fb{font-size:32px}
+  .gname{display:flex;align-items:center;gap:7px;font-size:15.5px;font-weight:700;color:var(--ink);
+    text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color .16s}
+  .gname:hover{color:var(--accent)}
+  .gname .nm{overflow:hidden;text-overflow:ellipsis}
+  .tag{flex:none;font-size:10px;line-height:1.6;padding:0 6px;border-radius:6px;font-weight:700;
+    border:1px solid #bfdbfe;color:#1d4ed8;background:#eff6ff}
+
+  .upd{display:flex;flex-direction:column;gap:5px;align-items:flex-end}
+  .u-date{font-size:14.5px;font-weight:700;color:#1d2430;letter-spacing:.01em;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .u-aged{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:600;padding:2px 8px;border-radius:999px;white-space:nowrap;font-variant-numeric:tabular-nums}
+  .u-aged::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.75;flex:none}
+  .u-aged.fresh{color:#087a55;background:#e8f8f0;border:1px solid #b9e8d3}
+  .u-aged.recent{color:#1d4ed8;background:#edf4ff;border:1px solid #cadcff}
+  .u-aged.warn{color:#b45309;background:#fff6e5;border:1px solid #f3d9a8}
+  .u-aged.stale{color:#b42318;background:#fff0ed;border:1px solid #f5c2b8}
+
+  /* 骨架屏 */
+  .skel-row{height:72px;padding:0 22px;cursor:default}
+  .skel-row:hover{background:none}
+  .skel-row::before{display:none}
+  .skel-rk{width:38px;height:36px;border-radius:12px}
+  .skel-av{width:44px;height:44px;border-radius:13px;flex:none}
+  .skel-name{height:14px;border-radius:6px}
+  .skel-upd{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+  .skel-date{width:78px;height:13px;border-radius:5px}
+  .skel-chip{width:52px;height:16px;border-radius:999px}
+
+  .loading-box{padding:70px 20px;text-align:center;color:var(--muted)}
+  .spinner{width:30px;height:30px;border-radius:50%;border:3px solid #f4c9b6;border-top-color:var(--accent);margin:0 auto 12px;animation:spin .8s linear infinite}
+  .empty{padding:58px 20px;text-align:center;color:var(--muted);font-size:14px}
+  .empty b{display:block;font-size:18px;color:var(--ink);margin-bottom:6px}
+
+  /* ===== 游戏详情 ===== */
+  .detail{padding-top:8px;animation:panelIn .3s var(--ease) both}
+  .back{display:inline-flex;align-items:center;gap:6px;color:#5f5a4f;font-size:13px;font-weight:600;text-decoration:none;
+    margin:0 2px 16px;padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:rgba(255,253,249,.86);
+    box-shadow:var(--shadow-sm);
+    transition:color .18s var(--ease),border-color .18s var(--ease),background .18s var(--ease),transform .18s var(--ease)}
+  .back:hover{color:var(--accent);border-color:#f1b69c;background:var(--accent-soft);transform:translateX(-2px)}
+  .dcard{position:relative;border:1px solid var(--line);border-radius:30px;padding:28px 30px 24px;
+    background:
+      radial-gradient(520px 220px at 4% -20%, rgba(244,81,30,.10), transparent 68%),
+      radial-gradient(500px 220px at 100% 0%, rgba(37,99,235,.07), transparent 70%),
+      var(--surface);
+    box-shadow:var(--shadow);overflow:hidden}
+  .dhead{display:flex;gap:22px;align-items:center}
+  .dinfo{flex:1;min-width:0}
+  .dname{font-size:30px;font-weight:800;display:flex;align-items:center;gap:10px;line-height:1.2;letter-spacing:-.02em;color:var(--ink)}
+  .dsub{font-size:13px;color:var(--muted);margin-top:4px}
+  .dstats{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:14px}
+  .stat{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;
+    background:#f7f4ec;border:1px solid #ebe5d8;font-size:12px;color:#736c5d;white-space:nowrap}
+  .stat.updated{background:#fff7f2;border-color:#f6d7c6}
+  .stat .sl{font-weight:600;letter-spacing:.02em}
+  .stat strong{font-size:15px;color:#1f2430;font-weight:750;font-variant-numeric:tabular-nums}
+  .stat .rk{color:#c2410c}
+  .stat .u-aged{border:0;background:transparent;padding:0;font-size:12px}
+  .dctl{display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px;margin:20px 0 14px;padding-top:18px;border-top:1px solid var(--line-soft)}
+  .chips{display:inline-flex;gap:4px;padding:4px;border-radius:999px;background:#f1ece2;border:1px solid #e7e0d2}
+  .chip{border:0;background:transparent;color:#696255;font-size:12.5px;font-weight:600;
+    padding:7px 16px;border-radius:999px;cursor:pointer;font-family:inherit;transition:all .18s var(--ease);white-space:nowrap}
+  .chip:hover{color:#14181f}
+  .chip.on{background:var(--accent);color:#fff;font-weight:750;
+    box-shadow:0 6px 14px -8px rgba(244,81,30,.75)}
+  .cmp-actions{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .cmp-btn{height:32px;border-radius:999px;padding:0 13px;font-weight:700;box-shadow:none}
+  .cmp-pill{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 5px 0 5px;border-radius:999px;
+    border:1px solid var(--line);background:var(--surface-2);font-size:12.5px;font-weight:700;color:var(--ink)}
+  .cmp-pill .cmp-av{width:21px;height:21px;border-radius:7px;box-shadow:none;flex:none}
+  .cmp-pill .cmp-av .fb{font-size:10px}
+  .cmp-pill .nm{max-width:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .cmp-pill.err{border-color:#f5c2b8}
+  .cmp-remove,.cmp-retry{border:0;background:none;font-family:inherit;cursor:pointer;padding:0 3px}
+  .cmp-remove{color:var(--muted);font-size:16px;line-height:1;border-radius:50%;width:22px;height:22px;display:inline-grid;place-items:center}
+  .cmp-remove:hover{color:var(--accent);background:var(--accent-soft)}
+  .cmp-retry{color:var(--accent);font-size:12px;font-weight:700}
+  .cmp-host{flex-basis:100%}
+  .cmp-host:empty{display:none}
+  .cmp-picker{width:100%;border:1px solid var(--line);border-radius:16px;background:var(--surface-2);padding:10px;box-shadow:var(--shadow-sm)}
+  .cmp-search{width:100%;height:36px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--ink);
+    font:inherit;font-size:13px;padding:0 12px;outline:none}
+  .cmp-search:focus{border-color:#f1b69c}
+  .cmp-list{margin-top:8px;max-height:222px;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:4px}
+  .cmp-opt{display:flex;align-items:center;gap:8px;min-width:0;border:1px solid transparent;background:transparent;
+    padding:7px 8px;border-radius:10px;color:var(--ink);font:inherit;font-size:12.5px;font-weight:600;text-align:left;cursor:pointer}
+  .cmp-opt:hover{background:var(--accent-soft);border-color:#f1b69c;color:var(--accent)}
+  .cmp-opt .av{width:24px;height:24px;border-radius:7px;box-shadow:none}
+  .cmp-opt .av .fb{font-size:11px}
+  .cmp-opt .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .cmp-empty{padding:14px;color:var(--muted);font-size:12px;text-align:center;grid-column:1/-1}
+
+  .chartbox{border:1px solid var(--line);border-radius:24px;padding:8px 8px 4px;
+    background:var(--surface);position:relative;overflow:hidden;
+    box-shadow:0 18px 42px -30px rgba(20,24,31,.28), inset 0 1px 0 #fff}
+  .chart{position:relative;width:100%;height:var(--chart-h)}
+  .chart svg{display:block;animation:panelIn .32s var(--ease) both}
+  .chart-skeleton{position:relative;height:var(--chart-h);padding:48px 46px 42px 58px;display:flex;flex-direction:column;justify-content:space-between}
+  .skel-gl{height:1px;width:100%;background:#eee8dc}
+  .chart-skeleton .skel-wave{position:absolute;left:58px;right:46px;top:120px;height:150px;border-radius:18px;opacity:.5}
+  .chart text.ax{fill:#9a9283;font-size:12.5px;font-variant-numeric:tabular-nums}
+  .chart text.xl{fill:#9a9283;font-size:12.5px;font-variant-numeric:tabular-nums}
+  .chart text.ptlab{fill:#1f2430;font-size:14px;font-weight:800;font-variant-numeric:tabular-nums;paint-order:stroke;stroke:rgba(255,253,249,.97);stroke-width:4.5;stroke-linejoin:round}
+  .chart text.ptlab.cmp{fill:#0b8f7b}
+  .chart text.updlab{fill:#2563eb;font-size:12px;font-weight:750;font-variant-numeric:tabular-nums;paint-order:stroke;stroke:rgba(255,253,249,.97);stroke-width:4.5;stroke-linejoin:round}
+  .chtip{position:absolute;display:none;pointer-events:none;background:#14181f;border:1px solid rgba(255,255,255,.08);
+    border-radius:12px;padding:9px 12px;font-size:12px;color:#fff;white-space:nowrap;z-index:5;
+    box-shadow:0 18px 38px -14px rgba(20,24,31,.5);line-height:1.5;transform:translateX(-50%)}
+  .chtip b{display:block;color:#ffd0b8;font-weight:700;font-size:12px;letter-spacing:.03em;margin-bottom:3px}
+  .chtip .trow{display:flex;align-items:center;gap:7px;font-size:12.5px;color:#e5e7eb;line-height:1.65}
+  .chtip .trow i{width:8px;height:8px;border-radius:2px;display:inline-block;flex:none}
+  .chtip .trow .tn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px;font-weight:500;color:#e5e7eb;font-size:12.5px;margin-left:0;padding-left:0}
+  .chtip .trow .tv{margin-left:auto;padding-left:16px;font-weight:750;color:#fff;font-variant-numeric:tabular-nums;font-size:13px}
+  .chtip i{font-style:normal;color:#9ca3af;font-size:11px;margin-left:6px}
+  .ctitle{text-align:center;font-size:13.5px;color:var(--muted);font-weight:600;padding:8px 0 2px;letter-spacing:.02em}
+  .clegend{display:flex;justify-content:center;flex-wrap:wrap;gap:4px 16px;padding:8px 8px 10px}
+  .clegend:empty{display:none}
+  .lg{display:inline-flex;align-items:center;gap:6px;background:none;border:0;color:var(--muted);font-size:12px;cursor:pointer;font-family:inherit;padding:2px 4px;transition:.15s}
+  .lg:hover{color:var(--ink)}
+  .lg i{width:10px;height:10px;border-radius:3px;display:inline-block;flex:none}
+  .lg.off{opacity:.35;text-decoration:line-through}
+  .chempty{padding:120px 16px;text-align:center;color:var(--muted);font-size:13px}
+  .dloading{padding:72px 16px;text-align:center;color:var(--muted);font-size:13px}
+  .dloading .spinner{margin-bottom:10px}
+  .chartnote{font-size:11.5px;color:var(--faint);margin:8px 4px 0;line-height:1.7}
+  .dnote{margin:10px 4px 0;font-size:11.5px;color:var(--faint);line-height:1.8}
+
+  .foot{display:none}
+
+  @media (max-width:1100px){
+    .wrap{padding:0 16px 52px}
+  }
+  @media (max-width:900px){
+    :root{--chart-h:clamp(480px, 62vh, 620px)}
+    .wrap{padding:0 12px 44px}
+    .controls{position:static;background:none;backdrop-filter:none;padding:12px 0 10px}
+    .controls::before{display:none}
+    .rank-tr.thead{display:none}
+    .row{height:auto;padding:13px 14px}
+    .skel-row{height:auto;padding:13px 14px}
+    .rank-tr{grid-template-columns:40px minmax(0,1fr) auto;column-gap:10px;row-gap:2px;
+      grid-template-areas:"rk gm upd"}
+    .rank-tr>*{min-width:0}
+    .rank-tr .c-rk{grid-area:rk}
+    .rank-tr .c-gm{grid-area:gm}
+    .rank-tr .c-upd{grid-area:upd;align-items:flex-end}
+    .rkno{min-width:36px;height:34px;font-size:14.5px;border-radius:10px;padding:0 6px}
+    .gm{gap:10px}
+    .av{width:40px;height:40px;border-radius:12px}
+    .av .fb{font-size:16px}
+    .gname{font-size:14px}
+    .u-date{font-size:13.5px}
+    .dhead{flex-wrap:wrap;gap:16px}
+    .dname{font-size:24px}
+    .av.big{width:68px;height:68px;border-radius:19px}
+    .av.big .fb{font-size:26px}
+    .dcard{padding:20px 18px 16px;border-radius:24px}
+    .back{margin-bottom:14px}
+    .chartbox{border-radius:20px;padding:4px 2px 2px}
+  }
+  @media (max-width:560px){
+    .wrap{padding:0 8px 36px}
+    .dname{font-size:21px}
+    .dcard{padding:16px 14px 12px;border-radius:20px}
+    .dctl{margin:14px 0 10px;padding-top:14px}
+    .chip{padding:6px 12px;font-size:12px}
+    .stat{padding:7px 10px;font-size:12px;gap:6px}
+    .stat strong{font-size:13.5px}
+    .chart text.ax,.chart text.xl{font-size:11.5px}
+    .chart text.ptlab{font-size:12.5px}
+    .cmp-actions{margin-left:0}
+    .cmp-list{grid-template-columns:1fr}
+    .chart-skeleton{padding:36px 28px 32px 46px}
+    .seg button{padding:8px 18px}
+  }
+
+  /* ===== 深浅色切换 ===== */
+  .theme-toggle{position:fixed;top:18px;right:22px;z-index:60;width:38px;height:38px;padding:0;border-radius:50%;
+    display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--line);background:var(--surface);
+    color:var(--ink);cursor:pointer;box-shadow:var(--shadow-sm);
+    transition:color .18s var(--ease),border-color .18s var(--ease),background .18s var(--ease),transform .18s var(--ease)}
+  .theme-toggle:hover{color:var(--accent);border-color:#f1b69c;background:var(--accent-soft);transform:translateY(-1px)}
+  .theme-toggle svg{width:18px;height:18px;display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  .theme-toggle .ico-sun{display:none}
+
+  /* ===== 深色模式 ===== */
+  html[data-theme="dark"]{
+    color-scheme:dark;
+    scrollbar-color:#344154 transparent;
+    --paper:#0c1118;
+    --surface:#151b24;
+    --surface-2:#11161d;
+    --ink:#f0f3f8;
+    --ink-2:#cbd5e1;
+    --muted:#94a0b2;
+    --faint:#6f7c8f;
+    --line:#273140;
+    --line-soft:#1c2430;
+    --accent:#ff6a3d;
+    --accent-2:#ff956d;
+    --accent-soft:rgba(255,106,61,.14);
+    --blue:#5b9bff;
+    --cmp:#34d399;
+    --green:#3dd9a4;
+    --amber:#fbbf24;
+    --red:#ff7373;
+    --shadow:0 28px 64px -36px rgba(0,0,0,.72), 0 2px 8px rgba(0,0,0,.28);
+    --shadow-sm:0 10px 24px -16px rgba(0,0,0,.55);
+  }
+  html[data-theme="dark"] body{
+    background:
+      radial-gradient(1000px 520px at 6% -12%, rgba(255,106,61,.12), transparent 62%),
+      radial-gradient(920px 520px at 98% -8%, rgba(91,155,255,.10), transparent 60%),
+      linear-gradient(180deg,#10151d 0%,#0a0e14 100%);
+  }
+  html[data-theme="dark"] body::-webkit-scrollbar-thumb{background:#2a3443}
+  html[data-theme="dark"] body::-webkit-scrollbar-thumb:hover{background:#3a475b}
+  html[data-theme="dark"] .skel{background:linear-gradient(90deg,#1e2733 20%,#2a3443 38%,#1e2733 56%);background-size:200% 100%}
+  html[data-theme="dark"] .controls::before{background:linear-gradient(180deg,rgba(13,17,23,.94) 62%,rgba(13,17,23,0))}
+  html[data-theme="dark"] .seg{background:#171e27;border-color:#2a3443;
+    box-shadow:inset 0 1px 2px rgba(0,0,0,.3), 0 10px 24px -18px rgba(0,0,0,.7)}
+  html[data-theme="dark"] .seg button{color:#98a5b8}
+  html[data-theme="dark"] .seg button:not(.on):hover{color:#f0f3f8;background:rgba(255,255,255,.06)}
+  html[data-theme="dark"] .seg button.on{background:#f0f3f8;color:#0d1117;
+    box-shadow:0 6px 16px -6px rgba(0,0,0,.7)}
+  html[data-theme="dark"] .thead{color:#8491a4;background:linear-gradient(180deg,#1b2330,#171e28)}
+  html[data-theme="dark"] .row:hover{background:#1a222e}
+  html[data-theme="dark"] .rkno{color:#7f8ca0}
+  html[data-theme="dark"] .rkno.n1{background:#f0f3f8;color:#0d1117;border-color:#f0f3f8;box-shadow:0 10px 20px -10px rgba(0,0,0,.75)}
+  html[data-theme="dark"] .rkno.n2{background:#2b3648;color:#e8eef8;border-color:#39475c}
+  html[data-theme="dark"] .rkno.n3{background:#4b2e24;color:#ffc2a3;border-color:#6e4434}
+  html[data-theme="dark"] .av,
+  html[data-theme="dark"] .av.big{box-shadow:0 0 0 1px rgba(255,255,255,.1), 0 10px 22px -12px rgba(0,0,0,.8)}
+  html[data-theme="dark"] .row:hover .av{box-shadow:0 0 0 1px rgba(255,255,255,.15), 0 14px 26px -12px rgba(0,0,0,.85)}
+  html[data-theme="dark"] .tag{border-color:rgba(91,155,255,.32);color:#9ec1ff;background:rgba(91,155,255,.13)}
+  html[data-theme="dark"] .u-date{color:#edf2f8}
+  html[data-theme="dark"] .u-aged.fresh{color:#5ee0b0;background:rgba(56,211,159,.13);border-color:rgba(56,211,159,.3)}
+  html[data-theme="dark"] .u-aged.recent{color:#8ab4ff;background:rgba(91,155,255,.13);border-color:rgba(91,155,255,.3)}
+  html[data-theme="dark"] .u-aged.warn{color:#fbbf24;background:rgba(251,191,36,.12);border-color:rgba(251,191,36,.3)}
+  html[data-theme="dark"] .u-aged.stale{color:#ff8a8a;background:rgba(255,115,115,.12);border-color:rgba(255,115,115,.3)}
+  html[data-theme="dark"] .spinner{border-color:#4a2b20;border-top-color:var(--accent)}
+  html[data-theme="dark"] .back{color:#a3afc1;background:rgba(21,27,36,.86)}
+  html[data-theme="dark"] .back:hover{border-color:rgba(255,106,61,.42)}
+  html[data-theme="dark"] .dcard{
+    background:
+      radial-gradient(520px 220px at 4% -20%, rgba(255,106,61,.13), transparent 68%),
+      radial-gradient(500px 220px at 100% 0%, rgba(91,155,255,.10), transparent 70%),
+      var(--surface);
+  }
+  html[data-theme="dark"] .stat{background:#1a222f;border-color:#273242;color:#99a6b9}
+  html[data-theme="dark"] .stat.updated{background:rgba(255,106,61,.10);border-color:rgba(255,106,61,.26)}
+  html[data-theme="dark"] .stat strong{color:#eff3f9}
+  html[data-theme="dark"] .stat .rk{color:var(--accent-2)}
+  html[data-theme="dark"] .stat .u-aged{background:transparent;border:0}
+  html[data-theme="dark"] .chips{background:#171e27;border-color:#293342}
+  html[data-theme="dark"] .chip{color:#9aa6b8}
+  html[data-theme="dark"] .chip:hover{color:#f0f3f8}
+  html[data-theme="dark"] .chartbox{box-shadow:0 18px 42px -30px rgba(0,0,0,.75), inset 0 1px 0 rgba(255,255,255,.04)}
+  html[data-theme="dark"] .skel-gl{background:#243040}
+  html[data-theme="dark"] .chart text.ax,
+  html[data-theme="dark"] .chart text.xl{fill:#7f8ca0}
+  html[data-theme="dark"] .chart text.ptlab{fill:#f3f6fb;stroke:rgba(21,27,36,.96)}
+  html[data-theme="dark"] .chart text.ptlab.cmp{fill:#5eead4}
+  html[data-theme="dark"] .chart text.updlab{fill:#7aa7ff;stroke:rgba(21,27,36,.96)}
+  html[data-theme="dark"] .cmp-search:focus{border-color:rgba(255,106,61,.55)}
+  html[data-theme="dark"] .cmp-opt:hover{border-color:rgba(255,106,61,.38)}
+  html[data-theme="dark"] .cmp-pill.err{border-color:rgba(255,115,115,.4)}
+  html[data-theme="dark"] .chtip{background:#1e2735;border-color:rgba(255,255,255,.14);box-shadow:0 18px 40px -12px rgba(0,0,0,.8)}
+  html[data-theme="dark"] .theme-toggle .ico-sun{display:block}
+  html[data-theme="dark"] .theme-toggle .ico-moon{display:none}
+  html[data-theme="dark"] .theme-toggle:hover{border-color:rgba(255,106,61,.42)}
+  @media (max-width:900px){
+    .theme-toggle{top:10px;right:10px;width:36px;height:36px}
+  }
+</style>
+</head>
+<body>
+<button class="theme-toggle" id="themeToggle" type="button" aria-label="切换深浅色">
+  <svg class="ico ico-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></svg>
+  <svg class="ico ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+</button>
+<div class="wrap">
+
+  <!-- 列表控制栏 -->
+  <section class="controls" id="listControls">
+    <div class="seg" id="chartSeg">
+      <button type="button" data-chart="ios" class="on">iOS 总榜</button>
+      <button type="button" data-chart="game">游戏总榜</button>
+    </div>
+  </section>
+
+  <!-- 主视图 -->
+  <main id="main"></main>
+
+  <footer class="foot" id="foot"></footer>
+</div>
+
+<script>
+(function(){
+  const state = {
+    data: null, d: null, loading: false, error: null,
+    device: 'iphone', chart: 'ios', q: '',
+    view: 'list', detail: null, revalidateTries: 0
+  };
+
+  /* ===== 工具 ===== */
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const PAL = [
+    ['#ffd98f','#ff9f43'],['#8de2ff','#3fa9f5'],['#9ff0c8','#35cf91'],['#cdbcff','#8b6bff'],
+    ['#ffb8ca','#ff6b8b'],['#ffe0b0','#f59e0b'],['#a8ecff','#5aa9ff'],['#e3c8ff','#a77bff'],
+    ['#bff3e6','#3cc9b0'],['#ffd0e0','#f472b6'],['#c8f7a8','#7bd14a'],['#ffcfba','#ff8a5c']
+  ];
+  function hash(s){ let h=0; for (let i=0;i<s.length;i++) h=(h*31+s.charCodeAt(i))>>>0; return h; }
+  function ageClass(d){ if (d == null) return 'stale'; if (d <= 7) return 'fresh'; if (d <= 30) return 'recent'; if (d <= 60) return 'warn'; return 'stale'; }
+  function ageText(d){ if (d == null) return '无更新记录'; if (d <= 0) return '今天'; if (d === 1) return '昨天'; return d + '天前'; }
+  function shortAge(d){ if (d == null) return ''; if (d <= 0) return '今天'; return d + '天前'; }
+  function fmtMoney(v){ if (v == null || isNaN(v)) return '—'; return '$' + Math.round(v).toLocaleString('en-US'); }
+  function fmtFullDate(ts){ const d = new Date(ts); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
+  function fmtShortDate(ts){ const d = new Date(ts); return String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
+  function pad2(n){ return String(n).padStart(2,'0'); }
+  function isDark(){ return document.documentElement.dataset.theme === 'dark'; }
+
+  /* ===== 数据预处理（按设备） ===== */
+  function prepDevice(games, snapDay){
+    const list = games.map(g=>{
+      let ios = null, game = null;
+      (g.cols || []).forEach((c, i)=>{
+        const v = g.rank ? g.rank[i] : null;
+        if (typeof v !== 'number') return;
+        if (c === '游戏' && game == null) game = v;
+        else if (c.indexOf('总榜') === 0 && ios == null) ios = v;
+      });
+      let age = null;
+      const ud = g.update_date || g.version;
+      if (ud) age = Math.round((snapDay - new Date(ud + 'T00:00:00')) / 86400000);
+      return Object.assign({}, g, {ios, game, age});
+    });
+    return {list};
+  }
+  function curDev(){ return state.d[state.device]; }
+  function devLabel(dev){ return (dev || state.device) === 'iphone' ? 'iPhone' : 'iPad'; }
+  function chartLabel(){ return state.chart === 'game' ? '游戏总榜' : 'iOS 总榜'; }
+  function rankField(chart){ return chart === 'game' ? 'game' : 'ios'; }
+  function rankList(chart){
+    const f = rankField(chart || state.chart);
+    return curDev().list.filter(g=> g[f] != null).sort((a,b)=> a[f] - b[f] || a.name.localeCompare(b.name,'zh-Hans-CN'));
+  }
+  function matchQ(g){
+    const q = state.q.trim().toLowerCase();
+    if (!q) return true;
+    return (g.name + ' ' + g.appname).toLowerCase().indexOf(q) >= 0;
+  }
+
+  /* ===== 图标 ===== */
+  function avatarHtml(g, cls){
+    const pal = PAL[hash(g.name) % PAL.length];
+    const ch = g.name.replace(/[·•\s]/g,'').slice(0,1) || '游';
+    const fb = '<span class="fb" style="background:linear-gradient(135deg,'+pal[0]+','+pal[1]+')">'+esc(ch)+'</span>';
+    const img = g.icon ? '<img src="'+esc(g.icon)+'" alt="" loading="eager" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">' : '';
+    return '<span class="av'+(cls?' '+cls:'')+'">'+fb+img+'</span>';
+  }
+  function updateHtml(g){
+    return '<div class="upd"><span class="u-date">'+esc(g.update_date || g.version || '—')+'</span>'+
+      '<span class="u-aged '+ageClass(g.age)+'">'+ageText(g.age)+'</span></div>';
+  }
+  function gameTag(g){ return /^云/.test(g.name) ? '<span class="tag">云</span>' : ''; }
+
+  /* ===== 列表视图 ===== */
+  function renderListView(){
+    let list = rankList(state.chart).filter(matchQ);
+    const f = rankField(state.chart);
+    let html = '';
+    if (!list.length){
+      html += '<div class="table"><div class="empty"><b>没有匹配的游戏</b>试试切换榜单</div></div>';
+      return html;
+    }
+    html += '<div class="table"><div class="tr rank-tr thead"><div>排名</div><div>游戏</div><div>更新时间</div></div>';
+    list.forEach((g, i)=>{
+      const rkCls = i === 0 ? 'n1' : (i === 1 ? 'n2' : (i === 2 ? 'n3' : ''));
+      html += '<div class="tr rank-tr row" data-id="'+esc(g.id)+'" style="--d:'+Math.min(i,14)+'">'+
+        '<div class="c-rk"><span class="rkno '+rkCls+'">'+g[f]+'</span></div>'+
+        '<div class="c-gm"><div class="gm">'+avatarHtml(g)+
+          '<a class="gname" href="#/game/'+esc(g.id)+'" title="查看排名趋势"><span class="nm">'+esc(g.name)+'</span>'+gameTag(g)+'</a></div></div>'+
+        '<div class="c-upd">'+updateHtml(g)+'</div>'+
+      '</div>';
+    });
+    html += '</div>';
+    return html;
+  }
+  function renderListSkeleton(){
+    let rows = '';
+    for (let i=0;i<9;i++){
+      const w = 104 + ((i * 43) % 96);
+      rows += '<div class="tr rank-tr skel-row">'+
+        '<div class="c-rk"><span class="skel skel-rk"></span></div>'+
+        '<div class="c-gm"><div class="gm"><span class="skel skel-av"></span><span class="skel skel-name" style="width:'+w+'px"></span></div></div>'+
+        '<div class="c-upd"><div class="skel-upd"><span class="skel skel-date"></span><span class="skel skel-chip"></span></div></div>'+
+      '</div>';
+    }
+    return '<div class="table"><div class="tr rank-tr thead"><div>排名</div><div>游戏</div><div>更新时间</div></div>'+rows+'</div>';
+  }
+  function renderChartSkeleton(){
+    let gl = '';
+    for (let i=0;i<5;i++) gl += '<div class="skel-gl"></div>';
+    return '<div class="chartbox"><div class="chart-skeleton"><div class="skel skel-wave"></div>'+gl+'</div></div>';
+  }
+
+  /* ===== 详情视图 ===== */
+  function findGame(id){
+    if (!state.d) return null;
+    const arr = state.d.iphone.list;
+    for (let i=0;i<arr.length;i++) if (String(arr[i].id) === String(id)) return arr[i];
+    return null;
+  }
+  function detailGameRanks(id, platform){
+    const dev = (platform && state.d[platform]) || state.d.iphone;
+    if (!dev) return {ios:null, game:null};
+    const g = dev.list.find(x=> String(x.id) === String(id));
+    return g ? {ios:g.ios, game:g.game} : {ios:null, game:null};
+  }
+  const MAX_CMPS = 4;
+  function cmpOptionsHtml(dt){
+    if (!state.d) return '';
+    const q = (dt.cmpQ || '').trim().toLowerCase();
+    const f = rankField(state.chart);
+    const added = new Set((dt.cmps || []).map(c=> String(c.id)));
+    const list = curDev().list.slice().sort((a,b)=>{
+      const av = a[f] != null ? a[f] : 1e6, bv = b[f] != null ? b[f] : 1e6;
+      return av - bv || a.name.localeCompare(b.name,'zh-Hans-CN');
+    }).filter(g=> String(g.id) !== String(dt.id) && !added.has(String(g.id)) && (!q || (g.name + ' ' + (g.appname || '')).toLowerCase().indexOf(q) >= 0));
+    if (!list.length) return '<div class="cmp-empty">没有匹配的游戏</div>';
+    return list.map(g=> '<button type="button" class="cmp-opt" data-cmp-id="'+esc(g.id)+'">'+
+      avatarHtml(g)+'<span class="nm">'+esc(g.name)+'</span></button>').join('');
+  }
+  function cmpPickerHtml(dt){
+    return '<div class="cmp-picker"><input class="cmp-search" id="cmpSearch" type="text" placeholder="搜索游戏" autocomplete="off" value="'+esc(dt.cmpQ || '')+'">'+
+      '<div class="cmp-list" id="cmpList">'+cmpOptionsHtml(dt)+'</div></div>';
+  }
+  function renderCmpPicker(dt){
+    const host = document.getElementById('dPickerHost');
+    if (!host) return;
+    host.innerHTML = dt.pickerOpen ? cmpPickerHtml(dt) : '';
+  }
+  function renderDetailView(){
+    const dt = state.detail;
+    const g = findGame(dt.id);
+    const platformLabel = devLabel(dt.platform);
+    if (!g){
+      return '<div class="detail"><a class="back" href="#/">← 返回榜单</a>'+
+        '<div class="table"><div class="empty"><b>找不到这款游戏</b>它可能不在当前收录的二游名单中</div></div></div>';
+    }
+    const rks = detailGameRanks(dt.id, dt.platform);
+    const statsHtml = '<div class="dstats">'+
+      '<span class="stat updated"><span class="sl">最近更新</span><strong>'+esc(g.update_date || g.version || '—')+'</strong>'+
+      '<span class="u-aged '+ageClass(g.age)+'">'+ageText(g.age)+'</span></span>'+
+      '<span class="stat"><span class="sl">iOS 总榜</span><strong class="rk">'+(rks.ios!=null?'#'+rks.ios:'未上榜')+'</strong></span>'+
+      '<span class="stat"><span class="sl">游戏总榜</span><strong class="rk">'+(rks.game!=null?'#'+rks.game:'未上榜')+'</strong></span>'+
+      '</div>';
+    const cmps = dt.cmps || [];
+    let cmpHtml = '<div class="cmp-actions">';
+    cmps.forEach(c=>{
+      const cg = findGame(c.id);
+      if (!cg) return;
+      cmpHtml += '<span class="cmp-pill'+(c.error?' err':'')+'"'+(c.error?' title="'+esc(c.error)+'"':'')+'>'+
+        avatarHtml(cg,'cmp-av')+'<span class="nm">'+esc(cg.name)+'</span>'+
+        (c.error ? '<button type="button" class="cmp-retry" data-cmp-id="'+esc(c.id)+'">重试</button>' : '')+
+        '<button type="button" class="cmp-remove" data-cmp-id="'+esc(c.id)+'" aria-label="取消对比">×</button></span>';
+    });
+    if (cmps.length < MAX_CMPS){
+      cmpHtml += '<button class="btn cmp-btn" type="button" id="cmpBtn">'+(cmps.length?'＋ 添加':'＋ 对比')+'</button>';
+    }
+    cmpHtml += '</div>';
+    let html = '<div class="detail"><a class="back" href="#/">← 返回榜单</a>'+
+      '<div class="dcard"><div class="dhead">'+avatarHtml(g,'big')+
+      '<div class="dinfo"><div class="dname">'+esc(g.name)+gameTag(g)+'</div>'+
+      statsHtml+'</div></div>'+
+      '<div class="dctl"><div class="chips" id="dRange">'+
+      [['week','近一周'],['month','近一个月'],['3m','近三个月'],['year','近一年']].map(x=>'<button type="button" class="chip'+(dt.range===x[0]?' on':'')+'" data-range="'+x[0]+'">'+x[1]+'</button>').join('')+
+      '</div>'+cmpHtml+'<div class="cmp-host" id="dPickerHost">'+(dt.pickerOpen?cmpPickerHtml(dt):'')+'</div></div>'+
+      '<div id="dBody">';
+    if (dt.loading){
+      html += renderChartSkeleton();
+    } else if (dt.error){
+      html += '<div class="dloading">排名趋势抓取失败：'+esc(dt.error)+'<br><br><button class="btn" type="button" id="dRetry">重试</button></div>';
+    } else if (dt.data){
+      html += renderDetailBody(dt.data, g);
+    } else {
+      html += '<div class="dloading">准备加载…</div>';
+    }
+    html += '</div></div></div>';
+    return html;
+  }
+
+  function renderDetailBody(d, g){
+    return '<div class="chartbox">'+
+      '<div class="chart" id="chart"></div>'+
+      '<div class="clegend" id="clegend"></div>'+
+      '</div>';
+  }
+
+  /* ===== 总榜排名趋势折线图（原生 SVG，仅总榜(畅销)，名次直接标在点位上） ===== */
+  function fmtCnDate(ts){ const d = new Date(ts); return (d.getMonth()+1) + '月' + d.getDate() + '日'; }
+  function niceRankMax(raw){
+    const fixed = [5,10,20,30,50,100];
+    for (let i=0;i<fixed.length;i++) if (raw <= fixed[i]) return fixed[i];
+    const cands = [120,150,200,300,400,500,800,1000,2000];
+    for (let i=0;i<cands.length;i++) if (cands[i] >= raw) return cands[i];
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    return Math.ceil(raw / mag) * mag;
+  }
+  function pickTotalPoints(data){
+    const all = ((data && data.series) || []).filter(s=> s && (String(s.id) === '36' || /^总榜/.test(s.name || '')));
+    const s0 = all[0];
+    if (!s0 || !Array.isArray(s0.points) || !s0.points.length) return null;
+    return s0.points.map(p=> ({ts: p[0], v: (p && typeof p[1] === 'number' && p[1] > 0) ? p[1] : null}));
+  }
+  function computeLabelIdx(vals, updIdxs, onlyBest){
+    const n = vals.length;
+    const out = new Set();
+    if (!onlyBest && n <= 31){
+      vals.forEach((v, i)=>{ if (v != null) out.add(i); });
+      return out;
+    }
+    const segs = [];
+    let segStart = 0;
+    updIdxs.forEach(u=>{
+      if (u > segStart) segs.push([segStart, u - 1]);
+      segStart = u;
+    });
+    segs.push([segStart, n - 1]);
+    segs.forEach(seg=>{
+      let bestI = -1;
+      for (let i = seg[0]; i <= seg[1]; i++){
+        if (vals[i] == null) continue;
+        if (bestI < 0 || vals[i] < vals[bestI]) bestI = i;
+      }
+      if (bestI >= 0) out.add(bestI);
+    });
+    return out;
+  }
+  function drawChart(){
+    const box = document.getElementById('chart');
+    if (!box) return;
+    const dt = state.detail;
+    if (!dt || !dt.data) return;
+    const d = dt.data;
+    const pts = pickTotalPoints(d);
+    const legendEl = document.getElementById('clegend');
+    if (!pts){
+      box.innerHTML = '<div class="chempty">暂无总榜排名数据（该游戏暂无 iPhone 总榜记录）</div>';
+      if (legendEl) legendEl.innerHTML = '';
+      return;
+    }
+    const n = pts.length;
+    const gNow = findGame(dt.id) || {};
+    const dark = isDark();
+    const COLOR = dark ? '#ff6a3d' : '#f4511e';
+    const CMP_COLORS = dark ? ['#34d399','#a78bfa','#fb7185','#facc15'] : ['#0b8f7b','#7c3aed','#db2777','#b7791f'];
+    const comps = [];
+    (dt.cmps || []).forEach(c=>{
+      const game = findGame(c.id);
+      if (!game) return;
+      const color = CMP_COLORS[(c.ci != null ? c.ci : 0) % CMP_COLORS.length] || CMP_COLORS[0];
+      let vals = null;
+      if (c.data && c.data.ok){
+        const map = new Map();
+        const cp = pickTotalPoints(c.data);
+        if (cp) cp.forEach(p=> map.set(fmtFullDate(p.ts), p.v));
+        vals = pts.map(p=>{
+          const v = map.get(fmtFullDate(p.ts));
+          return (typeof v === 'number' && v > 0) ? v : null;
+        });
+      }
+      comps.push({id: c.id, game: game, color: color, vals: vals});
+    });
+    const activeComps = comps.filter(c=> c.vals);
+    const hasCmp = activeComps.length > 0;
+    const dotStroke = dark ? '#151b24' : '#fffdf9';
+    const gridStrong = dark ? 'rgba(255,255,255,.26)' : 'rgba(20,24,31,.22)';
+    const gridSoft = dark ? 'rgba(255,255,255,.11)' : 'rgba(20,24,31,.09)';
+    const updRGB = dark ? '91,155,255' : '37,99,235';
+    const updStroke = dark ? '#5b9bff' : '#2563eb';
+    const focusStroke = dark ? 'rgba(255,255,255,.26)' : 'rgba(20,24,31,.24)';
+    const W = Math.max(320, box.clientWidth || 900);
+    const H = Math.max(360, Math.round(box.getBoundingClientRect().height || (W < 560 ? 500 : 680)));
+    const showUpdText = dt.range !== 'year';
+    const ml = 58, mr = 30, mb = 42;
+    const mt = dt.range === 'year' ? 30 : (dt.range === '3m' ? 58 : 44);
+    const iw = W - ml - mr, ih = H - mt - mb;
+    let maxRank = 0;
+    pts.forEach(p=>{ if (p.v != null && p.v > maxRank) maxRank = p.v; });
+    activeComps.forEach(c=> c.vals.forEach(v=>{ if (v != null && v > maxRank) maxRank = v; }));
+    const yMax = niceRankMax(Math.max(maxRank, 10));
+    const xAt = i => n === 1 ? ml + iw / 2 : ml + iw * i / (n - 1);
+    const yAt = r => mt + ih * (r - 1) / (yMax - 1);
+
+    // 横向网格线 + y 轴排名刻度（1 在最上方）
+    let grid = '';
+    let ticks;
+    const tickSets = {'5':[1,3,5], '10':[1,5,10], '20':[1,5,10,15,20], '30':[1,10,20,30],
+      '50':[1,10,20,30,40,50], '100':[1,20,40,60,80,100]};
+    if (tickSets[yMax]) ticks = tickSets[yMax].slice();
+    else { ticks = []; for (let k=0;k<=5;k++) ticks.push(Math.round(1 + (yMax - 1) * k / 5)); }
+    ticks.forEach(v=>{
+      const y = yAt(v);
+      grid += '<line x1="'+ml+'" y1="'+y.toFixed(1)+'" x2="'+(W-mr)+'" y2="'+y.toFixed(1)+'" stroke="'+(v===1?gridStrong:gridSoft)+'"'+(v===1?'':' stroke-dasharray="4 5"')+'"></line>';
+      grid += '<text class="ax" x="'+(ml-10)+'" y="'+(y+4).toFixed(1)+'" text-anchor="end">'+v+'</text>';
+    });
+
+    // x 轴日期刻度（按可用宽度控制密度，窄屏自动减少避免重叠）
+    let xlab = '';
+    const xi = [];
+    const maxXLabels = W < 420 ? 4 : (W < 620 ? 5 : 7);
+    if (n <= maxXLabels){ for (let i=0;i<n;i++) xi.push(i); }
+    else { for (let k=0;k<maxXLabels;k++) xi.push(Math.round(k * (n - 1) / (maxXLabels - 1))); }
+    const seenXi = new Set();
+    xi.forEach(i=>{
+      if (seenXi.has(i)) return;
+      seenXi.add(i);
+      const anchor = n === 1 ? 'middle' : (i === 0 ? 'start' : (i === n - 1 ? 'end' : 'middle'));
+      xlab += '<text class="xl" x="'+xAt(i).toFixed(1)+'" y="'+(H-14)+'" text-anchor="'+anchor+'">'+fmtCnDate(pts[i].ts)+'</text>';
+    });
+
+    // 版本更新节点：范围内每个版本发布日都特殊标注（竖虚线 + 光圈 + “更新”标签）
+    const dateIdx = new Map();
+    pts.forEach((p, i)=> dateIdx.set(fmtFullDate(p.ts), i));
+    const updIdxSet = new Set();
+    const udates = Array.isArray(d.update_dates) ? d.update_dates : (Array.isArray(d.versions) ? d.versions.map(v=>v && v.date) : []);
+    udates.forEach(ds=>{
+      if (ds && dateIdx.has(ds)) updIdxSet.add(dateIdx.get(ds));
+    });
+    if (!updIdxSet.size && (gNow.update_date || gNow.version) && dateIdx.has(gNow.update_date || gNow.version)) updIdxSet.add(dateIdx.get(gNow.update_date || gNow.version));
+    const updIdxs = Array.from(updIdxSet).sort((a,b)=> a - b);
+
+    // 哪些点要直接显示名次数字：近一周/近一个月全部显示；近三个月/近一年按更新节点分段，每个区间只标排名最高的点（名次数值最小）
+    const labelIdx = computeLabelIdx(pts.map(p=> p.v), updIdxs);
+    const showDots = n <= 62;
+    let mainPath = '', mainDots = '', cmpPaths = '', cmpDots = '', labels = '';
+    let penMain = false;
+    const mainLabelY = new Map();
+    const labelsByIndex = new Map();
+    const labelPos = (x, txt, i)=>{
+      const half = String(txt).length * 4.3;
+      if (i === 0 && x - half < ml - 6) return {x: x + 4, anchor: 'start'};
+      return {x: x, anchor: 'middle'};
+    };
+    const addUsedY = (i, ly)=>{
+      if (!labelsByIndex.has(i)) labelsByIndex.set(i, []);
+      labelsByIndex.get(i).push(ly);
+    };
+    const hasCollision = (i, ly)=>{
+      const arr = labelsByIndex.get(i);
+      return !!(arr && arr.some(v=> Math.abs(v - ly) < 15));
+    };
+    pts.forEach((p, i)=>{
+      if (p.v == null){ penMain = false; return; }
+      const x = xAt(i), y = yAt(p.v);
+      mainPath += (penMain ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1) + ' ';
+      penMain = true;
+      if (showDots) mainDots += '<circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="3.6" fill="'+COLOR+'" stroke="'+dotStroke+'" stroke-width="1.8"></circle>';
+      if (labelIdx.has(i)){
+        const above = (y - mt) >= 20;
+        const ly = above ? y - 11 : y + 19;
+        mainLabelY.set(i, ly);
+        addUsedY(i, ly);
+        const lp = labelPos(x, p.v, i);
+        labels += '<text class="ptlab" x="'+lp.x.toFixed(1)+'" y="'+ly.toFixed(1)+'" text-anchor="'+lp.anchor+'">'+p.v+'</text>';
+      }
+    });
+    activeComps.forEach(c=>{
+      const cLabelIdx = activeComps.length === 1
+        ? computeLabelIdx(c.vals, updIdxs)
+        : computeLabelIdx(c.vals, updIdxs, true);
+      let cPath = '', cDots = '', penCmp = false;
+      c.vals.forEach((cv, i)=>{
+        if (cv == null){ penCmp = false; return; }
+        const x = xAt(i), y = yAt(cv);
+        cPath += (penCmp ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1) + ' ';
+        penCmp = true;
+        if (showDots) cDots += '<circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="3.6" fill="'+c.color+'" stroke="'+dotStroke+'" stroke-width="1.8"></circle>';
+        if (cLabelIdx.has(i)){
+          const cands = [y + 19, y - 11, y + 33, y - 25, y + 47];
+          let ly = null;
+          for (let k = 0; k < cands.length; k++){
+            const cand = cands[k];
+            if (cand >= mt + 6 && cand <= mt + ih + 4 && !hasCollision(i, cand)){ ly = cand; break; }
+          }
+          if (ly != null){
+            addUsedY(i, ly);
+            const lp = labelPos(x, cv, i);
+            labels += '<text class="ptlab cmp" style="fill:'+c.color+'" x="'+lp.x.toFixed(1)+'" y="'+ly.toFixed(1)+'" text-anchor="'+lp.anchor+'">'+cv+'</text>';
+          }
+        }
+      });
+      if (cPath.trim()){
+        cmpPaths += '<path d="'+cPath.trim()+'" fill="none" stroke="'+c.color+'" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"></path>';
+      }
+      cmpDots += cDots;
+    });
+
+    // 更新节点标注（多个版本更新日：竖虚线 + 数据点光圈 + 顶部“更新”标签，标签碰撞时错行）
+    let updLine = '', updTag = '';
+    const updAlpha = updIdxs.length > 8 ? '.30' : (updIdxs.length > 3 ? '.45' : '.65');
+    const updRing = updIdxs.length > 12 ? 5.2 : 6.6;
+    const rowLastX = [];
+    updIdxs.forEach(idx=>{
+      const ux = xAt(idx);
+      const uy = pts[idx].v != null ? yAt(pts[idx].v) : null;
+      updLine += '<line x1="'+ux.toFixed(1)+'" y1="'+mt+'" x2="'+ux.toFixed(1)+'" y2="'+(mt+ih)+'" stroke="rgba('+updRGB+','+updAlpha+')" stroke-dasharray="4 4" stroke-width="1.1"></line>';
+      if (uy != null){
+        updLine += '<circle cx="'+ux.toFixed(1)+'" cy="'+uy.toFixed(1)+'" r="'+updRing+'" fill="none" stroke="'+updStroke+'" stroke-width="2"></circle>';
+      }
+      if (showUpdText){
+        let row = 0;
+        while (row < 2 && rowLastX[row] != null && ux - rowLastX[row] < 32) row++;
+        rowLastX[row] = ux;
+        const ly = mt - 12 - row * 15;
+        updTag += '<text class="updlab" x="'+ux.toFixed(1)+'" y="'+ly.toFixed(1)+'" text-anchor="middle">更新</text>';
+      }
+    });
+
+    const svg =
+      '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" role="img" aria-label="'+(hasCmp?'排名趋势对比折线图':'总榜排名趋势折线图')+'">'+
+      grid + xlab + updLine +
+      cmpPaths +
+      '<path d="'+mainPath.trim()+'" fill="none" stroke="'+COLOR+'" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"></path>'+
+      cmpDots + mainDots + labels + updTag +
+      '<g id="chFocus" style="display:none"><line id="chLine" y1="'+mt+'" y2="'+(mt+ih)+'" stroke="'+focusStroke+'" stroke-dasharray="3 3"></line><g id="chDots"></g></g>'+
+      '<rect id="chHit" x="'+ml+'" y="'+mt+'" width="'+iw+'" height="'+ih+'" fill="transparent"></rect>'+
+      '</svg><div class="chtip" id="chtip"></div>';
+    box.innerHTML = svg;
+    if (legendEl){
+      legendEl.innerHTML = hasCmp
+        ? '<span class="lg"><i style="background:'+COLOR+'"></i>'+esc(gNow.name || '本游戏')+'</span>'+
+          activeComps.map(c=> '<span class="lg"><i style="background:'+c.color+'"></i>'+esc(c.game.name)+'</span>').join('')
+        : '';
+    }
+
+    /* 折线绘制动画 */
+    if (!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)){
+      const paths = box.querySelectorAll('svg > path');
+      for (let pi = 0; pi < paths.length; pi++){
+        const linePath = paths[pi];
+        if (!linePath.getTotalLength) continue;
+        try {
+          const len = linePath.getTotalLength();
+          if (len && isFinite(len)){
+            linePath.style.strokeDasharray = len;
+            linePath.style.strokeDashoffset = len;
+            linePath.getBoundingClientRect();
+            linePath.style.transition = 'stroke-dashoffset .7s cubic-bezier(.22,.8,.3,1)';
+            linePath.style.strokeDashoffset = '0';
+            setTimeout(()=>{ linePath.style.transition=''; linePath.style.strokeDasharray=''; linePath.style.strokeDashoffset=''; }, 820);
+          }
+        } catch (e){}
+      }
+    }
+
+    const hit = document.getElementById('chHit');
+    const focus = document.getElementById('chFocus');
+    const fline = document.getElementById('chLine');
+    const fdots = document.getElementById('chDots');
+    const tip = document.getElementById('chtip');
+    if (!hit) return;
+    function showTipAt(clientX){
+      const svgEl = box.querySelector('svg');
+      const srect = svgEl.getBoundingClientRect();
+      const brect = box.getBoundingClientRect();
+      const x = clientX - srect.left;
+      let i = n === 1 ? 0 : Math.round((x - ml) / iw * (n - 1));
+      i = Math.max(0, Math.min(n - 1, i));
+      const p = pts[i];
+      const px = xAt(i);
+      focus.style.display = '';
+      fline.setAttribute('x1', px); fline.setAttribute('x2', px);
+      const pyMain = p.v != null ? yAt(p.v) : null;
+      let fd = '';
+      let yTop = pyMain;
+      if (pyMain != null){
+        fd += '<circle cx="'+px.toFixed(1)+'" cy="'+pyMain.toFixed(1)+'" r="5.2" fill="'+COLOR+'" stroke="'+dotStroke+'" stroke-width="2.2"></circle>';
+      }
+      activeComps.forEach(c=>{
+        const cv = c.vals[i];
+        if (cv == null) return;
+        const py = yAt(cv);
+        if (yTop == null || py < yTop) yTop = py;
+        fd += '<circle cx="'+px.toFixed(1)+'" cy="'+py.toFixed(1)+'" r="5.2" fill="'+c.color+'" stroke="'+dotStroke+'" stroke-width="2.2"></circle>';
+      });
+      fdots.innerHTML = fd;
+      let tipHtml = '<b>'+fmtFullDate(p.ts)+'</b><div class="trow"><i style="background:'+COLOR+'"></i><span class="tn">'+esc(hasCmp ? (gNow.name || '本游戏') : '总榜')+'</span><span class="tv">'+(p.v != null ? '#' + p.v : '未上榜')+'</span></div>';
+      activeComps.forEach(c=>{
+        const cv = c.vals[i];
+        tipHtml += '<div class="trow"><i style="background:'+c.color+'"></i><span class="tn">'+esc(c.game.name)+'</span><span class="tv">'+(cv != null ? '#' + cv : '未上榜')+'</span></div>';
+      });
+      tip.innerHTML = tipHtml;
+      tip.style.display = 'block';
+      const tw = tip.offsetWidth || 130;
+      let left = px;
+      if (tw > W - 8) left = W / 2;
+      else {
+        if (left - tw / 2 < 4) left = tw / 2 + 4;
+        if (left + tw / 2 > W - 4) left = W - tw / 2 - 4;
+      }
+      tip.style.left = (left + (srect.left - brect.left)) + 'px';
+      tip.style.top = (Math.max(4, (yTop != null ? yTop - 24 - tip.offsetHeight : mt + 8)) + (srect.top - brect.top)) + 'px';
+    }
+    hit.addEventListener('pointermove', ev=> showTipAt(ev.clientX));
+    hit.addEventListener('pointerdown', ev=> showTipAt(ev.clientX));
+    hit.addEventListener('pointerleave', function(){
+      focus.style.display = 'none';
+      tip.style.display = 'none';
+    });
+  }
+
+  /* ===== 渲染入口 ===== */
+  function render(){
+    const listCtl = document.getElementById('listControls');
+    const foot = document.getElementById('foot');
+    const main = document.getElementById('main');
+    if (state.view === 'detail'){
+      listCtl.style.display = 'none';
+      foot.style.display = 'none';
+      main.innerHTML = renderDetailView();
+    } else {
+      listCtl.style.display = '';
+      foot.style.display = '';
+      if (!state.d || !state.data){
+        main.innerHTML = state.error
+          ? '<div class="table"><div class="empty"><b>数据抓取失败</b>'+esc(state.error)+'<br><br><button class="btn" type="button" id="dataRetry">重试</button></div></div>'
+          : renderListSkeleton();
+      } else {
+        main.innerHTML = renderListView();
+      }
+    }
+    if (state.view === 'detail' && state.detail && state.detail.data && !state.detail.loading){
+      drawChart();
+    }
+  }
+
+  /* ===== 实时榜单（本地快照秒开，后台静默更新） ===== */
+  const DATA_STORE_KEY = 'qimai-data-v1';
+  function applyData(j){
+    state.data = j;
+    const snapDay = new Date((j.fetched_at || '').slice(0,10) + 'T00:00:00');
+    state.d = { iphone: prepDevice(j.devices.iphone.games, snapDay) };
+  }
+  function restoreDataCache(){
+    try{
+      const raw = localStorage.getItem(DATA_STORE_KEY);
+      if (!raw) return false;
+      const j = JSON.parse(raw);
+      if (!j || !j.ok || !j.devices || !j.devices.iphone || !Array.isArray(j.devices.iphone.games) || !j.devices.iphone.games.length) return false;
+      applyData(j);
+      return true;
+    }catch(e){ return false; }
+  }
+  function saveDataCache(j){
+    try{ localStorage.setItem(DATA_STORE_KEY, JSON.stringify(j)); }catch(e){}
+  }
+  async function loadData(force){
+    if (state.loading) return;
+    const hadData = !!state.d;
+    state.loading = true;
+    if (!hadData) render();
+    const prevTs = state.data ? state.data.fetched_ts : null;
+    const hadGame = (state.view === 'detail' && state.detail) ? !!findGame(state.detail.id) : false;
+    try {
+      const res = await fetch('/api/data' + (force ? '?fresh=1' : ''), {cache:'no-store'});
+      const j = await res.json();
+      if (!j.ok) throw new Error(j.error || '服务端返回异常');
+      applyData(j);
+      saveDataCache(j);
+      state.error = j.error || null;
+      state.loading = false;
+      if (state.view === 'list'){
+        if (!hadData || prevTs !== j.fetched_ts) render();
+      } else if (state.view === 'detail' && state.detail && (!hadData || !hadGame)){
+        render();
+      }
+      // 服务端若正在后台补刷新，本轮先展示快照，完成后静默取一次最新
+      if (!force && j.refreshing && (state.revalidateTries || 0) < 3){
+        state.revalidateTries = (state.revalidateTries || 0) + 1;
+        setTimeout(()=>{ if (!state.loading) loadData(false); }, 1600);
+      }
+      return j;
+    } catch (e){
+      state.loading = false;
+      if (!hadData){
+        state.error = (e && e.message) ? e.message : String(e);
+        if (state.view === 'list') render();
+      }
+      return null;
+    }
+  }
+
+  /* ===== 排名趋势（详情） ===== */
+  const TREND_TTL_MS = 60000;
+  const TREND_STORE_KEY = 'qimai-trends-v1';
+  const TREND_STORE_MAX = 24;
+  const trendCache = new Map(); // key -> {ts, data, promise}
+  function trendKey(id, range){ return id + '|' + range; }
+  function readTrendStore(){
+    try{
+      const raw = localStorage.getItem(TREND_STORE_KEY);
+      const o = raw ? JSON.parse(raw) : null;
+      if (o && typeof o === 'object' && o.entries && typeof o.entries === 'object') return o;
+    }catch(e){}
+    return {entries:{}};
+  }
+  function readStoredTrend(key){
+    const st = readTrendStore();
+    const e = st.entries[key];
+    return (e && typeof e.ts === 'number' && e.data && e.data.ok) ? e : null;
+  }
+  function saveStoredTrend(key, data){
+    const put = st => localStorage.setItem(TREND_STORE_KEY, JSON.stringify(st));
+    try{
+      const st = readTrendStore();
+      st.entries[key] = {ts: Date.now(), data: data};
+      const keys = Object.keys(st.entries).sort((a,b)=> (st.entries[b].ts||0) - (st.entries[a].ts||0));
+      keys.slice(TREND_STORE_MAX).forEach(k=>{ delete st.entries[k]; });
+      put(st);
+    }catch(e){
+      try{ put({entries:{[key]:{ts:Date.now(), data:data}}}); }catch(e2){}
+    }
+  }
+  function peekTrend(id, range){
+    const key = trendKey(id, range);
+    const c = trendCache.get(key);
+    let best = (c && c.data) ? {ts: c.ts, data: c.data, promise: c.promise || null} : null;
+    const stored = readStoredTrend(key);
+    if (stored && (!best || stored.ts > best.ts)){
+      best = {ts: stored.ts, data: stored.data, promise: null};
+      trendCache.set(key, best);
+    }
+    return best;
+  }
+  function loadTrend(id, range, fresh){
+    const key = trendKey(id, range);
+    const now = Date.now();
+    if (!fresh){
+      const c = peekTrend(id, range);
+      if (c){
+        if (c.data && now - c.ts < TREND_TTL_MS) return Promise.resolve(c.data);
+        if (c.promise) return c.promise;
+      }
+    }
+    const prev = trendCache.get(key) || null;
+    const url = '/api/trend?id=' + encodeURIComponent(id) + '&range=' + encodeURIComponent(range) +
+      (fresh ? '&fresh=1' : '');
+    const promise = fetch(url, {cache:'no-store'}).then(res=>res.json()).then(j=>{
+      if (!j.ok) throw new Error(j.error || '排名趋势接口返回异常');
+      const ts = Date.now();
+      trendCache.set(key, {ts: ts, data: j, promise: null});
+      saveStoredTrend(key, j);
+      return j;
+    }).catch(err=>{
+      if (prev && prev.data) trendCache.set(key, prev);
+      else trendCache.delete(key);
+      throw err;
+    });
+    if (prev && prev.data && !fresh) trendCache.set(key, {ts: prev.ts, data: prev.data, promise: promise});
+    else trendCache.set(key, {ts: now, data: null, promise: promise});
+    return promise;
+  }
+  function ensureCmpTrend(dt, item, fresh){
+    if (!dt || !item) return Promise.resolve();
+    const cid = item.id, rng = dt.range;
+    const alive = ()=> state.detail === dt && (dt.cmps || []).indexOf(item) >= 0 && dt.range === rng;
+    if (!fresh){
+      const c = peekTrend(cid, rng);
+      if (c && c.data){
+        if (alive()){
+          item.data = c.data;
+          item.loading = false;
+          item.error = null;
+          render();
+        }
+        if (Date.now() - c.ts < TREND_TTL_MS) return Promise.resolve();
+        return loadTrend(cid, rng, false).then(j=>{
+          if (!alive()) return;
+          item.data = j;
+          item.loading = false;
+          item.error = null;
+          render();
+        }).catch(()=>{});
+      }
+    }
+    if (alive()){
+      const hadErr = !!item.error;
+      const hadData = !!item.data;
+      item.loading = true;
+      item.error = null;
+      if (!hadData) item.data = null;
+      if (hadErr) render();
+    }
+    return loadTrend(cid, rng, fresh).then(j=>{
+      if (!alive()) return;
+      item.data = j;
+      item.loading = false;
+      item.error = null;
+      render();
+    }).catch(e=>{
+      if (!alive()) return;
+      item.loading = false;
+      item.error = (e && e.message) ? e.message : String(e);
+      render();
+    });
+  }
+  function ensureAllCmps(dt, fresh){
+    (dt && dt.cmps ? dt.cmps : []).forEach(item=>{ ensureCmpTrend(dt, item, fresh); });
+  }
+  async function fetchTrend(fresh){
+    const dt = state.detail;
+    if (!dt) return;
+    const rng = dt.range;
+    if (!fresh){
+      const c = peekTrend(dt.id, rng);
+      if (c && c.data){
+        dt.loading = false;
+        dt.error = null;
+        dt.data = c.data;
+        dt.hidden = new Set();
+        render();
+        ensureAllCmps(dt, false);
+        if (Date.now() - c.ts >= TREND_TTL_MS){
+          loadTrend(dt.id, rng, false).then(j=>{
+            if (state.detail !== dt || dt.range !== rng) return;
+            dt.data = j;
+            dt.error = null;
+            render();
+          }).catch(()=>{});
+        }
+        return;
+      }
+    }
+    dt.loading = true;
+    dt.error = null;
+    render();
+    try {
+      const j = await loadTrend(dt.id, rng, fresh);
+      if (state.detail !== dt || dt.range !== rng) return;
+      dt.data = j;
+      dt.hidden = new Set();
+    } catch (e){
+      if (state.detail === dt && dt.range === rng) dt.error = (e && e.message) ? e.message : String(e);
+    }
+    if (state.detail !== dt || dt.range !== rng) return;
+    dt.loading = false;
+    render();
+    if (!dt.error) ensureAllCmps(dt, fresh);
+  }
+
+  /* ===== 路由（#/game/<id>） ===== */
+  let savedListScroll = 0;
+  function route(){
+    const h = location.hash || '';
+    const m = h.match(/^#\/?game\/(\d+)/);
+    const wasView = state.view;
+    let restoreTo = null;
+    if (m){
+      const id = m[1];
+      if (!state.detail || state.detail.id !== id){
+        state.detail = {id: id, platform: 'iphone', range: 'week', data: null, loading: true, error: null, hidden: new Set(),
+          cmps: [], pickerOpen: false, cmpQ: ''};
+        state.view = 'detail';
+        fetchTrend();
+      } else {
+        state.view = 'detail';
+      }
+    } else {
+      state.view = 'list';
+      state.detail = null;
+      if (wasView === 'detail' && savedListScroll > 0) restoreTo = savedListScroll;
+    }
+    render();
+    if (restoreTo != null){
+      window.scrollTo(0, restoreTo);
+      setTimeout(()=> window.scrollTo(0, restoreTo), 0);
+    }
+  }
+  window.addEventListener('hashchange', route);
+
+  /* ===== 事件绑定 ===== */
+  document.getElementById('chartSeg').addEventListener('click', e=>{
+    const b = e.target.closest('button[data-chart]');
+    if (!b || state.chart === b.dataset.chart) return;
+    state.chart = b.dataset.chart;
+    document.querySelectorAll('#chartSeg button').forEach(x=> x.classList.toggle('on', x === b));
+    render();
+  });
+  document.getElementById('main').addEventListener('click', e=>{
+    const row = e.target.closest('.rank-tr.row[data-id]');
+    if (row){
+      savedListScroll = window.scrollY || window.pageYOffset || 0;
+      if (e.target.closest('a.gname')) return; // 链接自带 hash 跳转
+      location.hash = '#/game/' + row.dataset.id;
+      return;
+    }
+    const rbtn = e.target.closest('#dRange .chip[data-range]');
+    if (rbtn){
+      const dt = state.detail;
+      const rng = rbtn.dataset.range;
+      if (!dt || dt.loading || dt.range === rng) return;
+      dt.range = rng;
+      dt.data = null;
+      (dt.cmps || []).forEach(c=>{ c.data = null; c.loading = false; c.error = null; });
+      dt.pickerOpen = false;
+      dt.cmpQ = '';
+      dt.hidden = new Set();
+      fetchTrend();
+      return;
+    }
+    if (e.target.closest('#dRetry')){
+      fetchTrend(true);
+      return;
+    }
+    const cmpBtn = e.target.closest('#cmpBtn');
+    if (cmpBtn && state.detail){
+      const dt = state.detail;
+      if (!dt.data || dt.loading) return;
+      dt.pickerOpen = !dt.pickerOpen;
+      dt.cmpQ = '';
+      renderCmpPicker(dt);
+      if (dt.pickerOpen){
+        const inp = document.getElementById('cmpSearch');
+        if (inp) inp.focus();
+      }
+      return;
+    }
+    const cmpOpt = e.target.closest('.cmp-opt[data-cmp-id]');
+    if (cmpOpt && state.detail){
+      const dt = state.detail;
+      const cid = cmpOpt.dataset.cmpId;
+      const cmps = dt.cmps || (dt.cmps = []);
+      if (!cid || cid === String(dt.id) || cmps.some(c=> String(c.id) === String(cid)) || cmps.length >= MAX_CMPS) return;
+      const used = new Set(cmps.map(c=> c.ci));
+      let ci = 0;
+      while (used.has(ci) && ci < MAX_CMPS) ci++;
+      const item = {id: cid, ci: ci, data: null, loading: false, error: null};
+      cmps.push(item);
+      dt.pickerOpen = false;
+      dt.cmpQ = '';
+      render();
+      ensureCmpTrend(dt, item, false);
+      return;
+    }
+    const rmBtn = e.target.closest('.cmp-remove[data-cmp-id]');
+    if (rmBtn && state.detail){
+      const dt = state.detail;
+      const rid = rmBtn.dataset.cmpId;
+      dt.cmps = (dt.cmps || []).filter(c=> String(c.id) !== String(rid));
+      dt.pickerOpen = false;
+      dt.cmpQ = '';
+      render();
+      return;
+    }
+    const rtBtn = e.target.closest('.cmp-retry[data-cmp-id]');
+    if (rtBtn && state.detail){
+      const dt = state.detail;
+      const item = (dt.cmps || []).find(c=> String(c.id) === String(rtBtn.dataset.cmpId));
+      if (item) ensureCmpTrend(dt, item, true);
+      return;
+    }
+    if (e.target.closest('#dataRetry')){
+      loadData(true);
+    }
+  });
+  document.getElementById('main').addEventListener('input', e=>{
+    const inp = e.target.closest('#cmpSearch');
+    if (!inp || !state.detail) return;
+    state.detail.cmpQ = inp.value || '';
+    const list = document.getElementById('cmpList');
+    if (list) list.innerHTML = cmpOptionsHtml(state.detail);
+  });
+  document.getElementById('main').addEventListener('keydown', e=>{
+    if (e.key !== 'Escape' || !e.target.closest('#cmpSearch') || !state.detail) return;
+    state.detail.pickerOpen = false;
+    state.detail.cmpQ = '';
+    renderCmpPicker(state.detail);
+  });
+
+  /* ===== 深浅色切换 ===== */
+  document.getElementById('themeToggle').addEventListener('click', ()=>{
+    const dark = !isDark();
+    if (dark) document.documentElement.dataset.theme = 'dark';
+    else document.documentElement.removeAttribute('data-theme');
+    try{ localStorage.setItem('qimai-theme', dark ? 'dark' : 'light'); }catch(e){}
+    if (state.view === 'detail' && state.detail && state.detail.data && !state.detail.loading) drawChart();
+  });
+
+  /* 悬停游戏行 140ms 后预取近一周趋势，点击进入详情近乎即时 */
+  let prefetchTimer = null;
+  const mainEl = document.getElementById('main');
+  mainEl.addEventListener('pointerover', e=>{
+    const row = e.target.closest('.rank-tr.row[data-id]');
+    if (!row || (e.relatedTarget && row.contains(e.relatedTarget))) return;
+    clearTimeout(prefetchTimer);
+    prefetchTimer = setTimeout(()=>{
+      loadTrend(row.dataset.id, 'week', false).catch(()=>{});
+    }, 140);
+  });
+  mainEl.addEventListener('pointerout', e=>{
+    const row = e.target.closest('.rank-tr.row[data-id]');
+    if (row && !(e.relatedTarget && row.contains(e.relatedTarget))) clearTimeout(prefetchTimer);
+  });
+
+  /* 窗口尺寸变化时重画折线图 */
+  let rTimer = null;
+  window.addEventListener('resize', function(){
+    clearTimeout(rTimer);
+    rTimer = setTimeout(function(){
+      if (state.view === 'detail' && state.detail && state.detail.data && !state.detail.loading) drawChart();
+    }, 150);
+  });
+
+  /* ===== 启动：本地快照先秒开，再静默请求一次最新数据 ===== */
+  (async function init(){
+    if (restoreDataCache()){
+      route();
+      loadData(false);
+    } else {
+      await loadData(false);
+      route();
+    }
+  })();
+})();
+</script>
+</body>
+</html>

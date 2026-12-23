@@ -1,0 +1,11 @@
+cookie.txt
+__pycache__/
+*.pyc
+*.log
+*.bat
+chk.js
+live_cache.json
+meta_cache.json
+updates_cache.json
+versions_cache.json
+启动二游流水榜.bat

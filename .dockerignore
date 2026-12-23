@@ -1,0 +1,10 @@
+.git
+.gitignore
+cookie.txt
+__pycache__
+*.pyc
+*.log
+*.bat
+chk.js
+启动二游流水榜.bat
+render_deploy
