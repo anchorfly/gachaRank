@@ -570,7 +570,12 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function cmpOptionsHtml(dt){
     if (!state.d) return '';
     const q = (dt.cmpQ || '').trim().toLowerCase();
-    const f = rankField(state.chart);
+    let cmpChart = state.chart;
+    if (!rankList(cmpChart).length){
+      const other = cmpChart === 'game' ? 'ios' : 'game';
+      if (rankList(other).length) cmpChart = other;
+    }
+    const f = rankField(cmpChart);
     const added = new Set((dt.cmps || []).map(c=> String(c.id)));
     const list = curDev().list.slice().sort((a,b)=>{
       const av = a[f] != null ? a[f] : 1e6, bv = b[f] != null ? b[f] : 1e6;
