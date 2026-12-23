@@ -82,6 +82,7 @@ def sign(items):
     p = subprocess.run(
         ['node', os.path.join(BASE, 'qimai_sign.js'), BASE],
         input=inp, capture_output=True, text=True, encoding='utf-8', timeout=60,
+        creationflags=(getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0),
     )
     if p.returncode != 0:
         raise RuntimeError('sign fail: ' + (p.stderr or '')[:400])
@@ -716,7 +717,34 @@ def _rank_val(v):
     return None
 
 
-def fetch_trend(game_id, rng='week', fresh=False, country='cn'):
+def trend_request_params(game_id, rng='week', country='cn'):
+    if rng not in TREND_RANGES:
+        rng = 'week'
+    if country not in COUNTRIES:
+        country = 'cn'
+    appid = appid_for(str(game_id), country)
+    if not appid:
+        return None
+    today = datetime.now().date()
+    days_ago, day_flag, echart = {
+        'week': (6, '0', None),
+        'month': (29, '0', '0'),
+        '3m': (91, '1', '1'),
+        'year': (364, '1', '1'),
+    }[rng]
+    sdate = today - timedelta(days=days_ago)
+    edate = today
+    params = {
+        'appid': appid, 'country': country, 'export_type': 'app_rank', 'brand': 'grossing',
+        'day': day_flag, 'appRankShow': '1', 'subclass': 'all', 'simple': '1',
+        'sdate': sdate.strftime('%Y-%m-%d'), 'edate': edate.strftime('%Y-%m-%d'),
+    }
+    if echart is not None:
+        params['rankEchartType'] = echart
+    return params
+
+
+def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None):
     """/app/rankMore 排名趋势（iPhone 各地区畅销榜）。
     返回总榜(畅销) / 游戏(畅销) / 分类(畅销) 等曲线的每日最高排名（名次数值最小）。
     近一周、近一个月接口返回小时级数据，这里按天取当日最高排名；近三个月、近一年本身就是日级数据。"""
@@ -756,15 +784,11 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn'):
                 out['cached'] = True
                 return out
     t0 = time.time()
-    params = {
-        'appid': appid, 'country': country, 'export_type': 'app_rank', 'brand': 'grossing',
-        'day': day_flag, 'appRankShow': '1', 'subclass': 'all', 'simple': '1',
-        'sdate': sdate.strftime('%Y-%m-%d'), 'edate': edate.strftime('%Y-%m-%d'),
-    }
-    if echart is not None:
-        params['rankEchartType'] = echart
+    params = trend_request_params(game_id, rng, country)
+    if not params:
+        return dict(base_out, series=[], empty_reason='暂无排名趋势数据')
     try:
-        url = sign([{'path': '/app/rankMore', 'params': params}])[0]
+        url = pre_url or sign([{'path': '/app/rankMore', 'params': params}])[0]
         j = http_get_json(url)
     except Exception as e:
         return {'ok': False, 'error': str(e)[:300]}

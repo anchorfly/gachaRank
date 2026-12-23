@@ -74,10 +74,22 @@ def main():
     t1 = time.time()
     failed = []
 
-    def run_job(job):
+    # 一次性为全部趋势请求签名，避免几百次拉起 node 进程
+    req_items = []
+    req_by_job = {}
+    for job in jobs:
+        game_id, country, rng = job
+        item = {'path': '/app/rankMore', 'params': serve.trend_request_params(game_id, rng, country)}
+        req_items.append(item)
+        req_by_job[job] = item
+    ts = time.time()
+    job_urls = dict(zip(jobs, serve.sign(req_items))) if req_items else {}
+    print('trends signed=%d in %.1fs' % (len(job_urls), time.time() - ts), flush=True)
+
+    def run_job(job, pre_url=None):
         game_id, country, rng = job
         try:
-            r = serve.fetch_trend(game_id, rng, fresh=True, country=country)
+            r = serve.fetch_trend(game_id, rng, fresh=True, country=country, pre_url=pre_url)
         except Exception as e:
             r = {'ok': False, 'error': str(e)[:200]}
         return game_id, country, rng, r
@@ -87,7 +99,7 @@ def main():
             json.dump(r, f, ensure_ascii=False, separators=(',', ':'))
 
     with ThreadPoolExecutor(max_workers=12) as ex:
-        futs = [ex.submit(run_job, j) for j in jobs]
+        futs = [ex.submit(run_job, j, job_urls.get(j)) for j in jobs]
         for fut in as_completed(futs):
             game_id, country, rng, r = fut.result()
             if r.get('ok'):
@@ -96,9 +108,13 @@ def main():
                 failed.append((game_id, country, rng))
     if failed:
         print('retrying failed trends:', failed, flush=True)
+        try:
+            retry_urls = dict(zip(failed, serve.sign([req_by_job[j] for j in failed])))
+        except Exception:
+            retry_urls = {}
         still = []
-        for game_id, country, rng in failed:
-            game_id, country, rng, r = run_job((game_id, country, rng))
+        for job in failed:
+            game_id, country, rng, r = run_job(job, retry_urls.get(job))
             if r.get('ok'):
                 write_trend(game_id, country, rng, r)
             else:
