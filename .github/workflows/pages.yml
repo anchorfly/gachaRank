@@ -29,6 +29,15 @@ jobs:
           node-version: '20'
       - name: Install dependencies
         run: pip install -r requirements.txt
+      - name: Restore data caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            meta_cache.json
+            updates_cache.json
+            versions_cache.json
+          key: qimai-cache-${{ github.run_id }}
+          restore-keys: qimai-cache-
       - name: Build static files
         env:
           QIMAI_COOKIE: ${{ secrets.QIMAI_COOKIE }}

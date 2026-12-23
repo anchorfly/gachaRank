@@ -25,6 +25,35 @@ def main():
     # 静态构建只使用已有更新缓存，不启动后台 TapTap 抓取线程
     serve.UPDATES.ensure_updates = lambda games=None: None
 
+    games = json.load(open(os.path.join(BASE, 'games.json'), encoding='utf-8'))
+
+    # 0) 版本历史缓存过期时同步刷新（供更新节点与更新时间使用）
+    now = time.time()
+    stale_versions = []
+    for g in games:
+        aid = g['id']
+        c = serve.VERSION_CACHE.get(aid)
+        if not c or now - c.get('ts', 0) > serve.VERSION_TTL:
+            stale_versions.append(aid)
+    if stale_versions:
+        tv = time.time()
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            list(ex.map(serve.fetch_versions, stale_versions))
+        print('versions refreshed=%d in %.1fs' % (len(stale_versions), time.time() - tv), flush=True)
+
+    # 更新日期缓存过期时同步刷新
+    if (not serve.UPDATES._CACHE) or (now - serve.UPDATES._CACHE_TS > serve.UPDATES.TTL):
+        tu = time.time()
+        cache = serve.UPDATES.build_updates_cache(games)
+        if cache.get('games'):
+            tmp = serve.UPDATES.UPDATES_FILE + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(cache, f, ensure_ascii=False, separators=(',', ':'))
+            os.replace(tmp, serve.UPDATES.UPDATES_FILE)
+            serve.UPDATES._CACHE = cache['games']
+            serve.UPDATES._CACHE_TS = float(cache.get('ts') or time.time())
+            print('updates refreshed=%d in %.1fs' % (len(cache['games']), time.time() - tu), flush=True)
+
     # 1) 榜单数据
     t0 = time.time()
     data = serve.STORE.refresh()
@@ -35,7 +64,6 @@ def main():
     print('data.json games=%d ok_rank=%d in %.1fs' % (len(data['devices']['iphone']['games']), data.get('ok_rank', 0), time.time() - t0), flush=True)
 
     # 2) 全部游戏 × 全部时间范围的趋势
-    games = json.load(open(os.path.join(BASE, 'games.json'), encoding='utf-8'))
     jobs = [(g['id'], rng) for g in games for rng in serve.TREND_RANGES]
     t1 = time.time()
     failed = []
