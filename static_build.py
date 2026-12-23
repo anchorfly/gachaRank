@@ -111,7 +111,6 @@ def main():
     html = open(os.path.join(BASE, 'index.html'), encoding='utf-8').read()
     html2 = html.replace(
         "fetch('/api/data' + (force ? '?fresh=1' : ''), {cache:'no-store'})",
-        "fetch('data.json', {cache:'no-store'})",
         "fetch('data.json?ts=' + Date.now(), {cache:'no-store'})",
     )
     old_trend = ("const url = '/api/trend?id=' + encodeURIComponent(id) + '&range=' + encodeURIComponent(range) +\n"
