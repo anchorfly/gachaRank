@@ -49,6 +49,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   body::-webkit-scrollbar-thumb{background:#d8d1c2;border-radius:99px;border:3px solid transparent;background-clip:padding-box}
   body::-webkit-scrollbar-thumb:hover{background:#c7bfae;border:3px solid transparent;background-clip:padding-box}
   .wrap{max-width:1180px;margin:0 auto;padding:0 24px 64px}
+  .wrap.wide{max-width:none}
   .grow{flex:1}
   button,a{-webkit-tap-highlight-color:transparent}
   button:focus-visible,a:focus-visible{outline:2px solid rgba(244,81,30,.65);outline-offset:2px}
@@ -781,7 +782,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     // x 轴日期刻度（按可用宽度控制密度，窄屏自动减少避免重叠）
     let xlab = '';
     const xi = [];
-    const maxXLabels = W < 420 ? 4 : (W < 620 ? 5 : 7);
+    const maxXLabels = Math.max(4, Math.min(12, Math.floor(W / 145)));
     if (n <= maxXLabels){ for (let i=0;i<n;i++) xi.push(i); }
     else { for (let k=0;k<maxXLabels;k++) xi.push(Math.round(k * (n - 1) / (maxXLabels - 1))); }
     const seenXi = new Set();
@@ -850,11 +851,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         penCmp = true;
         if (showDots) cDots += '<circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="3.6" fill="'+c.color+'" stroke="'+dotStroke+'" stroke-width="1.8"></circle>';
         if (cLabelIdx.has(i)){
-          const cands = [y + 19, y - 11, y + 33, y - 25, y + 47];
+          const cands = [y - 11, y - 25, y - 39, y - 53, y - 67, y + 19, y + 33, y + 47];
           let ly = null;
           for (let k = 0; k < cands.length; k++){
             const cand = cands[k];
-            if (cand >= mt + 6 && cand <= mt + ih + 4 && !hasCollision(i, cand)){ ly = cand; break; }
+            if (cand >= 8 && cand <= mt + ih + 4 && !hasCollision(i, cand)){ ly = cand; break; }
           }
           if (ly != null){
             addUsedY(i, ly);
@@ -988,6 +989,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const listCtl = document.getElementById('listControls');
     const foot = document.getElementById('foot');
     const main = document.getElementById('main');
+    const wrap = document.querySelector('.wrap');
+    if (wrap) wrap.classList.toggle('wide', state.view === 'detail' && !!state.detail && state.detail.range === 'year');
     if (state.view === 'detail'){
       listCtl.style.display = 'none';
       foot.style.display = 'none';
