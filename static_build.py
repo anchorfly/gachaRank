@@ -59,6 +59,10 @@ def main():
     data = serve.STORE.refresh()
     if not data or not data.get('ok'):
         raise SystemExit('rank data failed')
+    ok_rank = data.get('ok_rank', 0) or 0
+    need_rank = data.get('need_rank', 0) or 0
+    if need_rank >= 20 and ok_rank < int(need_rank * 0.9):
+        raise SystemExit('rank data incomplete ok_rank=%s need=%s' % (ok_rank, need_rank))
     with open(os.path.join(out_dir, 'data.json'), 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, separators=(',', ':'))
     print('data.json games=%d ok_rank=%d in %.1fs' % (len(data['devices']['iphone']['games']), data.get('ok_rank', 0), time.time() - t0), flush=True)
@@ -73,6 +77,7 @@ def main():
                 jobs.append((g['id'], country, rng))
     t1 = time.time()
     failed = []
+    fail_errs = {}
 
     # 一次性为全部趋势请求签名，避免几百次拉起 node 进程
     req_items = []
@@ -105,8 +110,14 @@ def main():
             if r.get('ok'):
                 write_trend(game_id, country, rng, r)
             else:
-                failed.append((game_id, country, rng))
+                job = (game_id, country, rng)
+                failed.append(job)
+                fail_errs[job] = str(r.get('error') or '')
     if failed:
+        rate_limited = [j for j in failed if '账号异常' in fail_errs.get(j, '') or '半小时后重试' in fail_errs.get(j, '')]
+        if rate_limited:
+            print('rate limited on trends first pass, abort:', rate_limited[:5], flush=True)
+            raise SystemExit('qimai rate limited')
         print('retrying failed trends:', failed, flush=True)
         try:
             retry_urls = dict(zip(failed, serve.sign([req_by_job[j] for j in failed])))
@@ -121,6 +132,9 @@ def main():
                 still.append((game_id, country, rng, r.get('error')))
         if still:
             print('still failed:', still[:10], flush=True)
+            if len(still) > max(5, int(len(jobs) * 0.05)):
+                raise SystemExit('too many trend failures %d/%d' % (len(still), len(jobs)))
+        failed = still
     print('trends total=%d failed=%d in %.1fs' % (len(jobs), len(failed), time.time() - t1), flush=True)
 
     # 3) 改写前端接口地址为静态相对路径

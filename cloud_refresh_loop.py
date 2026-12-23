@@ -97,7 +97,19 @@ def main():
             ok = run_cycle()
             cycles += 1
             if not ok:
-                log('cycle failed; handing over to fresh cloud runner')
+                tail = last_refresh_log()
+                cool_s = 0
+                if '账号异常' in tail or '半小时后重试' in tail or 'rate limited' in tail:
+                    cool_s = 31 * 60
+                    log('rate limited; cooling down %ss before handing over' % cool_s)
+                elif 'BUILD_TIMEOUT' in tail:
+                    cool_s = 5 * 60
+                    log('build timeout; cooling down %ss before handing over' % cool_s)
+                else:
+                    log('cycle failed; handing over to fresh cloud runner')
+                remain = deadline - time.monotonic()
+                if cool_s > 0 and remain > 0:
+                    time.sleep(min(cool_s, remain))
                 break
             if cycles >= max_cycles:
                 break

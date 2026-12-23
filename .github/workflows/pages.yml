@@ -32,6 +32,8 @@ jobs:
           node-version: '20'
       - name: Install dependencies
         run: pip install -r requirements.txt
+      - name: Save committed updates cache
+        run: cp updates_cache.json /tmp/repo_updates_cache.json
       - name: Restore data caches
         uses: actions/cache@v4
         with:
@@ -41,6 +43,24 @@ jobs:
             versions_cache.json
           key: qimai-cache-${{ github.run_id }}
           restore-keys: qimai-cache-
+      - name: Prefer newer updates cache
+        run: |
+          python - <<'PY'
+          import json, shutil
+          try:
+              repo = json.load(open('/tmp/repo_updates_cache.json', encoding='utf-8'))
+          except Exception:
+              repo = {}
+          try:
+              cur = json.load(open('updates_cache.json', encoding='utf-8'))
+          except Exception:
+              cur = {}
+          if float(repo.get('ts') or 0) > float(cur.get('ts') or 0):
+              shutil.copyfile('/tmp/repo_updates_cache.json', 'updates_cache.json')
+              print('using committed updates_cache', repo.get('updated_at'))
+          else:
+              print('using restored updates_cache', cur.get('updated_at'))
+          PY
       - name: Build static files
         env:
           QIMAI_COOKIE: ${{ secrets.QIMAI_COOKIE }}
