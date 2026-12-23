@@ -11,7 +11,7 @@
 api.qimai.cn 发起签名请求（/app/rank 畅销榜 × iPhone/iPad + /app/appinfo），
 现场聚合后返回。页面每 60 秒自动刷新一次。
 """
-import json, os, sys, time, threading, subprocess, webbrowser
+import json, os, sys, time, threading, subprocess, webbrowser, re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -467,6 +467,31 @@ def warm_loop(store):
 
 STORE = Store()
 
+# Render 等云平台：前端静态数据直接取 GitHub Pages 定时构建产物，避免云主机回源七麦被拦截与冷启动等待
+STATIC_DATA_BASE = (os.environ.get('STATIC_DATA_BASE') or 'https://anchorfly.github.io/gachaRank/').strip()
+if not STATIC_DATA_BASE.endswith('/'):
+    STATIC_DATA_BASE += '/'
+_INDEX_CACHE = None
+
+
+def public_index_html():
+    global _INDEX_CACHE
+    if _INDEX_CACHE is not None:
+        return _INDEX_CACHE
+    html = open(os.path.join(BASE, 'index.html'), encoding='utf-8').read()
+    if os.environ.get('PORT'):
+        old_data = "fetch('/api/data' + (force ? '?fresh=1' : ''), {cache:'no-store'})"
+        new_data = "fetch('" + STATIC_DATA_BASE + "data.json?ts=' + Date.now(), {cache:'no-store'})"
+        if old_data in html:
+            html = html.replace(old_data, new_data)
+        old_trend = r"const url = '/api/trend\?id=' \+ encodeURIComponent\(id\) \+ '&range=' \+ encodeURIComponent\(range\) \+\s*'&country=' \+ encodeURIComponent\(ctry\) \+ \(fresh \? '&fresh=1' : ''\);"
+        new_trend = "const url = '" + STATIC_DATA_BASE + "trends/' + encodeURIComponent(id) + '_' + encodeURIComponent(ctry) + '_' + encodeURIComponent(range) + '.json';"
+        html = re.sub(old_trend, new_trend, html)
+        if "'/api/data'" in html or "'/api/trend" in html:
+            print('WARN: static API rewrite incomplete', flush=True)
+    _INDEX_CACHE = html
+    return html
+
 # ---------------- 收入预估（流水折线图） ----------------
 REV_TTL = 300
 REV_CACHE = {}
@@ -775,11 +800,7 @@ class Handler(BaseHTTPRequestHandler):
         p = urlparse(self.path)
         path = p.path
         if path == '/' or path == '/index.html':
-            fp = os.path.join(BASE, 'index.html')
-            if not os.path.exists(fp):
-                self._send(500, 'index.html missing', 'text/plain; charset=utf-8')
-                return
-            self._send(200, open(fp, 'rb').read(), 'text/html; charset=utf-8')
+            self._send(200, public_index_html(), 'text/html; charset=utf-8')
             return
         if path == '/api/data':
             q = parse_qs(p.query)
@@ -846,8 +867,7 @@ def main():
         httpd = ThreadingHTTPServer(('0.0.0.0', port), Handler)
         httpd.daemon_threads = True
         print('二游畅销榜云服务已启动: 0.0.0.0:%d' % port, flush=True)
-        threading.Thread(target=warm_loop, args=(STORE,), daemon=True).start()
-        threading.Thread(target=lambda: UPDATES.ensure_updates(GAMES), daemon=True).start()
+        print('静态数据源:', STATIC_DATA_BASE, flush=True)
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:
