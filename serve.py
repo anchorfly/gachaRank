@@ -23,6 +23,23 @@ import updates_source as UPDATES
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 GAMES = json.load(open(os.path.join(BASE, 'games.json'), encoding='utf-8'))
+COUNTRIES = ('cn', 'jp', 'kr', 'tw', 'us')
+try:
+    COUNTRY_APPIDS = json.load(open(os.path.join(BASE, 'country_appids.json'), encoding='utf-8'))
+except Exception:
+    COUNTRY_APPIDS = {}
+
+
+def appid_for(game_id, country):
+    """返回某款游戏在指定地区的 App Store 编号；没有海外版本时返回 None。"""
+    gid = str(game_id)
+    if country == 'cn':
+        return gid
+    m = COUNTRY_APPIDS.get(gid) or {}
+    val = m.get(country)
+    return str(val) if val else None
+
+
 def _load_cookie():
     env_cookie = (os.environ.get('QIMAI_COOKIE') or '').strip()
     if env_cookie:
@@ -193,9 +210,13 @@ class Store:
             if need_meta:
                 items.append({'path': '/app/appinfo', 'params': {'appid': aid, 'country': 'cn'}})
                 keys.append(('info', aid))
-            for dev in DEVICES:
-                items.append({'path': '/app/rank', 'params': {'appid': aid, 'country': 'cn', 'device': dev}})
-                keys.append(('rank:' + dev, aid))
+            for country in COUNTRIES:
+                rid = appid_for(aid, country)
+                if not rid:
+                    continue
+                for dev in DEVICES:
+                    items.append({'path': '/app/rank', 'params': {'appid': rid, 'country': country, 'device': dev}})
+                    keys.append(('rank:' + country + ':' + dev, aid))
 
         results = {}
         url_list = sign(items)
@@ -208,18 +229,25 @@ class Store:
         bad = [k for k, v in results.items() if not isinstance(v, dict) or v.get('code') != 10000]
         if bad and time.time() - t0 < 3.5:
             retry_items = []
+            retry_keys = []
             for kind, aid in bad:
                 if kind == 'info':
                     retry_items.append({'path': '/app/appinfo', 'params': {'appid': aid, 'country': 'cn'}})
+                    retry_keys.append((kind, aid))
                 else:
-                    dev = kind.split(':', 1)[1]
-                    retry_items.append({'path': '/app/rank', 'params': {'appid': aid, 'country': 'cn', 'device': dev}})
-            try:
-                retry_urls = sign(retry_items)
-            except Exception:
-                retry_urls = []
-            for k, u in zip(bad, retry_urls):
-                results[k] = http_get_json(u, timeout=(1.2, 1.2))
+                    _, country, dev = kind.split(':', 2)
+                    rid = appid_for(aid, country)
+                    if not rid:
+                        continue
+                    retry_items.append({'path': '/app/rank', 'params': {'appid': rid, 'country': country, 'device': dev}})
+                    retry_keys.append((kind, aid))
+            if retry_items:
+                try:
+                    retry_urls = sign(retry_items)
+                except Exception:
+                    retry_urls = []
+                for k, u in zip(retry_keys, retry_urls):
+                    results[k] = http_get_json(u, timeout=(1.2, 1.2))
 
         new_meta = {}
         meta_ok = 0
@@ -250,29 +278,50 @@ class Store:
         if snap:
             self.snapshot = snap
 
-        devices = {}
+        def prev_rank(cn_id, country, dev):
+            if not self.data:
+                return None
+            cs = self.data.get('countries') or {}
+            arr = (cs.get(country) or {}).get('games') or []
+            for pg in arr:
+                if str(pg.get('id')) == str(cn_id):
+                    return pg
+            if country == 'cn':
+                arr = ((self.data.get('devices') or {}).get(dev) or {}).get('games') or []
+                for pg in arr:
+                    if str(pg.get('id')) == str(cn_id):
+                        return pg
+            return None
+
+        countries = {}
         ok_count = 0
-        for dev in DEVICES:
+        need_rank = 0
+        for country in COUNTRIES:
             arr = []
             for g in GAMES:
                 aid = g['id']
                 m = meta.get(aid) or {}
                 upd = UPDATES.get_update(aid) or {}
-                cols, vals = parse_rank(results.get(('rank:' + dev, aid)))
-                if cols is not None:
-                    ok_count += 1
-                else:
-                    # 失败时尽量沿用上一次的同设备数据
-                    prev = None
-                    if self.data:
-                        for pg in self.data['devices'][dev]['games']:
-                            if pg['id'] == aid:
-                                prev = pg
-                                break
-                    cols = prev['cols'] if prev else []
-                    vals = prev['rank'] if prev else []
+                rid = appid_for(aid, country) or ''
+                cols, vals = None, None
+                for dev in DEVICES:
+                    if not rid:
+                        cols, vals = [], []
+                        continue
+                    need_rank += 1
+                    cols, vals = parse_rank(results.get(('rank:' + country + ':' + dev, aid)))
+                    if cols is not None:
+                        ok_count += 1
+                    else:
+                        prev = prev_rank(aid, country, dev)
+                        if prev and rid and prev.get('cols'):
+                            cols = prev.get('cols')
+                            vals = prev.get('rank')
+                        else:
+                            cols, vals = [], []
                 arr.append({
                     'id': aid,
+                    'appid': rid,
                     'name': g['name'],
                     'appname': m.get('appname') or g['name'],
                     'publisher': m.get('publisher') or '',
@@ -286,7 +335,8 @@ class Store:
                     'cols': cols,
                     'rank': vals,
                 })
-            devices[dev] = {'games': arr}
+            countries[country] = {'games': arr}
+        devices = {'iphone': {'games': countries['cn']['games']}}
 
         finished = time.time()
         data = {
@@ -297,10 +347,11 @@ class Store:
             'snapshot': self.snapshot,
             'total': len(GAMES),
             'ok_rank': ok_count,
-            'need_rank': len(GAMES) * len(DEVICES),
+            'need_rank': need_rank,
             'meta_fetched': bool(need_meta),
             'meta_ok': meta_ok,
             'devices': devices,
+            'countries': countries,
         }
         return data
 
@@ -577,12 +628,16 @@ def _rank_val(v):
     return None
 
 
-def fetch_trend(appid, rng='week', fresh=False):
-    """/app/rankMore 排名趋势（iPhone 中国区 畅销榜）。
+def fetch_trend(game_id, rng='week', fresh=False, country='cn'):
+    """/app/rankMore 排名趋势（iPhone 各地区畅销榜）。
     返回总榜(畅销) / 游戏(畅销) / 分类(畅销) 等曲线的每日最高排名（名次数值最小）。
     近一周、近一个月接口返回小时级数据，这里按天取当日最高排名；近三个月、近一年本身就是日级数据。"""
     if rng not in TREND_RANGES:
         rng = 'week'
+    if country not in COUNTRIES:
+        country = 'cn'
+    gid_cn = str(game_id)
+    appid = appid_for(gid_cn, country)
     today = datetime.now().date()
     days_ago, day_flag, echart = {
         'week': (6, '0', None),
@@ -592,7 +647,18 @@ def fetch_trend(appid, rng='week', fresh=False):
     }[rng]
     sdate = today - timedelta(days=days_ago)
     edate = today
-    key = '%s|%s|%s' % (appid, rng, edate)
+    upd_info = UPDATES.get_update(gid_cn) or {}
+    base_out = {
+        'ok': True, 'appid': appid or '', 'game_id': gid_cn, 'country': country, 'range': rng,
+        'sdate': sdate.strftime('%Y-%m-%d'), 'edate': edate.strftime('%Y-%m-%d'),
+        'fetched_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'duration_ms': 0,
+        'update_date': upd_info.get('latest') or '',
+        'update_dates': [x.get('date') for x in (upd_info.get('dates') or []) if x.get('date')],
+    }
+    if not appid:
+        return dict(base_out, series=[], empty_reason='暂无排名趋势数据')
+    key = '%s|%s|%s|%s' % (appid, country, rng, edate)
     now = time.time()
     if not fresh:
         with TREND_LOCK:
@@ -603,7 +669,7 @@ def fetch_trend(appid, rng='week', fresh=False):
                 return out
     t0 = time.time()
     params = {
-        'appid': appid, 'country': 'cn', 'export_type': 'app_rank', 'brand': 'grossing',
+        'appid': appid, 'country': country, 'export_type': 'app_rank', 'brand': 'grossing',
         'day': day_flag, 'appRankShow': '1', 'subclass': 'all', 'simple': '1',
         'sdate': sdate.strftime('%Y-%m-%d'), 'edate': edate.strftime('%Y-%m-%d'),
     }
@@ -614,15 +680,7 @@ def fetch_trend(appid, rng='week', fresh=False):
         j = http_get_json(url)
     except Exception as e:
         return {'ok': False, 'error': str(e)[:300]}
-    upd_info = UPDATES.get_update(appid) or {}
-    base_out = {
-        'ok': True, 'appid': appid, 'range': rng,
-        'sdate': sdate.strftime('%Y-%m-%d'), 'edate': edate.strftime('%Y-%m-%d'),
-        'fetched_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-        'duration_ms': int((time.time() - t0) * 1000),
-        'update_date': upd_info.get('latest') or '',
-        'update_dates': [x.get('date') for x in (upd_info.get('dates') or []) if x.get('date')],
-    }
+    base_out['duration_ms'] = int((time.time() - t0) * 1000)
     if not isinstance(j, dict):
         return {'ok': False, 'error': '七麦排名趋势接口无响应'}
     if j.get('code') != 10000:
@@ -733,13 +791,16 @@ class Handler(BaseHTTPRequestHandler):
             q = parse_qs(p.query)
             appid = (q.get('id') or q.get('appid') or [''])[0].strip()
             rng = (q.get('range') or ['week'])[0].strip()
+            country = (q.get('country') or ['cn'])[0].strip().lower()
             fresh = (q.get('fresh') or ['0'])[0] == '1'
             if rng not in TREND_RANGES:
                 rng = 'week'
+            if country not in COUNTRIES:
+                country = 'cn'
             if not appid.isdigit():
                 self._send(400, json.dumps({'ok': False, 'error': 'bad appid'}))
                 return
-            data = fetch_trend(appid, rng, fresh=fresh)
+            data = fetch_trend(appid, rng, fresh=fresh, country=country)
             self._send(200 if data.get('ok') else 500, json.dumps(data, ensure_ascii=False))
             return
         if path == '/api/ping':

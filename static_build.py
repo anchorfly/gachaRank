@@ -63,40 +63,46 @@ def main():
         json.dump(data, f, ensure_ascii=False, separators=(',', ':'))
     print('data.json games=%d ok_rank=%d in %.1fs' % (len(data['devices']['iphone']['games']), data.get('ok_rank', 0), time.time() - t0), flush=True)
 
-    # 2) 全部游戏 × 全部时间范围的趋势
-    jobs = [(g['id'], rng) for g in games for rng in serve.TREND_RANGES]
+    # 2) 全部游戏 × 全部国家/地区 × 全部时间范围的趋势（无海外版本的游戏跳过）
+    jobs = []
+    for g in games:
+        for country in serve.COUNTRIES:
+            if not serve.appid_for(g['id'], country):
+                continue
+            for rng in serve.TREND_RANGES:
+                jobs.append((g['id'], country, rng))
     t1 = time.time()
     failed = []
 
     def run_job(job):
-        appid, rng = job
+        game_id, country, rng = job
         try:
-            r = serve.fetch_trend(appid, rng, fresh=True)
+            r = serve.fetch_trend(game_id, rng, fresh=True, country=country)
         except Exception as e:
             r = {'ok': False, 'error': str(e)[:200]}
-        return appid, rng, r
+        return game_id, country, rng, r
 
-    def write_trend(appid, rng, r):
-        with open(os.path.join(out_dir, 'trends', '%s_%s.json' % (appid, rng)), 'w', encoding='utf-8') as f:
+    def write_trend(game_id, country, rng, r):
+        with open(os.path.join(out_dir, 'trends', '%s_%s_%s.json' % (game_id, country, rng)), 'w', encoding='utf-8') as f:
             json.dump(r, f, ensure_ascii=False, separators=(',', ':'))
 
     with ThreadPoolExecutor(max_workers=12) as ex:
         futs = [ex.submit(run_job, j) for j in jobs]
         for fut in as_completed(futs):
-            appid, rng, r = fut.result()
+            game_id, country, rng, r = fut.result()
             if r.get('ok'):
-                write_trend(appid, rng, r)
+                write_trend(game_id, country, rng, r)
             else:
-                failed.append((appid, rng))
+                failed.append((game_id, country, rng))
     if failed:
         print('retrying failed trends:', failed, flush=True)
         still = []
-        for appid, rng in failed:
-            appid, rng, r = run_job((appid, rng))
+        for game_id, country, rng in failed:
+            game_id, country, rng, r = run_job((game_id, country, rng))
             if r.get('ok'):
-                write_trend(appid, rng, r)
+                write_trend(game_id, country, rng, r)
             else:
-                still.append((appid, rng, r.get('error')))
+                still.append((game_id, country, rng, r.get('error')))
         if still:
             print('still failed:', still[:10], flush=True)
     print('trends total=%d failed=%d in %.1fs' % (len(jobs), len(failed), time.time() - t1), flush=True)
@@ -108,11 +114,11 @@ def main():
         "fetch('data.json', {cache:'no-store'})",
     )
     old_trend = ("const url = '/api/trend?id=' + encodeURIComponent(id) + '&range=' + encodeURIComponent(range) +\n"
-                 "      (fresh ? '&fresh=1' : '');")
-    new_trend = "const url = 'trends/' + encodeURIComponent(id) + '_' + encodeURIComponent(range) + '.json';"
+                 "      '&country=' + encodeURIComponent(ctry) + (fresh ? '&fresh=1' : '');")
+    new_trend = "const url = 'trends/' + encodeURIComponent(id) + '_' + encodeURIComponent(ctry) + '_' + encodeURIComponent(range) + '.json';"
     if old_trend not in html2:
         # 兼容换行/空格差异
-        html2 = re.sub(r"const url = '/api/trend\?id=' \+ encodeURIComponent\(id\) \+ '&range=' \+ encodeURIComponent\(range\) \+\s*\(fresh \? '&fresh=1' : ''\);", new_trend, html2)
+        html2 = re.sub(r"const url = '/api/trend\?id=' \+ encodeURIComponent\(id\) \+ '&range=' \+ encodeURIComponent\(range\) \+\s*'&country=' \+ encodeURIComponent\(ctry\) \+ \(fresh \? '&fresh=1' : ''\);", new_trend, html2)
     else:
         html2 = html2.replace(old_trend, new_trend)
     if "'/api/data'" in html2 or "'/api/trend" in html2:

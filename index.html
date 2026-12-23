@@ -76,6 +76,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   .seg button:not(.on):hover{color:#14181f;background:rgba(255,255,255,.5)}
   .seg button.on{background:#14181f;color:#fff;
     box-shadow:0 6px 16px -6px rgba(20,24,31,.48)}
+  .seg.seg-country button{padding:9px 14px;font-size:12.5px}
   .btn{height:34px;padding:0 14px;border-radius:11px;border:1px solid var(--line);background:var(--surface);
     color:var(--ink);font-size:12.5px;font-weight:600;cursor:pointer;font-family:inherit;transition:.16s;
     display:inline-flex;align-items:center;text-decoration:none;white-space:nowrap;box-shadow:var(--shadow-sm)}
@@ -156,6 +157,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
 
   /* ===== 游戏详情 ===== */
   .detail{padding-top:8px;animation:panelIn .3s var(--ease) both}
+  .dtop{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 2px 16px}
+  .dtop .back{margin:0}
+  .dtop .seg button{padding:7px 13px;font-size:12.5px}
   .back{display:inline-flex;align-items:center;gap:6px;color:#5f5a4f;font-size:13px;font-weight:600;text-decoration:none;
     margin:0 2px 16px;padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:rgba(255,253,249,.86);
     box-shadow:var(--shadow-sm);
@@ -295,6 +299,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     .cmp-list{grid-template-columns:1fr}
     .chart-skeleton{padding:36px 28px 32px 46px}
     .seg button{padding:8px 18px}
+    .seg.seg-country button{padding:8px 12px;font-size:12px}
+    .dtop .seg button{padding:7px 10px;font-size:11.5px}
   }
 
   /* ===== 深浅色切换 ===== */
@@ -410,6 +416,13 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       <button type="button" data-chart="ios" class="on">iOS 总榜</button>
       <button type="button" data-chart="game">游戏总榜</button>
     </div>
+    <div class="seg seg-country" id="countrySeg">
+      <button type="button" data-country="cn" class="on">国服</button>
+      <button type="button" data-country="jp">日服</button>
+      <button type="button" data-country="kr">韩服</button>
+      <button type="button" data-country="tw">台服</button>
+      <button type="button" data-country="us">美服</button>
+    </div>
   </section>
 
   <!-- 主视图 -->
@@ -420,9 +433,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
 
 <script>
 (function(){
+  const COUNTRIES = [['cn','国服'],['jp','日服'],['kr','韩服'],['tw','台服'],['us','美服']];
+  const COUNTRY_LABEL = Object.fromEntries(COUNTRIES);
   const state = {
-    data: null, d: null, loading: false, error: null,
-    device: 'iphone', chart: 'ios', q: '',
+    data: null, d: null, cd: null, loading: false, error: null,
+    device: 'iphone', chart: 'ios', country: 'cn', q: '',
     view: 'list', detail: null, revalidateTries: 0
   };
 
@@ -460,9 +475,22 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     });
     return {list};
   }
-  function curDev(){ return state.d[state.device]; }
+  function curCountry(){ return COUNTRY_LABEL[state.country] ? state.country : 'cn'; }
+  function curDev(){
+    if (state.cd && state.cd[curCountry()]) return state.cd[curCountry()];
+    return (state.d && state.d.iphone) || {list:[]};
+  }
   function devLabel(dev){ return (dev || state.device) === 'iphone' ? 'iPhone' : 'iPad'; }
   function chartLabel(){ return state.chart === 'game' ? '游戏总榜' : 'iOS 总榜'; }
+  function countrySegHtml(id){
+    return '<div class="seg seg-country" id="'+id+'">'+
+      COUNTRIES.map(c=>'<button type="button" data-country="'+c[0]+'"'+(curCountry()===c[0]?' class="on"':'')+'>'+c[1]+'</button>').join('')+
+      '</div>';
+  }
+  function syncSegs(){
+    document.querySelectorAll('#chartSeg button').forEach(b=> b.classList.toggle('on', b.dataset.chart === state.chart));
+    document.querySelectorAll('#countrySeg button, #dCountry button').forEach(b=> b.classList.toggle('on', b.dataset.country === curCountry()));
+  }
   function rankField(chart){ return chart === 'game' ? 'game' : 'ios'; }
   function rankList(chart){
     const f = rankField(chart || state.chart);
@@ -530,15 +558,12 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
 
   /* ===== 详情视图 ===== */
   function findGame(id){
-    if (!state.d) return null;
-    const arr = state.d.iphone.list;
+    const arr = curDev().list || [];
     for (let i=0;i<arr.length;i++) if (String(arr[i].id) === String(id)) return arr[i];
     return null;
   }
   function detailGameRanks(id, platform){
-    const dev = (platform && state.d[platform]) || state.d.iphone;
-    if (!dev) return {ios:null, game:null};
-    const g = dev.list.find(x=> String(x.id) === String(id));
+    const g = findGame(id);
     return g ? {ios:g.ios, game:g.game} : {ios:null, game:null};
   }
   const MAX_CMPS = 4;
@@ -569,7 +594,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const g = findGame(dt.id);
     const platformLabel = devLabel(dt.platform);
     if (!g){
-      return '<div class="detail"><a class="back" href="#/">← 返回榜单</a>'+
+      return '<div class="detail"><div class="dtop"><a class="back" href="#/">← 返回榜单</a>'+countrySegHtml('dCountry')+'</div>'+
         '<div class="table"><div class="empty"><b>找不到这款游戏</b>它可能不在当前收录的二游名单中</div></div></div>';
     }
     const rks = detailGameRanks(dt.id, dt.platform);
@@ -593,7 +618,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       cmpHtml += '<button class="btn cmp-btn" type="button" id="cmpBtn">'+(cmps.length?'＋ 添加':'＋ 对比')+'</button>';
     }
     cmpHtml += '</div>';
-    let html = '<div class="detail"><a class="back" href="#/">← 返回榜单</a>'+
+    let html = '<div class="detail"><div class="dtop"><a class="back" href="#/">← 返回榜单</a>'+countrySegHtml('dCountry')+'</div>'+
       '<div class="dcard"><div class="dhead">'+avatarHtml(g,'big')+
       '<div class="dinfo"><div class="dname">'+esc(g.name)+gameTag(g)+'</div>'+
       statsHtml+'</div></div>'+
@@ -631,11 +656,26 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const mag = Math.pow(10, Math.floor(Math.log10(raw)));
     return Math.ceil(raw / mag) * mag;
   }
-  function pickTotalPoints(data){
-    const all = ((data && data.series) || []).filter(s=> s && (String(s.id) === '36' || /^总榜/.test(s.name || '')));
-    const s0 = all[0];
-    if (!s0 || !Array.isArray(s0.points) || !s0.points.length) return null;
-    return s0.points.map(p=> ({ts: p[0], v: (p && typeof p[1] === 'number' && p[1] > 0) ? p[1] : null}));
+  function seriesPoints(s){
+    if (!s || !Array.isArray(s.points) || !s.points.length) return null;
+    const pts = s.points.map(p=> ({ts: p[0], v: (p && typeof p[1] === 'number' && p[1] > 0) ? p[1] : null}));
+    return pts.some(p=> p.v != null) ? pts : null;
+  }
+  function pickRankSeries(data, country){
+    const list = ((data && data.series) || []).filter(Boolean);
+    const total = list.find(s=> String(s.id) === '36' || /^总榜/.test(s.name || ''));
+    const game = list.find(s=> String(s.id) === '6014' || /^游戏\(/.test(s.name || ''));
+    const tp = seriesPoints(total), gp = seriesPoints(game);
+    if ((country || 'cn') === 'us'){
+      const tc = tp ? tp.filter(p=> p.v != null).length : 0;
+      const gc = gp ? gp.filter(p=> p.v != null).length : 0;
+      if (gp && gc >= tc) return {pts: gp, label: '游戏榜'};
+      if (tp) return {pts: tp, label: '总榜'};
+      return gp ? {pts: gp, label: '游戏榜'} : null;
+    }
+    if (tp) return {pts: tp, label: '总榜'};
+    if (gp) return {pts: gp, label: '游戏榜'};
+    return null;
   }
   function computeLabelIdx(vals, updIdxs, onlyBest){
     const n = vals.length;
@@ -667,10 +707,12 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const dt = state.detail;
     if (!dt || !dt.data) return;
     const d = dt.data;
-    const pts = pickTotalPoints(d);
+    const dCountry = dt.country || curCountry();
+    const picked = pickRankSeries(d, dCountry);
+    const pts = picked ? picked.pts : null;
     const legendEl = document.getElementById('clegend');
     if (!pts){
-      box.innerHTML = '<div class="chempty">暂无总榜排名数据（该游戏暂无 iPhone 总榜记录）</div>';
+      box.innerHTML = '<div class="chempty">暂无排名趋势数据</div>';
       if (legendEl) legendEl.innerHTML = '';
       return;
     }
@@ -687,7 +729,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       let vals = null;
       if (c.data && c.data.ok){
         const map = new Map();
-        const cp = pickTotalPoints(c.data);
+        const cpObj = pickRankSeries(c.data, dCountry);
+        const cp = cpObj ? cpObj.pts : null;
         if (cp) cp.forEach(p=> map.set(fmtFullDate(p.ts), p.v));
         vals = pts.map(p=>{
           const v = map.get(fmtFullDate(p.ts));
@@ -843,7 +886,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     });
 
     const svg =
-      '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" role="img" aria-label="'+(hasCmp?'排名趋势对比折线图':'总榜排名趋势折线图')+'">'+
+      '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" role="img" aria-label="'+(hasCmp?'排名趋势对比折线图':(picked.label+'排名趋势折线图'))+'">'+
       grid + xlab + updLine +
       cmpPaths +
       '<path d="'+mainPath.trim()+'" fill="none" stroke="'+COLOR+'" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"></path>'+
@@ -910,7 +953,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         fd += '<circle cx="'+px.toFixed(1)+'" cy="'+py.toFixed(1)+'" r="5.2" fill="'+c.color+'" stroke="'+dotStroke+'" stroke-width="2.2"></circle>';
       });
       fdots.innerHTML = fd;
-      let tipHtml = '<b>'+fmtFullDate(p.ts)+'</b><div class="trow"><i style="background:'+COLOR+'"></i><span class="tn">'+esc(hasCmp ? (gNow.name || '本游戏') : '总榜')+'</span><span class="tv">'+(p.v != null ? '#' + p.v : '未上榜')+'</span></div>';
+      let tipHtml = '<b>'+fmtFullDate(p.ts)+'</b><div class="trow"><i style="background:'+COLOR+'"></i><span class="tn">'+esc(hasCmp ? (gNow.name || '本游戏') : picked.label)+'</span><span class="tv">'+(p.v != null ? '#' + p.v : '未上榜')+'</span></div>';
       activeComps.forEach(c=>{
         const cv = c.vals[i];
         tipHtml += '<div class="trow"><i style="background:'+c.color+'"></i><span class="tn">'+esc(c.game.name)+'</span><span class="tv">'+(cv != null ? '#' + cv : '未上榜')+'</span></div>';
@@ -955,6 +998,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         main.innerHTML = renderListView();
       }
     }
+    syncSegs();
     if (state.view === 'detail' && state.detail && state.detail.data && !state.detail.loading){
       drawChart();
     }
@@ -965,7 +1009,15 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function applyData(j){
     state.data = j;
     const snapDay = new Date((j.fetched_at || '').slice(0,10) + 'T00:00:00');
-    state.d = { iphone: prepDevice(j.devices.iphone.games, snapDay) };
+    const src = (j && j.countries && typeof j.countries === 'object') ? j.countries : {};
+    const cnGames = (j && j.devices && j.devices.iphone && Array.isArray(j.devices.iphone.games)) ? j.devices.iphone.games : [];
+    const cd = {};
+    COUNTRIES.forEach(c=>{
+      const arr = (src[c[0]] && Array.isArray(src[c[0]].games)) ? src[c[0]].games : (c[0] === 'cn' ? cnGames : []);
+      cd[c[0]] = prepDevice(arr, snapDay);
+    });
+    state.cd = cd;
+    state.d = {iphone: cd[curCountry()] || cd.cn};
   }
   function restoreDataCache(){
     try{
@@ -1021,7 +1073,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   const TREND_STORE_KEY = 'qimai-trends-v1';
   const TREND_STORE_MAX = 24;
   const trendCache = new Map(); // key -> {ts, data, promise}
-  function trendKey(id, range){ return id + '|' + range; }
+  function trendKey(id, range, country){ return id + '|' + (country || 'cn') + '|' + range; }
   function readTrendStore(){
     try{
       const raw = localStorage.getItem(TREND_STORE_KEY);
@@ -1047,8 +1099,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       try{ put({entries:{[key]:{ts:Date.now(), data:data}}}); }catch(e2){}
     }
   }
-  function peekTrend(id, range){
-    const key = trendKey(id, range);
+  function peekTrend(id, range, country){
+    const ctry = country || 'cn';
+    const key = trendKey(id, range, ctry);
     const c = trendCache.get(key);
     let best = (c && c.data) ? {ts: c.ts, data: c.data, promise: c.promise || null} : null;
     const stored = readStoredTrend(key);
@@ -1058,19 +1111,34 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     }
     return best;
   }
-  function loadTrend(id, range, fresh){
-    const key = trendKey(id, range);
+  function gameCountryAppid(id, country){
+    if (country === 'cn') return 'cn';
+    const cd = state.cd && state.cd[country];
+    const list = (cd && cd.list) || [];
+    const g = list.find(x=> String(x.id) === String(id));
+    return g ? (g.appid || '') : '';
+  }
+  function loadTrend(id, range, country, fresh){
+    const ctry = country || 'cn';
+    const key = trendKey(id, range, ctry);
     const now = Date.now();
     if (!fresh){
-      const c = peekTrend(id, range);
+      const c = peekTrend(id, range, ctry);
       if (c){
         if (c.data && now - c.ts < TREND_TTL_MS) return Promise.resolve(c.data);
         if (c.promise) return c.promise;
       }
     }
     const prev = trendCache.get(key) || null;
+    if (ctry !== 'cn' && !gameCountryAppid(id, ctry)){
+      const empty = {ok: true, game_id: String(id), country: ctry, range: range, series: [], empty_reason: '暂无排名趋势数据'};
+      const ts = Date.now();
+      trendCache.set(key, {ts: ts, data: empty, promise: null});
+      saveStoredTrend(key, empty);
+      return Promise.resolve(empty);
+    }
     const url = '/api/trend?id=' + encodeURIComponent(id) + '&range=' + encodeURIComponent(range) +
-      (fresh ? '&fresh=1' : '');
+      '&country=' + encodeURIComponent(ctry) + (fresh ? '&fresh=1' : '');
     const promise = fetch(url, {cache:'no-store'}).then(res=>res.json()).then(j=>{
       if (!j.ok) throw new Error(j.error || '排名趋势接口返回异常');
       const ts = Date.now();
@@ -1088,10 +1156,10 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   }
   function ensureCmpTrend(dt, item, fresh){
     if (!dt || !item) return Promise.resolve();
-    const cid = item.id, rng = dt.range;
-    const alive = ()=> state.detail === dt && (dt.cmps || []).indexOf(item) >= 0 && dt.range === rng;
+    const cid = item.id, rng = dt.range, ctry = dt.country || curCountry();
+    const alive = ()=> state.detail === dt && dt.country === ctry && (dt.cmps || []).indexOf(item) >= 0 && dt.range === rng;
     if (!fresh){
-      const c = peekTrend(cid, rng);
+      const c = peekTrend(cid, rng, ctry);
       if (c && c.data){
         if (alive()){
           item.data = c.data;
@@ -1100,7 +1168,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
           render();
         }
         if (Date.now() - c.ts < TREND_TTL_MS) return Promise.resolve();
-        return loadTrend(cid, rng, false).then(j=>{
+        return loadTrend(cid, rng, ctry, false).then(j=>{
           if (!alive()) return;
           item.data = j;
           item.loading = false;
@@ -1117,7 +1185,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       if (!hadData) item.data = null;
       if (hadErr) render();
     }
-    return loadTrend(cid, rng, fresh).then(j=>{
+    return loadTrend(cid, rng, ctry, fresh).then(j=>{
       if (!alive()) return;
       item.data = j;
       item.loading = false;
@@ -1136,9 +1204,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   async function fetchTrend(fresh){
     const dt = state.detail;
     if (!dt) return;
-    const rng = dt.range;
+    const rng = dt.range, ctry = dt.country || curCountry();
     if (!fresh){
-      const c = peekTrend(dt.id, rng);
+      const c = peekTrend(dt.id, rng, ctry);
       if (c && c.data){
         dt.loading = false;
         dt.error = null;
@@ -1147,8 +1215,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         render();
         ensureAllCmps(dt, false);
         if (Date.now() - c.ts >= TREND_TTL_MS){
-          loadTrend(dt.id, rng, false).then(j=>{
-            if (state.detail !== dt || dt.range !== rng) return;
+          loadTrend(dt.id, rng, ctry, false).then(j=>{
+            if (state.detail !== dt || dt.range !== rng || dt.country !== ctry) return;
             dt.data = j;
             dt.error = null;
             render();
@@ -1161,14 +1229,14 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     dt.error = null;
     render();
     try {
-      const j = await loadTrend(dt.id, rng, fresh);
-      if (state.detail !== dt || dt.range !== rng) return;
+      const j = await loadTrend(dt.id, rng, ctry, fresh);
+      if (state.detail !== dt || dt.range !== rng || dt.country !== ctry) return;
       dt.data = j;
       dt.hidden = new Set();
     } catch (e){
-      if (state.detail === dt && dt.range === rng) dt.error = (e && e.message) ? e.message : String(e);
+      if (state.detail === dt && dt.range === rng && dt.country === ctry) dt.error = (e && e.message) ? e.message : String(e);
     }
-    if (state.detail !== dt || dt.range !== rng) return;
+    if (state.detail !== dt || dt.range !== rng || dt.country !== ctry) return;
     dt.loading = false;
     render();
     if (!dt.error) ensureAllCmps(dt, fresh);
@@ -1184,7 +1252,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (m){
       const id = m[1];
       if (!state.detail || state.detail.id !== id){
-        state.detail = {id: id, platform: 'iphone', range: 'week', data: null, loading: true, error: null, hidden: new Set(),
+        state.detail = {id: id, platform: 'iphone', country: curCountry(), range: 'week', data: null, loading: true, error: null, hidden: new Set(),
           cmps: [], pickerOpen: false, cmpQ: ''};
         state.view = 'detail';
         fetchTrend();
@@ -1194,6 +1262,10 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     } else {
       state.view = 'list';
       state.detail = null;
+      if (state.d && !rankList(state.chart).filter(matchQ).length){
+        const other = state.chart === 'game' ? 'ios' : 'game';
+        if (rankList(other).filter(matchQ).length) state.chart = other;
+      }
       if (wasView === 'detail' && savedListScroll > 0) restoreTo = savedListScroll;
     }
     render();
@@ -1205,14 +1277,37 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   window.addEventListener('hashchange', route);
 
   /* ===== 事件绑定 ===== */
-  document.getElementById('chartSeg').addEventListener('click', e=>{
+  function setCountry(c){
+    if (!COUNTRY_LABEL[c] || c === curCountry()) return;
+    state.country = c;
+    if (state.view === 'detail' && state.detail){
+      const dt = state.detail;
+      dt.country = c;
+      dt.data = null;
+      dt.loading = true;
+      dt.error = null;
+      dt.hidden = new Set();
+      (dt.cmps || []).forEach(x=>{ x.data = null; x.loading = false; x.error = null; });
+      fetchTrend();
+      return;
+    }
+    if (state.d && !rankList(state.chart).filter(matchQ).length){
+      const other = state.chart === 'game' ? 'ios' : 'game';
+      if (rankList(other).filter(matchQ).length) state.chart = other;
+    }
+    render();
+  }
+  document.getElementById('listControls').addEventListener('click', e=>{
+    const cb = e.target.closest('#countrySeg button[data-country]');
+    if (cb){ setCountry(cb.dataset.country); return; }
     const b = e.target.closest('button[data-chart]');
     if (!b || state.chart === b.dataset.chart) return;
     state.chart = b.dataset.chart;
-    document.querySelectorAll('#chartSeg button').forEach(x=> x.classList.toggle('on', x === b));
     render();
   });
   document.getElementById('main').addEventListener('click', e=>{
+    const cb = e.target.closest('#dCountry button[data-country]');
+    if (cb){ setCountry(cb.dataset.country); return; }
     const row = e.target.closest('.rank-tr.row[data-id]');
     if (row){
       savedListScroll = window.scrollY || window.pageYOffset || 0;
@@ -1320,7 +1415,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (!row || (e.relatedTarget && row.contains(e.relatedTarget))) return;
     clearTimeout(prefetchTimer);
     prefetchTimer = setTimeout(()=>{
-      loadTrend(row.dataset.id, 'week', false).catch(()=>{});
+      loadTrend(row.dataset.id, 'week', curCountry(), false).catch(()=>{});
     }, 140);
   });
   mainEl.addEventListener('pointerout', e=>{
