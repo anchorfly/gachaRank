@@ -727,8 +727,8 @@ def trend_request_params(game_id, rng='week', country='cn'):
         return None
     today = datetime.now().date()
     days_ago, day_flag, echart = {
-        'week': (6, '0', None),
-        'month': (29, '0', '0'),
+        'week': (6, '1', '1'),
+        'month': (29, '1', '1'),
         '3m': (91, '1', '1'),
         'year': (364, '1', '1'),
     }[rng]
@@ -746,8 +746,9 @@ def trend_request_params(game_id, rng='week', country='cn'):
 
 def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None):
     """/app/rankMore 排名趋势（iPhone 各地区畅销榜）。
-    返回总榜(畅销) / 游戏(畅销) / 分类(畅销) 等曲线的每日最高排名（名次数值最小）。
-    近一周、近一个月接口返回小时级数据，这里按天取当日最高排名；近三个月、近一年本身就是日级数据。"""
+    返回总榜(畅销) / 游戏(畅销) / 分类(畅销) 等曲线的每日排名。
+    四个时间范围统一使用日级数据（day=1 & rankEchartType=1），确保同一天在不同时间维度下数值一致；
+    小时级接口在部分海外地区历史覆盖不全，且与日级接口的取值口径不同。"""
     if rng not in TREND_RANGES:
         rng = 'week'
     if country not in COUNTRIES:
@@ -756,8 +757,8 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None):
     appid = appid_for(gid_cn, country)
     today = datetime.now().date()
     days_ago, day_flag, echart = {
-        'week': (6, '0', None),
-        'month': (29, '0', '0'),
+        'week': (6, '1', '1'),
+        'month': (29, '1', '1'),
         '3m': (91, '1', '1'),
         'year': (364, '1', '1'),
     }[rng]
