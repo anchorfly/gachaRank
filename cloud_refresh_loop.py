@@ -3,8 +3,9 @@
 
 由 realtime-refresh.yml 在 GitHub 云端运行，只在该工作流任务存活期间循环；
 每次循环调用 refresh_once.py 完成一轮全量构建并上传 Render 实时快照。
-刷新窗口内每轮间隔对齐到下一分钟；窗口外只等待，不做任何抓取。
-任务最长运行 MAX_LOOP_MINUTES 分钟后结束，由工作流提前排队的下一段任务接续。
+刷新窗口内每轮间隔约 60 秒；窗口外只等待，不做任何抓取。
+每段任务跑完固定轮数后主动结束，由提前排队的下一段任务接续到新的云端运行器，
+避免同一运行器连续请求过久被七麦限流。
 """
 import os
 import signal
@@ -18,11 +19,11 @@ sys.path.insert(0, BASE)
 import refresh_once
 
 
-def max_loop_minutes():
+def env_int(name, default):
     try:
-        return max(1, int(os.environ.get('MAX_LOOP_MINUTES', '330') or '330'))
+        return max(1, int(os.environ.get(name, str(default)) or str(default)))
     except ValueError:
-        return 330
+        return default
 
 
 def now_bj():
@@ -31,6 +32,19 @@ def now_bj():
 
 def log(msg):
     print('[cloud] %s' % msg, flush=True)
+
+
+def last_refresh_log():
+    try:
+        with open(refresh_once.LOG_PATH, encoding='utf-8', errors='replace') as f:
+            lines = f.readlines()
+        for line in reversed(lines):
+            line = line.strip()
+            if line:
+                return line
+    except Exception:
+        pass
+    return ''
 
 
 def run_cycle():
@@ -60,35 +74,41 @@ def run_cycle():
             p.communicate(timeout=5)
         except Exception:
             pass
-        log('cycle timeout')
+        log('cycle timeout tail=%s' % last_refresh_log())
         return
     dt = time.time() - t0
     out = (out or '').strip().replace('\n', ' | ')[:300]
     err = (err or '').strip().replace('\n', ' | ')[:300]
-    log('cycle rc=%s %.1fs %s %s' % (p.returncode, dt, out, err))
+    tail = last_refresh_log()
+    log('cycle rc=%s %.1fs tail=%s out=%s err=%s' % (p.returncode, dt, tail, out, err))
 
 
 def main():
-    minutes = max_loop_minutes()
+    minutes = env_int('MAX_LOOP_MINUTES', 330)
+    max_cycles = env_int('MAX_CYCLES_PER_JOB', 4)
     start = time.monotonic()
     deadline = start + minutes * 60
-    log('loop start max_minutes=%s now=%s' % (minutes, now_bj().strftime('%Y-%m-%d %H:%M:%S')))
-    while time.monotonic() < deadline:
+    cycles = 0
+    log('loop start max_minutes=%s max_cycles=%s now=%s' % (minutes, max_cycles, now_bj().strftime('%Y-%m-%d %H:%M:%S')))
+    while time.monotonic() < deadline and cycles < max_cycles:
         if refresh_once.in_fast_window(now_bj()):
+            cycle_start = time.time()
             run_cycle()
+            cycles += 1
+            if cycles >= max_cycles:
+                break
             remain = deadline - time.monotonic()
             if remain <= 0:
                 break
-            sleep_s = 60 - (time.time() % 60) + 0.2
-            if sleep_s <= 0:
-                sleep_s += 60
-            time.sleep(min(sleep_s, remain))
+            wait_s = cycle_start + 60.0 - time.time()
+            if wait_s > 0:
+                time.sleep(min(wait_s, remain))
         else:
             remain = deadline - time.monotonic()
             if remain <= 0:
                 break
             time.sleep(min(30, remain))
-    log('loop end')
+    log('loop end cycles=%s' % cycles)
     try:
         with open(refresh_once.LOG_PATH, encoding='utf-8', errors='replace') as f:
             for line in f.readlines()[-10:]:
