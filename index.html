@@ -626,7 +626,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function ageText(d){ if (d == null) return '无更新记录'; if (d <= 0) return '今天'; if (d === 1) return '昨天'; return d + '天前'; }
   function shortAge(d){ if (d == null) return ''; if (d <= 0) return '今天'; return d + '天前'; }
   function svgTextWidth(s, fs){ let w = 0; for (const ch of String(s)){ w += ch.charCodeAt(0) > 255 ? fs : fs * 0.56; } return w; }
-  function updTagsSvg(updIdxs, xAt, getUp, mt, minX, maxX){
+  function updTagsSvg(updIdxs, xAt, getUp, mt, minX, maxX, onlyKnownUp){
     const fs = 14, ic = 24, gap = 5, rowGap = 28;
     const maxRows = Math.max(1, Math.floor((mt - 60) / rowGap) + 1);
     const items = updIdxs.map(idx=>{
@@ -637,7 +637,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       const maxLeft = Math.max(minX, maxX - w);
       const x = Math.max(minX, Math.min(maxLeft, ux - w / 2));
       return {ux: ux, up: up, label: label, w: w, x: x, maxLeft: maxLeft};
-    });
+    }).filter(it=> it.up || !onlyKnownUp);
     const rows = Array.from({length: maxRows}, ()=>[]);
     const fit = (iv, x, w)=> x + w + 6 <= iv.x || iv.x + iv.w + 6 <= x;
     const freeAt = (r, x, w)=> rows[r].every(iv=> fit(iv, x, w));
@@ -878,7 +878,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const yearLike = rng === 'year' || (rng === 'custom' && span >= 180);
     const longLike = rng === '3m' || (rng === 'custom' && span > 35 && span < 180);
     const weekLike = rng === 'week';
-    return {yearLike: yearLike, longLike: longLike, showUpdText: !yearLike, mt: yearLike ? 30 : (longLike ? 146 : (weekLike ? 92 : 118))};
+    return {yearLike: yearLike, longLike: longLike, showUpdText: true, mt: yearLike ? 118 : (longLike ? 146 : (weekLike ? 92 : 118))};
   }
   function dateChipText(ds){
     const p = String(ds).split('-');
@@ -1359,7 +1359,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       const ux = xAt(idx);
       updLine += '<line x1="'+ux.toFixed(1)+'" y1="'+mt+'" x2="'+ux.toFixed(1)+'" y2="'+(mt+ih)+'" stroke="rgba('+updRGB+','+updAlpha+')" stroke-dasharray="4 4" stroke-width="1.1"></line>';
     });
-    const updTag = showUpdText ? updTagsSvg(updIdxs, xAt, idx=>upForDate(dt.id, dates[idx]), mt, ml, W - mr) : '';
+    const updTag = showUpdText ? updTagsSvg(updIdxs, xAt, idx=>upForDate(dt.id, dates[idx]), mt, ml, W - mr, meta.yearLike) : '';
 
     const svg =
       '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" role="img" aria-label="各地区排名趋势折线图">'+
@@ -1603,7 +1603,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         updLine += '<circle cx="'+ux.toFixed(1)+'" cy="'+uy.toFixed(1)+'" r="'+updRing+'" fill="none" stroke="'+updStroke+'" stroke-width="2"></circle>';
       }
     });
-    const updTag = showUpdText ? updTagsSvg(updIdxs, xAt, idx=>upForDate(dt.id, fmtFullDate(pts[idx].ts)), mt, ml, W - mr) : '';
+    const updTag = showUpdText ? updTagsSvg(updIdxs, xAt, idx=>upForDate(dt.id, fmtFullDate(pts[idx].ts)), mt, ml, W - mr, meta.yearLike) : '';
 
     const svg =
       '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" role="img" aria-label="'+(hasCmp?'排名趋势对比折线图':(picked.label+'排名趋势折线图'))+'">'+
