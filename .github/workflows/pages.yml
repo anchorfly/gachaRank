@@ -61,27 +61,9 @@ jobs:
           else:
               print('using restored updates_cache', cur.get('updated_at'))
           PY
-      - name: Compute trend cache slot
-        id: trend_slot
-        run: |
-          H=$(date -u +%Y%m%d%H)
-          M=$(date -u +%M)
-          if [ $((10#$M)) -lt 30 ]; then B=00; else B=30; fi
-          echo "slot=${H}${B}" >> "$GITHUB_OUTPUT"
-          echo "trend cache slot=${H}${B}"
-      - name: Restore trend cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            dist/trends
-            dist/trends_meta.json
-          key: qimai-trends-v1-${{ steps.trend_slot.outputs.slot }}
-          restore-keys: |
-            qimai-trends-v1-
       - name: Build static files
         env:
           QIMAI_COOKIE: ${{ secrets.QIMAI_COOKIE }}
-          TREND_CACHE_SLOT: ${{ steps.trend_slot.outputs.slot }}
         run: python static_build.py dist
       - name: Upload live snapshot to Render
         continue-on-error: true

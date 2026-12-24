@@ -12,7 +12,11 @@ on:
       max_cycles:
         description: Optional cycles per cloud runner
         required: false
-        default: '4'
+        default: '30'
+      probe_seconds:
+        description: Optional probe interval seconds
+        required: false
+        default: '300'
 
 permissions:
   contents: read
@@ -21,8 +25,8 @@ permissions:
 env:
   TZ: Asia/Shanghai
   MAX_LOOP_MINUTES: ${{ github.event.inputs.max_minutes || '330' }}
-  MAX_CYCLES_PER_JOB: ${{ github.event.inputs.max_cycles || '4' }}
-  GACHARANK_DIST_DIR: /tmp/gacharank_live_dist
+  MAX_CYCLES_PER_JOB: ${{ github.event.inputs.max_cycles || '30' }}
+  PROBE_INTERVAL_SECONDS: ${{ github.event.inputs.probe_seconds || '300' }}
 
 concurrency:
   group: gacharank-realtime-refresh
@@ -93,24 +97,5 @@ jobs:
           else:
               print('using restored updates_cache', cur.get('updated_at'))
           PY
-      - name: Compute trend cache slot
-        id: trend_slot
-        run: |
-          H=$(date -u +%Y%m%d%H)
-          M=$(date -u +%M)
-          if [ $((10#$M)) -lt 30 ]; then B=00; else B=30; fi
-          echo "slot=${H}${B}" >> "$GITHUB_OUTPUT"
-          echo "trend cache slot=${H}${B}"
-      - name: Restore trend cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            /tmp/gacharank_live_dist/trends
-            /tmp/gacharank_live_dist/trends_meta.json
-          key: qimai-trends-v1-${{ steps.trend_slot.outputs.slot }}
-          restore-keys: |
-            qimai-trends-v1-
       - name: Run cloud refresh loop
-        env:
-          TREND_CACHE_SLOT: ${{ steps.trend_slot.outputs.slot }}
         run: python cloud_refresh_loop.py
