@@ -116,6 +116,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   .rkno.n3{background:#f6d8c5;color:#7a3417;border-color:#edc4aa}
 
   .gm{display:flex;align-items:center;gap:14px;min-width:0}
+  .gmeta{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+  .row-up{display:flex;align-items:center;gap:5px;min-width:0;white-space:nowrap;overflow:hidden;line-height:1}
+  .rup-lab{flex:none;font-size:10px;font-weight:700;color:#c2410c;background:#fff7f2;border:1px solid #f6d7c6;border-radius:999px;padding:2px 5px;letter-spacing:.02em}
+  .rup-ic{width:18px;height:18px;border-radius:5px;object-fit:cover;flex:none;background:#fff;box-shadow:0 0 0 1px rgba(20,24,31,.08)}
+  .rup-nm{font-size:12px;font-weight:700;color:var(--ink);overflow:hidden;text-overflow:ellipsis;min-width:0}
   .av{position:relative;flex:none;width:44px;height:44px;border-radius:13px;overflow:hidden;
     box-shadow:0 0 0 1px rgba(20,24,31,.08), 0 8px 18px -10px rgba(20,24,31,.38);
     transition:transform .22s var(--ease),box-shadow .22s var(--ease)}
@@ -180,6 +185,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   .stat{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;
     background:#f7f4ec;border:1px solid #ebe5d8;font-size:12px;color:#736c5d;white-space:nowrap}
   .stat.updated{background:#fff7f2;border-color:#f6d7c6}
+  .stat.up{gap:7px}
+  .stat.up .up-char{display:inline-flex;align-items:center;gap:6px;min-width:0}
+  .stat.up .up-ic{width:24px;height:24px;border-radius:7px;object-fit:cover;flex:none;background:#fff;box-shadow:0 0 0 1px rgba(20,24,31,.08)}
   .stat .sl{font-weight:600;letter-spacing:.02em}
   .stat strong{font-size:15px;color:#1f2430;font-weight:750;font-variant-numeric:tabular-nums}
   .stat .rk{color:#c2410c}
@@ -346,6 +354,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     .chip{padding:6px 12px;font-size:12px}
     .stat{padding:7px 10px;font-size:12px;gap:6px}
     .stat strong{font-size:13.5px}
+    .stat.up .up-char{gap:5px}
+    .stat.up .up-ic{width:20px;height:20px;border-radius:6px}
+    .rup-nm{font-size:11.5px}
     .chart text.ax,.chart text.xl{font-size:11.5px}
     .chart text.ptlab{font-size:12.5px}
     .cmp-actions{margin-left:0}
@@ -433,6 +444,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   }
   html[data-theme="dark"] .stat{background:#1a222f;border-color:#273242;color:#99a6b9}
   html[data-theme="dark"] .stat.updated{background:rgba(255,106,61,.10);border-color:rgba(255,106,61,.26)}
+  html[data-theme="dark"] .stat.up .up-ic{background:#1a222f}
+  html[data-theme="dark"] .rup-lab{color:var(--accent-2);background:rgba(255,106,61,.10);border-color:rgba(255,106,61,.26)}
+  html[data-theme="dark"] .rup-ic{background:#1a222f}
   html[data-theme="dark"] .stat strong{color:#eff3f9}
   html[data-theme="dark"] .stat .rk{color:var(--accent-2)}
   html[data-theme="dark"] .stat .u-aged{background:transparent;border:0}
@@ -589,6 +603,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     for (const it of arr){ if (it[0] <= ds) hit = it; else break; }
     return hit ? {name: hit[1], icon: hit[2]} : null;
   }
+  function currentUp(gid){
+    const now = new Date();
+    const ds = now.getFullYear() + '-' + String(now.getMonth()+1).padStart(2,'0') + '-' + String(now.getDate()).padStart(2,'0');
+    return upForDate(gid, ds);
+  }
   const state = {
     data: null, d: null, cd: null, loading: false, error: null,
     device: 'iphone', chart: 'ios', country: 'cn', q: '',
@@ -716,6 +735,20 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     return '<div class="upd"><span class="u-date">'+esc(g.update_date || g.version || '—')+'</span>'+
       '<span class="u-aged '+ageClass(g.age)+'">'+ageText(g.age)+'</span></div>';
   }
+  function upInlineHtml(g){
+    const up = currentUp(g.id);
+    if (!up) return '';
+    return '<div class="row-up" title="当期UP '+esc(up.name)+'"><span class="rup-lab">当期UP</span>'+
+      '<img class="rup-ic" src="up/'+esc(up.icon)+'" alt="" width="18" height="18" loading="eager" decoding="async" onerror="this.remove()">'+
+      '<span class="rup-nm">'+esc(up.name)+'</span></div>';
+  }
+  function upStatHtml(g){
+    const up = currentUp(g.id);
+    if (!up) return '';
+    return '<span class="stat updated up"><span class="sl">当期UP</span><span class="up-char">'+
+      '<img class="up-ic" src="up/'+esc(up.icon)+'" alt="" width="24" height="24" onerror="this.remove()">'+
+      '<strong>'+esc(up.name)+'</strong></span></span>';
+  }
   function gameTag(g){ return /^云/.test(g.name) ? '<span class="tag">云</span>' : ''; }
 
   /* ===== 列表视图 ===== */
@@ -733,7 +766,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       html += '<div class="tr rank-tr row" data-id="'+esc(g.id)+'" style="--d:'+Math.min(i,14)+'">'+
         '<div class="c-rk"><span class="rkno '+rkCls+'">'+g[f]+'</span></div>'+
         '<div class="c-gm"><div class="gm">'+avatarHtml(g)+
-          '<a class="gname" href="#/game/'+esc(g.id)+'" title="查看排名趋势"><span class="nm">'+esc(g.name)+'</span>'+gameTag(g)+'</a></div></div>'+
+          '<div class="gmeta"><a class="gname" href="#/game/'+esc(g.id)+'" title="查看排名趋势"><span class="nm">'+esc(g.name)+'</span>'+gameTag(g)+'</a>'+upInlineHtml(g)+'</div></div></div>'+
         '<div class="c-upd">'+updateHtml(g)+'</div>'+
       '</div>';
     });
@@ -1052,6 +1085,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     }
     const rks = detailGameRanks(dt.id, dt.platform);
     const statsHtml = '<div class="dstats">'+
+      upStatHtml(g)+
       '<span class="stat updated"><span class="sl">最近更新</span><strong>'+esc(g.update_date || g.version || '—')+'</strong>'+
       '<span class="u-aged '+ageClass(g.age)+'">'+ageText(g.age)+'</span></span>'+
       '<span class="stat"><span class="sl">iOS 总榜</span><strong class="rk">'+(rks.ios!=null?'#'+rks.ios:'未上榜')+'</strong></span>'+
