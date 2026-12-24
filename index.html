@@ -773,15 +773,36 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function gameTag(g){ return /^云/.test(g.name) ? '<span class="tag">云</span>' : ''; }
 
   /* ===== 列表视图 ===== */
+  // 未上榜排序：重点3D二游靠前，普通游戏居中，云游戏统一排最后
+  const OFF_PRIORITY_IDS = [
+    '1467190251','1523037824','1606359076','6450693428',
+    '6753859465','6754017631','6514281568','1522617722',
+    '6758292180','6754126913','6470771372','1143402987',
+    '1461695441','1590274853','1606311056','1507863649',
+    '1596540193','1639079058','6743318344'
+  ];
+  const OFF_PRIORITY_MAP = new Map(OFF_PRIORITY_IDS.map((id, i)=> [id, i]));
+  function sortOffList(arr){
+    return arr.map((g, i)=> ({g: g, i: i})).sort((a, b)=>{
+      const ca = /^云/.test(a.g.name) ? 2 : (OFF_PRIORITY_MAP.has(String(a.g.id)) ? 0 : 1);
+      const cb = /^云/.test(b.g.name) ? 2 : (OFF_PRIORITY_MAP.has(String(b.g.id)) ? 0 : 1);
+      if (ca !== cb) return ca - cb;
+      if (ca === 0){
+        const pa = OFF_PRIORITY_MAP.get(String(a.g.id)), pb = OFF_PRIORITY_MAP.get(String(b.g.id));
+        if (pa !== pb) return pa - pb;
+      }
+      return a.i - b.i;
+    }).map(x=> x.g);
+  }
   function unrankedList(chart){
     const f = rankField(chart || state.chart);
-    return curDev().list.filter(g=> g[f] == null);
+    return sortOffList(curDev().list.filter(g=> g[f] == null));
   }
   function renderListView(){
     const f = rankField(state.chart);
     const all = curDev().list.filter(matchQ);
     const list = all.filter(g=> g[f] != null).sort((a,b)=> a[f] - b[f] || a.name.localeCompare(b.name,'zh-Hans-CN'));
-    const offList = all.filter(g=> g[f] == null);
+    const offList = sortOffList(all.filter(g=> g[f] == null));
     let html = '';
     if (!list.length && !offList.length){
       return '<div class="table"><div class="empty"><b>没有匹配的游戏</b>试试切换榜单</div></div>';
