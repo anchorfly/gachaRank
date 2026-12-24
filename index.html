@@ -1473,6 +1473,14 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     hit.addEventListener('pointerleave', ev=>{ if (ev.pointerType !== 'touch') hideChartTip(); });
     hit.addEventListener('pointercancel', hideChartTip);
   }
+  function safeDrawChart(){
+    try { drawChart(); }
+    catch (err){
+      const box = document.getElementById('chart');
+      if (box) box.innerHTML = '<div class="chempty">排名趋势显示失败<br><br><button class="btn" type="button" id="dRetry">重试</button></div>';
+      try { console.error(err); } catch (e){}
+    }
+  }
   function drawChart(){
     const box = document.getElementById('chart');
     if (!box) return;
@@ -1780,7 +1788,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     }
     syncSegs();
     if (state.view === 'detail' && state.detail && state.detail.data && !state.detail.loading){
-      drawChart();
+      safeDrawChart();
     }
   }
 
@@ -1850,7 +1858,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
 
   /* ===== 排名趋势（详情） ===== */
   const TREND_TTL_MS = 60000;
-  const TREND_STORE_KEY = 'qimai-trends-v1';
+  const TREND_STORE_KEY = 'qimai-trends-v2';
   const TREND_STORE_MAX = 24;
   const trendCache = new Map(); // key -> {ts, data, promise}
   function trendKey(id, range, country){ return id + '|' + (country || 'cn') + '|' + range; }
@@ -1918,7 +1926,25 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     }
     const url = '/api/trend?id=' + encodeURIComponent(id) + '&range=' + encodeURIComponent(range) +
       '&country=' + encodeURIComponent(ctry) + (fresh ? '&fresh=1' : '');
-    const promise = fetch(url, {cache:'no-store'}).then(res=>res.json()).then(j=>{
+    const pageFallback = 'https://anchorfly.github.io/gachaRank/trends/' + encodeURIComponent(id) + '_' + encodeURIComponent(ctry) + '_' + encodeURIComponent(range) + '.json?ts=' + Date.now();
+    const fetchTrendJson = (u)=>{
+      let ctl = null, timer = null;
+      if (typeof AbortController !== 'undefined'){
+        ctl = new AbortController();
+        timer = setTimeout(()=>{ try{ ctl.abort(); }catch(e){} }, 15000);
+      }
+      return fetch(u, ctl ? {cache:'no-store', signal: ctl.signal} : {cache:'no-store'}).then(res=>{
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      }).finally(()=>{ if (timer) clearTimeout(timer); });
+    };
+    const retryUrl = url + (url.indexOf('?') >= 0 ? '&' : '?') + 'r=' + Date.now();
+    const promise = fetchTrendJson(url)
+      .catch(()=> new Promise(r=>setTimeout(r, 500)).then(()=> fetchTrendJson(retryUrl)))
+      .catch(err=>{
+        if (location.hostname === 'anchorfly.github.io' || retryUrl.indexOf('anchorfly.github.io/gachaRank/trends/') >= 0) throw err;
+        return fetchTrendJson(pageFallback);
+      }).then(j=>{
       if (!j.ok) throw new Error(j.error || '排名趋势接口返回异常');
       const ts = Date.now();
       trendCache.set(key, {ts: ts, data: j, promise: null});
@@ -2244,7 +2270,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (dark) document.documentElement.dataset.theme = 'dark';
     else document.documentElement.removeAttribute('data-theme');
     try{ localStorage.setItem('qimai-theme', dark ? 'dark' : 'light'); }catch(e){}
-    if (state.view === 'detail' && state.detail && state.detail.data && !state.detail.loading) drawChart();
+    if (state.view === 'detail' && state.detail && state.detail.data && !state.detail.loading) safeDrawChart();
   });
 
   /* 悬停游戏行 140ms 后预取近一周趋势，点击进入详情近乎即时 */
@@ -2268,7 +2294,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   window.addEventListener('resize', function(){
     clearTimeout(rTimer);
     rTimer = setTimeout(function(){
-      if (state.view === 'detail' && state.detail && state.detail.data && !state.detail.loading) drawChart();
+      if (state.view === 'detail' && state.detail && state.detail.data && !state.detail.loading) safeDrawChart();
     }, 150);
   });
 
