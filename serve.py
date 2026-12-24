@@ -944,7 +944,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith('/up/'):
             name = path[len('/up/'):]
-            if not re.match(r'^[0-9]+\.png$', name):
+            if not re.match(r'^[0-9]+(?:_[0-9]+)?\.png$', name):
                 self._send(404, json.dumps({'ok': False, 'error': 'not found'}))
                 return
             fp = os.path.join(BASE, 'up', name)

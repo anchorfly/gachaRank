@@ -180,9 +180,6 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   .stat{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;
     background:#f7f4ec;border:1px solid #ebe5d8;font-size:12px;color:#736c5d;white-space:nowrap}
   .stat.updated{background:#fff7f2;border-color:#f6d7c6}
-  .stat.up{gap:7px}
-  .stat.up .up-char{display:inline-flex;align-items:center;gap:6px;min-width:0}
-  .stat.up .up-ic{width:24px;height:24px;border-radius:7px;object-fit:cover;flex:none;background:#fff;box-shadow:0 0 0 1px rgba(20,24,31,.08)}
   .stat .sl{font-weight:600;letter-spacing:.02em}
   .stat strong{font-size:15px;color:#1f2430;font-weight:750;font-variant-numeric:tabular-nums}
   .stat .rk{color:#c2410c}
@@ -284,7 +281,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   .chart text.xl{fill:#9a9283;font-size:12.5px;font-variant-numeric:tabular-nums}
   .chart text.ptlab{fill:#1f2430;font-size:14px;font-weight:800;font-variant-numeric:tabular-nums;paint-order:stroke;stroke:rgba(255,253,249,.97);stroke-width:4.5;stroke-linejoin:round}
   .chart text.ptlab.cmp{fill:#0b8f7b}
-  .chart text.updlab{fill:#2563eb;font-size:12px;font-weight:750;font-variant-numeric:tabular-nums;paint-order:stroke;stroke:rgba(255,253,249,.97);stroke-width:4.5;stroke-linejoin:round}
+  .chart text.updlab{fill:#2563eb;font-size:14px;font-weight:800;font-variant-numeric:tabular-nums;paint-order:stroke;stroke:rgba(255,253,249,.97);stroke-width:5;stroke-linejoin:round}
+  .chart .updtag image{clip-path:inset(0 round 4px)}
   .chtip{position:absolute;display:none;pointer-events:none;background:#14181f;border:1px solid rgba(255,255,255,.08);
     border-radius:12px;padding:9px 12px;font-size:12px;color:#fff;white-space:nowrap;z-index:5;
     box-shadow:0 18px 38px -14px rgba(20,24,31,.5);line-height:1.5;transform:translateX(-50%)}
@@ -348,8 +346,6 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     .chip{padding:6px 12px;font-size:12px}
     .stat{padding:7px 10px;font-size:12px;gap:6px}
     .stat strong{font-size:13.5px}
-    .stat.up .up-char{gap:5px}
-    .stat.up .up-ic{width:20px;height:20px;border-radius:6px}
     .chart text.ax,.chart text.xl{font-size:11.5px}
     .chart text.ptlab{font-size:12.5px}
     .cmp-actions{margin-left:0}
@@ -526,7 +522,6 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     .dstats{gap:6px;margin-top:12px}
     .stat{padding:6px 8px;font-size:11.5px;gap:5px}
     .stat strong{font-size:12.5px}
-    .stat.up .up-ic{width:19px;height:19px;border-radius:6px}
     .stat .u-aged{font-size:11px}
     .chips{max-width:100%;gap:2px;padding:3px}
     .chip{padding:6px 8px;font-size:11.5px}
@@ -570,24 +565,30 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
 (function(){
   const COUNTRIES = [['cn','国服'],['jp','日服'],['kr','韩服'],['tw','台服'],['us','美服']];
   const COUNTRY_LABEL = Object.fromEntries(COUNTRIES);
-  const UP_CHARS = {
-    '1467190251': {name:'安娜丝塔夏', icon:'1467190251.png'},
-    '1523037824': {name:'艾莲', icon:'1523037824.png'},
-    '1606359076': {name:'挽昼', icon:'1606359076.png'},
-    '6450693428': {name:'安娜', icon:'6450693428.png'},
-    '1454663939': {name:'娜斯提', icon:'1454663939.png'},
-    '6753859465': {name:'洛茜', icon:'6753859465.png'},
-    '6514281568': {name:'妮夏', icon:'6514281568.png'},
-    '6447541184': {name:'玲纱（魔法）', icon:'6447541184.png'},
-    '6467825646': {name:'基里：眼花鲁道夫', icon:'6467825646.png'},
-    '1461695441': {name:'卡俄斯', icon:'1461695441.png'},
-    '1143402987': {name:'薇塔', icon:'1143402987.png'},
-    '1618911882': {name:'夏以昼', icon:'1618911882.png'},
-    '1611712418': {name:'爱丝琳', icon:'1611712418.png'},
-    '1170457573': {name:'诺曼底', icon:'1170457573.png'},
-    '1590274853': {name:'莉丝贝特', icon:'1590274853.png'},
-    '6754017631': {name:'源千代', icon:'6754017631.png'}
+  const UP_TIMELINES = {
+    '1467190251': [['2026-09-23','薇斯纳','1467190251_20260923.png'],['2026-11-04','米提亚','1467190251_20261104.png'],['2026-12-16','安娜丝塔夏','1467190251.png']],
+    '1523037824': [['2026-09-28','真珠','1523037824_20260928.png'],['2026-11-11','星神★阿哈','1523037824_20261111.png'],['2026-12-23','艾莲','1523037824.png']],
+    '1606359076': [['2026-09-07','克拉蕾','1606359076_20260907.png'],['2026-10-19','菲欧妮','1606359076_20261019.png'],['2026-11-30','挽昼','1606359076.png']],
+    '6450693428': [['2026-09-30','心','6450693428_20260930.png'],['2026-11-12','莉莉','6450693428_20261112.png'],['2026-12-22','安娜','6450693428.png']],
+    '1454663939': [['2026-11-01','塔露拉','1454663939_20261101.png'],['2026-12-16','娜斯提','1454663939.png']],
+    '6753859465': [['2026-09-24','提弗洛斯','6753859465_20260924.png'],['2026-10-15','祀','6753859465_20261015.png'],['2026-11-25','小刻','6753859465_20261125.png'],['2026-12-16','洛茜','6753859465.png']],
+    '6514281568': [['2026-09-24','黑羽','6514281568_20260924.png'],['2026-10-15','安魂曲','6514281568_20261015.png'],['2026-11-05','曳尔沐','6514281568_20261105.png'],['2026-11-26','Exe','6514281568_20261126.png'],['2026-12-17','妮夏','6514281568.png']],
+    '6447541184': [['2026-09-24','圣娅（泳装）','6447541184_20260924.png'],['2026-11-12','美咲（泳装）','6447541184_20261112.png'],['2026-11-26','美代','6447541184_20261126.png'],['2026-12-17','玲纱（魔法）','6447541184.png']],
+    '6467825646': [['2026-11-17','思凯','6467825646_20261117.png'],['2026-12-02','爱德：特工兔女郎','6467825646_20261202.png'],['2026-12-16','基里：眼花鲁道夫','6467825646.png']],
+    '1461695441': [['2026-09-24','阿德莱德·破渊','1461695441_20260924.png'],['2026-11-05','莱亚·祈星','1461695441_20261105.png'],['2026-12-17','卡俄斯','1461695441.png']],
+    '1143402987': [['2026-09-24','时序之律者','1143402987_20260924.png'],['2026-11-26','薇塔','1143402987.png']],
+    '1618911882': [['2026-11-06','沈星回','1618911882_20261106.png'],['2026-12-03','沈星回','1618911882_20261106.png'],['2026-12-16','夏以昼','1618911882.png']],
+    '1611712418': [['2026-09-24','狩勋女巫红弩箭','1611712418_20260924.png'],['2026-11-05','佩施塔','1611712418_20261105.png'],['2026-12-10','爱丝琳','1611712418.png']],
+    '1170457573': [['2026-12-10','诺曼底','1170457573.png']],
+    '1590274853': [['2026-11-03','破坏者','1590274853_20261103.png'],['2026-11-24','卡萝','1590274853_20261124.png'],['2026-12-15','莉丝贝特','1590274853.png']],
+    '6754017631': [['2026-11-04','涂山小玉','6754017631_20261104.png'],['2026-11-28','源千代','6754017631.png']]
   };
+  function upForDate(gid, ds){
+    const arr = UP_TIMELINES[String(gid)] || [];
+    let hit = null;
+    for (const it of arr){ if (it[0] <= ds) hit = it; else break; }
+    return hit ? {name: hit[1], icon: hit[2]} : null;
+  }
   const state = {
     data: null, d: null, cd: null, loading: false, error: null,
     device: 'iphone', chart: 'ios', country: 'cn', q: '',
@@ -605,13 +606,49 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function ageClass(d){ if (d == null) return 'stale'; if (d <= 7) return 'fresh'; if (d <= 30) return 'recent'; if (d <= 60) return 'warn'; return 'stale'; }
   function ageText(d){ if (d == null) return '无更新记录'; if (d <= 0) return '今天'; if (d === 1) return '昨天'; return d + '天前'; }
   function shortAge(d){ if (d == null) return ''; if (d <= 0) return '今天'; return d + '天前'; }
-  function upStatHtml(g){
-    const up = UP_CHARS[String(g.id)];
-    if (!up) return '<span class="stat updated"><span class="sl">最近更新</span><strong>'+esc(g.update_date || g.version || '—')+'</strong>'+
-      '<span class="u-aged '+ageClass(g.age)+'">'+ageText(g.age)+'</span></span>';
-    return '<span class="stat updated up"><span class="sl">当期UP</span><span class="up-char">'+
-      '<img class="up-ic" src="up/'+esc(up.icon)+'" alt="" width="24" height="24" onerror="this.remove()">'+
-      '<strong>'+esc(up.name)+'</strong></span></span>';
+  function svgTextWidth(s, fs){ let w = 0; for (const ch of String(s)){ w += ch.charCodeAt(0) > 255 ? fs : fs * 0.56; } return w; }
+  function updTagsSvg(updIdxs, xAt, getUp, mt, minX, maxX){
+    const fs = 14, ic = 24, gap = 5, rowGap = 28;
+    const maxRows = Math.max(1, Math.floor((mt - 60) / rowGap) + 1);
+    const items = updIdxs.map(idx=>{
+      const up = getUp(idx);
+      const ux = xAt(idx);
+      const label = up ? up.name : '更新';
+      const w = up ? ic + gap + svgTextWidth(label, fs) : svgTextWidth(label, fs) + 2;
+      const maxLeft = Math.max(minX, maxX - w);
+      const x = Math.max(minX, Math.min(maxLeft, ux - w / 2));
+      return {ux: ux, up: up, label: label, w: w, x: x, maxLeft: maxLeft};
+    });
+    const rows = Array.from({length: maxRows}, ()=>[]);
+    const fit = (iv, x, w)=> x + w + 6 <= iv.x || iv.x + iv.w + 6 <= x;
+    const freeAt = (r, x, w)=> rows[r].every(iv=> fit(iv, x, w));
+    let out = '';
+    items.forEach(it=>{
+      let chosen = -1, cx = it.x;
+      for (let r = 0; r < maxRows; r++){
+        if (freeAt(r, it.x, it.w)){ chosen = r; break; }
+      }
+      if (chosen < 0){
+        for (let r = 0; r < maxRows && chosen < 0; r++){
+          const cands = [it.x, minX, it.maxLeft];
+          rows[r].forEach(iv=>{ cands.push(iv.x + iv.w + 6); cands.push(iv.x - 6 - it.w); });
+          for (const c of cands){
+            const xx = Math.max(minX, Math.min(it.maxLeft, c));
+            if (freeAt(r, xx, it.w)){ chosen = r; cx = xx; break; }
+          }
+        }
+      }
+      if (chosen < 0) return;
+      rows[chosen].push({x: cx, w: it.w});
+      const cy = mt - 44 - chosen * rowGap;
+      if (it.up){
+        out += '<g class="updtag"><image href="up/'+esc(it.up.icon)+'" x="'+cx.toFixed(1)+'" y="'+(cy-ic/2).toFixed(1)+'" width="'+ic+'" height="'+ic+'" preserveAspectRatio="xMidYMid slice"></image>'+
+          '<text class="updlab updname" x="'+(cx+ic+gap).toFixed(1)+'" y="'+(cy+4.8).toFixed(1)+'" text-anchor="start">'+esc(it.up.name)+'</text></g>';
+      } else {
+        out += '<text class="updlab" x="'+cx.toFixed(1)+'" y="'+(cy+4.8).toFixed(1)+'" text-anchor="start">更新</text>';
+      }
+    });
+    return out;
   }
   function fmtMoney(v){ if (v == null || isNaN(v)) return '—'; return '$' + Math.round(v).toLocaleString('en-US'); }
   function fmtFullDate(ts){ const d = new Date(ts); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
@@ -807,7 +844,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const span = rng === 'custom' ? customSpanDays(dt) : (rng === 'year' ? 365 : (rng === '3m' ? 92 : (rng === 'month' ? 30 : 7)));
     const yearLike = rng === 'year' || (rng === 'custom' && span >= 180);
     const longLike = rng === '3m' || (rng === 'custom' && span > 35 && span < 180);
-    return {yearLike: yearLike, longLike: longLike, showUpdText: !yearLike, mt: yearLike ? 30 : (longLike ? 58 : 44)};
+    const weekLike = rng === 'week';
+    return {yearLike: yearLike, longLike: longLike, showUpdText: !yearLike, mt: yearLike ? 30 : (longLike ? 146 : (weekLike ? 92 : 118))};
   }
   function dateChipText(ds){
     const p = String(ds).split('-');
@@ -1014,7 +1052,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     }
     const rks = detailGameRanks(dt.id, dt.platform);
     const statsHtml = '<div class="dstats">'+
-      upStatHtml(g)+
+      '<span class="stat updated"><span class="sl">最近更新</span><strong>'+esc(g.update_date || g.version || '—')+'</strong>'+
+      '<span class="u-aged '+ageClass(g.age)+'">'+ageText(g.age)+'</span></span>'+
       '<span class="stat"><span class="sl">iOS 总榜</span><strong class="rk">'+(rks.ios!=null?'#'+rks.ios:'未上榜')+'</strong></span>'+
       '<span class="stat"><span class="sl">游戏总榜</span><strong class="rk">'+(rks.game!=null?'#'+rks.game:'未上榜')+'</strong></span>'+
       '</div>';
@@ -1263,7 +1302,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         pen = true;
         if (showDots) dots += '<circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="3.4" fill="'+e.color+'" stroke="'+dotStroke+'" stroke-width="1.6"></circle>';
         if (labelSets[si].has(i)){
-          const cands = [y-11,y-25,y-39,y-53,y-67,y-81,y+19,y+33,y+47,y+61];
+          const cands = [y-11,y-25,y-39,y-53,y-67,y-81];
           let ly = null;
           for (let k=0;k<cands.length;k++){
             const cand = cands[k];
@@ -1280,20 +1319,13 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       allDots += dots;
     });
 
-    let updLine = '', updTag = '';
+    let updLine = '';
     const updAlpha = updIdxs.length > 8 ? '.30' : (updIdxs.length > 3 ? '.45' : '.65');
-    const rowLastX = [];
     updIdxs.forEach(idx=>{
       const ux = xAt(idx);
       updLine += '<line x1="'+ux.toFixed(1)+'" y1="'+mt+'" x2="'+ux.toFixed(1)+'" y2="'+(mt+ih)+'" stroke="rgba('+updRGB+','+updAlpha+')" stroke-dasharray="4 4" stroke-width="1.1"></line>';
-      if (showUpdText){
-        let row = 0;
-        while (row < 2 && rowLastX[row] != null && ux - rowLastX[row] < 32) row++;
-        rowLastX[row] = ux;
-        const ly = mt - 12 - row * 15;
-        updTag += '<text class="updlab" x="'+ux.toFixed(1)+'" y="'+ly.toFixed(1)+'" text-anchor="middle">更新</text>';
-      }
     });
+    const updTag = showUpdText ? updTagsSvg(updIdxs, xAt, idx=>upForDate(dt.id, dates[idx]), mt, ml, W - mr) : '';
 
     const svg =
       '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" role="img" aria-label="各地区排名趋势折线图">'+
@@ -1486,8 +1518,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       penMain = true;
       if (showDots) mainDots += '<circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="3.6" fill="'+COLOR+'" stroke="'+dotStroke+'" stroke-width="1.8"></circle>';
       if (mainLabelIdx.has(i)){
-        const above = (y - mt) >= 20;
-        const ly = above ? y - 11 : y + 19;
+        const ly = y - 11;
         mainLabelY.set(i, ly);
         addUsedY(i, ly);
         const lp = labelPos(x, p.v, i);
@@ -1507,7 +1538,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         penCmp = true;
         if (showDots) cDots += '<circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="3.6" fill="'+c.color+'" stroke="'+dotStroke+'" stroke-width="1.8"></circle>';
         if (cLabelIdx.has(i)){
-          const cands = [y - 11, y - 25, y - 39, y - 53, y - 67, y + 19, y + 33, y + 47];
+          const cands = [y - 11, y - 25, y - 39, y - 53, y - 67, y - 81];
           let ly = null;
           for (let k = 0; k < cands.length; k++){
             const cand = cands[k];
@@ -1526,11 +1557,10 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       cmpDots += cDots;
     });
 
-    // 更新节点标注（多个版本更新日：竖虚线 + 数据点光圈 + 顶部“更新”标签，标签碰撞时错行）
-    let updLine = '', updTag = '';
+    // 更新节点标注（多个版本更新日：竖虚线 + 数据点光圈 + 顶部UP角色图标与名字，标签碰撞时错行）
+    let updLine = '';
     const updAlpha = updIdxs.length > 8 ? '.30' : (updIdxs.length > 3 ? '.45' : '.65');
     const updRing = updIdxs.length > 12 ? 5.2 : 6.6;
-    const rowLastX = [];
     updIdxs.forEach(idx=>{
       const ux = xAt(idx);
       const uy = pts[idx].v != null ? yAt(pts[idx].v) : null;
@@ -1538,14 +1568,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       if (uy != null){
         updLine += '<circle cx="'+ux.toFixed(1)+'" cy="'+uy.toFixed(1)+'" r="'+updRing+'" fill="none" stroke="'+updStroke+'" stroke-width="2"></circle>';
       }
-      if (showUpdText){
-        let row = 0;
-        while (row < 2 && rowLastX[row] != null && ux - rowLastX[row] < 32) row++;
-        rowLastX[row] = ux;
-        const ly = mt - 12 - row * 15;
-        updTag += '<text class="updlab" x="'+ux.toFixed(1)+'" y="'+ly.toFixed(1)+'" text-anchor="middle">更新</text>';
-      }
     });
+    const updTag = showUpdText ? updTagsSvg(updIdxs, xAt, idx=>upForDate(dt.id, fmtFullDate(pts[idx].ts)), mt, ml, W - mr) : '';
 
     const svg =
       '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" role="img" aria-label="'+(hasCmp?'排名趋势对比折线图':(picked.label+'排名趋势折线图'))+'">'+
