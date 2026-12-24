@@ -85,11 +85,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   .btn:disabled{opacity:.5;cursor:default}
 
   /* ===== 榜单表格 ===== */
-  .table{position:relative;max-width:560px;margin:0 auto;border:1px solid var(--line);border-radius:24px;overflow:hidden;
+  .table{position:relative;max-width:780px;margin:0 auto;border:1px solid var(--line);border-radius:24px;overflow:hidden;
     background:var(--surface);
     box-shadow:var(--shadow)}
   .tr{display:grid;column-gap:14px;align-items:center}
-  .rank-tr{grid-template-columns:72px minmax(0,1fr) 128px}
+  .rank-tr{grid-template-columns:64px minmax(0,1fr) minmax(150px,200px) 112px}
   .thead{height:46px;padding:0 22px;font-size:11px;font-weight:700;letter-spacing:.16em;color:#8e8778;
     border-bottom:1px solid var(--line);background:linear-gradient(180deg,#fbf9f4,#f8f5ee)}
   .thead>div:first-child{text-align:center}
@@ -117,10 +117,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
 
   .gm{display:flex;align-items:center;gap:14px;min-width:0}
   .gmeta{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
-  .row-up{display:flex;align-items:center;gap:5px;min-width:0;white-space:nowrap;overflow:hidden;line-height:1}
-  .rup-lab{flex:none;font-size:10px;font-weight:700;color:#c2410c;background:#fff7f2;border:1px solid #f6d7c6;border-radius:999px;padding:2px 5px;letter-spacing:.02em}
-  .rup-ic{width:18px;height:18px;border-radius:5px;object-fit:cover;flex:none;background:#fff;box-shadow:0 0 0 1px rgba(20,24,31,.08)}
-  .rup-nm{font-size:12px;font-weight:700;color:var(--ink);overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .c-up{display:flex;align-items:center;min-width:0}
+  .cup{display:flex;align-items:center;gap:8px;min-width:0;max-width:100%;line-height:1}
+  .cup-ic{width:28px;height:28px;border-radius:8px;object-fit:cover;flex:none;background:#fff;box-shadow:0 0 0 1px rgba(20,24,31,.08)}
+  .cup-nm{font-size:13px;font-weight:700;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .cup-none{font-size:13px;color:var(--muted)}
   .av{position:relative;flex:none;width:44px;height:44px;border-radius:13px;overflow:hidden;
     box-shadow:0 0 0 1px rgba(20,24,31,.08), 0 8px 18px -10px rgba(20,24,31,.38);
     transition:transform .22s var(--ease),box-shadow .22s var(--ease)}
@@ -153,6 +154,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   .skel-av{width:44px;height:44px;border-radius:13px;flex:none}
   .skel-name{height:14px;border-radius:6px}
   .skel-upd{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+  .skel-up{width:100%;max-width:120px;height:24px;border-radius:8px}
   .skel-date{width:78px;height:13px;border-radius:5px}
   .skel-chip{width:52px;height:16px;border-radius:999px}
 
@@ -326,12 +328,19 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     .rank-tr.thead{display:none}
     .row{height:auto;padding:13px 14px}
     .skel-row{height:auto;padding:13px 14px}
-    .rank-tr{grid-template-columns:40px minmax(0,1fr) auto;column-gap:10px;row-gap:2px;
-      grid-template-areas:"rk gm upd"}
+    .rank-tr{grid-template-columns:40px minmax(0,1fr) auto;column-gap:10px;row-gap:3px;
+      grid-template-areas:"rk gm upd" "rk up upd"}
     .rank-tr>*{min-width:0}
     .rank-tr .c-rk{grid-area:rk}
     .rank-tr .c-gm{grid-area:gm}
+    .rank-tr .c-up{grid-area:up;align-items:flex-start}
     .rank-tr .c-upd{grid-area:upd;align-items:flex-end}
+    .cup{gap:6px}
+    .cup::before{content:"当期UP";flex:none;font-size:10px;font-weight:700;color:#c2410c;background:#fff7f2;border:1px solid #f6d7c6;border-radius:999px;padding:2px 5px;line-height:1;letter-spacing:.02em}
+    .cup-ic{width:20px;height:20px;border-radius:6px}
+    .cup-nm{font-size:11.5px}
+    .cup-none{display:none}
+    .skel-up{max-width:92px;height:18px;border-radius:6px}
     .rkno{min-width:36px;height:34px;font-size:14.5px;border-radius:10px;padding:0 6px}
     .gm{gap:10px}
     .av{width:40px;height:40px;border-radius:12px}
@@ -735,12 +744,12 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     return '<div class="upd"><span class="u-date">'+esc(g.update_date || g.version || '—')+'</span>'+
       '<span class="u-aged '+ageClass(g.age)+'">'+ageText(g.age)+'</span></div>';
   }
-  function upInlineHtml(g){
+  function upColHtml(g){
     const up = currentUp(g.id);
-    if (!up) return '';
-    return '<div class="row-up" title="当期UP '+esc(up.name)+'"><span class="rup-lab">当期UP</span>'+
-      '<img class="rup-ic" src="up/'+esc(up.icon)+'" alt="" width="18" height="18" loading="eager" decoding="async" onerror="this.remove()">'+
-      '<span class="rup-nm">'+esc(up.name)+'</span></div>';
+    if (!up) return '<span class="cup-none">—</span>';
+    return '<div class="cup" title="当期UP '+esc(up.name)+'">'+
+      '<img class="cup-ic" src="up/'+esc(up.icon)+'" alt="" width="28" height="28" loading="eager" decoding="async" onerror="this.remove()">'+
+      '<span class="cup-nm">'+esc(up.name)+'</span></div>';
   }
   function upStatHtml(g){
     const up = currentUp(g.id);
@@ -760,13 +769,14 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       html += '<div class="table"><div class="empty"><b>没有匹配的游戏</b>试试切换榜单</div></div>';
       return html;
     }
-    html += '<div class="table"><div class="tr rank-tr thead"><div>排名</div><div>游戏</div><div>更新时间</div></div>';
+    html += '<div class="table"><div class="tr rank-tr thead"><div>排名</div><div>游戏</div><div>当期UP</div><div>更新时间</div></div>';
     list.forEach((g, i)=>{
       const rkCls = i === 0 ? 'n1' : (i === 1 ? 'n2' : (i === 2 ? 'n3' : ''));
       html += '<div class="tr rank-tr row" data-id="'+esc(g.id)+'" style="--d:'+Math.min(i,14)+'">'+
         '<div class="c-rk"><span class="rkno '+rkCls+'">'+g[f]+'</span></div>'+
         '<div class="c-gm"><div class="gm">'+avatarHtml(g)+
-          '<div class="gmeta"><a class="gname" href="#/game/'+esc(g.id)+'" title="查看排名趋势"><span class="nm">'+esc(g.name)+'</span>'+gameTag(g)+'</a>'+upInlineHtml(g)+'</div></div></div>'+
+          '<div class="gmeta"><a class="gname" href="#/game/'+esc(g.id)+'" title="查看排名趋势"><span class="nm">'+esc(g.name)+'</span>'+gameTag(g)+'</a></div></div></div>'+
+        '<div class="c-up">'+upColHtml(g)+'</div>'+
         '<div class="c-upd">'+updateHtml(g)+'</div>'+
       '</div>';
     });
@@ -780,10 +790,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       rows += '<div class="tr rank-tr skel-row">'+
         '<div class="c-rk"><span class="skel skel-rk"></span></div>'+
         '<div class="c-gm"><div class="gm"><span class="skel skel-av"></span><span class="skel skel-name" style="width:'+w+'px"></span></div></div>'+
+        '<div class="c-up"><span class="skel skel-up"></span></div>'+
         '<div class="c-upd"><div class="skel-upd"><span class="skel skel-date"></span><span class="skel skel-chip"></span></div></div>'+
       '</div>';
     }
-    return '<div class="table"><div class="tr rank-tr thead"><div>排名</div><div>游戏</div><div>更新时间</div></div>'+rows+'</div>';
+    return '<div class="table"><div class="tr rank-tr thead"><div>排名</div><div>游戏</div><div>当期UP</div><div>更新时间</div></div>'+rows+'</div>';
   }
   function renderChartSkeleton(){
     let gl = '';
