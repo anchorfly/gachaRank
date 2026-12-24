@@ -89,7 +89,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     background:var(--surface);
     box-shadow:var(--shadow)}
   .tr{display:grid;column-gap:14px;align-items:center}
-  .rank-tr{grid-template-columns:64px minmax(0,1fr) minmax(150px,200px) 112px}
+  .rank-tr{grid-template-columns:64px minmax(0,1fr) minmax(170px,230px) 112px}
   .thead{height:46px;padding:0 22px;font-size:11px;font-weight:700;letter-spacing:.16em;color:#8e8778;
     border-bottom:1px solid var(--line);background:linear-gradient(180deg,#fbf9f4,#f8f5ee)}
   .thead>div:first-child{text-align:center}
@@ -118,9 +118,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   .gm{display:flex;align-items:center;gap:14px;min-width:0}
   .gmeta{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
   .c-up{display:flex;align-items:center;min-width:0}
-  .cup{display:flex;align-items:center;gap:8px;min-width:0;max-width:100%;line-height:1}
-  .cup-ic{width:28px;height:28px;border-radius:8px;object-fit:cover;flex:none;background:#fff;box-shadow:0 0 0 1px rgba(20,24,31,.08)}
-  .cup-nm{font-size:13px;font-weight:700;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .cup{display:flex;align-items:center;gap:10px;min-width:0;max-width:100%;line-height:1}
+  .cup-ic{width:40px;height:40px;border-radius:11px;object-fit:cover;flex:none;background:#fff;box-shadow:0 0 0 1px rgba(20,24,31,.08)}
+  .cup-nm{font-size:14.5px;font-weight:700;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
   .cup-none{font-size:13px;color:var(--muted)}
   .av{position:relative;flex:none;width:44px;height:44px;border-radius:13px;overflow:hidden;
     box-shadow:0 0 0 1px rgba(20,24,31,.08), 0 8px 18px -10px rgba(20,24,31,.38);
@@ -189,7 +189,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   .stat.updated{background:#fff7f2;border-color:#f6d7c6}
   .stat.up{gap:7px}
   .stat.up .up-char{display:inline-flex;align-items:center;gap:6px;min-width:0}
-  .stat.up .up-ic{width:24px;height:24px;border-radius:7px;object-fit:cover;flex:none;background:#fff;box-shadow:0 0 0 1px rgba(20,24,31,.08)}
+  .stat.up .up-ic{width:34px;height:34px;border-radius:10px;object-fit:cover;flex:none;background:#fff;box-shadow:0 0 0 1px rgba(20,24,31,.08)}
   .stat .sl{font-weight:600;letter-spacing:.02em}
   .stat strong{font-size:15px;color:#1f2430;font-weight:750;font-variant-numeric:tabular-nums}
   .stat .rk{color:#c2410c}
@@ -337,8 +337,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     .rank-tr .c-upd{grid-area:upd;align-items:flex-end}
     .cup{gap:6px}
     .cup::before{content:"当期UP";flex:none;font-size:10px;font-weight:700;color:#c2410c;background:#fff7f2;border:1px solid #f6d7c6;border-radius:999px;padding:2px 5px;line-height:1;letter-spacing:.02em}
-    .cup-ic{width:20px;height:20px;border-radius:6px}
-    .cup-nm{font-size:11.5px}
+    .cup-ic{width:26px;height:26px;border-radius:8px}
+    .cup-nm{font-size:12.5px}
     .cup-none{display:none}
     .skel-up{max-width:92px;height:18px;border-radius:6px}
     .rkno{min-width:36px;height:34px;font-size:14.5px;border-radius:10px;padding:0 6px}
@@ -757,14 +757,14 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const up = currentUp(g.id);
     if (!up) return '<span class="cup-none">—</span>';
     return '<div class="cup" title="当期UP '+esc(up.name)+'">'+
-      '<img class="cup-ic" src="up/'+esc(up.icon)+'" alt="" width="28" height="28" loading="eager" decoding="async" onerror="this.remove()">'+
+      '<img class="cup-ic" src="up/'+esc(up.icon)+'" alt="" width="40" height="40" loading="eager" decoding="async" onerror="this.remove()">'+
       '<span class="cup-nm">'+esc(up.name)+'</span></div>';
   }
   function upStatHtml(g){
     const up = currentUp(g.id);
     if (!up) return '';
     return '<span class="stat updated up"><span class="sl">当期UP</span><span class="up-char">'+
-      '<img class="up-ic" src="up/'+esc(up.icon)+'" alt="" width="24" height="24" onerror="this.remove()">'+
+      '<img class="up-ic" src="up/'+esc(up.icon)+'" alt="" width="34" height="34" onerror="this.remove()">'+
       '<strong>'+esc(up.name)+'</strong></span></span>';
   }
   function gameTag(g){ return /^云/.test(g.name) ? '<span class="tag">云</span>' : ''; }
