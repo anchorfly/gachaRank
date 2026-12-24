@@ -660,14 +660,20 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         if (freeAt(r, it.x, it.w)){ chosen = r; break; }
       }
       if (chosen < 0){
-        for (let r = 0; r < maxRows && chosen < 0; r++){
-          const cands = [it.x, minX, it.maxLeft];
-          rows[r].forEach(iv=>{ cands.push(iv.x + iv.w + 6); cands.push(iv.x - 6 - it.w); });
+        let best = null;
+        for (let r = 0; r < maxRows; r++){
+          const cands = [];
+          for (let k = 1; k <= 3; k++){ cands.push(it.x + k*(it.w+8)/2, it.x - k*(it.w+8)/2, it.x + k*(it.w+8), it.x - k*(it.w+8)); }
           for (const c of cands){
             const xx = Math.max(minX, Math.min(it.maxLeft, c));
-            if (freeAt(r, xx, it.w)){ chosen = r; cx = xx; break; }
+            if (freeAt(r, xx, it.w)){
+              const dd = Math.abs(xx - it.x);
+              if (!best || dd < best.d){ best = {r: r, x: xx, d: dd}; }
+              break;
+            }
           }
         }
+        if (best){ chosen = best.r; cx = best.x; }
       }
       if (chosen < 0) return;
       rows[chosen].push({x: cx, w: it.w});
@@ -1277,7 +1283,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         ud.forEach(ds=>{ if (ds && dateMap.has(ds)) us.add(ds); });
       });
       if (!us.size && (gNow.update_date || gNow.version) && dateMap.has(gNow.update_date || gNow.version)) us.add(gNow.update_date || gNow.version);
-      if (us.size > 22) meta.mt = Math.max(meta.mt, 60 + (Math.ceil(us.size / 10) - 1) * 28);
+      if (us.size > 22) meta.mt = Math.max(meta.mt, 60 + (Math.ceil(us.size / 8) - 1) * 28);
     }
     const showUpdText = meta.showUpdText;
     const narrow = W < 320;
@@ -1499,10 +1505,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const meta = chartRangeMeta(dt);
     if (meta.yearLike){
       const us = new Set();
+      const dateSet = new Set(pts.map(p=>fmtFullDate(p.ts)));
       const ud = Array.isArray(d.update_dates) ? d.update_dates : (Array.isArray(d.versions) ? d.versions.map(v=>v && v.date) : []);
-      ud.forEach(ds=>{ if (ds && dateIdx.has(ds)) us.add(ds); });
-      if (!us.size && (gNow.update_date || gNow.version) && dateIdx.has(gNow.update_date || gNow.version)) us.add(gNow.update_date || gNow.version);
-      if (us.size > 22) meta.mt = Math.max(meta.mt, 60 + (Math.ceil(us.size / 10) - 1) * 28);
+      ud.forEach(ds=>{ if (ds && dateSet.has(ds)) us.add(ds); });
+      if (!us.size && (gNow.update_date || gNow.version) && dateSet.has(gNow.update_date || gNow.version)) us.add(gNow.update_date || gNow.version);
+      if (us.size > 22) meta.mt = Math.max(meta.mt, 60 + (Math.ceil(us.size / 8) - 1) * 28);
     }
     const showUpdText = meta.showUpdText;
     const narrow = W < 320;
