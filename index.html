@@ -29,7 +29,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     --ease:cubic-bezier(.22,.8,.3,1);
     --shadow:0 28px 64px -36px rgba(20,24,31,.34), 0 2px 8px rgba(20,24,31,.04);
     --shadow-sm:0 10px 24px -16px rgba(20,24,31,.3);
-    --chart-h:clamp(560px, 66vh, 800px);
+    --chart-h:clamp(580px, 74vh, 940px);
   }
   *{box-sizing:border-box}
   html{-webkit-text-size-adjust:100%;scrollbar-color:#d7d0c1 transparent}
@@ -131,8 +131,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   .row:hover .av{transform:scale(1.06) rotate(-2deg);box-shadow:0 0 0 1px rgba(20,24,31,.1), 0 12px 22px -10px rgba(20,24,31,.42)}
   .av .fb{position:absolute;inset:0;display:grid;place-items:center;font-weight:800;font-size:17px;color:#14181f}
   .av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
-  .av.big{width:88px;height:88px;border-radius:24px;box-shadow:0 0 0 1px rgba(20,24,31,.08), 0 18px 34px -18px rgba(20,24,31,.42)}
-  .av.big .fb{font-size:32px}
+  .av.big{width:76px;height:76px;border-radius:21px;box-shadow:0 0 0 1px rgba(20,24,31,.08), 0 18px 34px -18px rgba(20,24,31,.42)}
+  .av.big .fb{font-size:28px}
   .gname{display:flex;align-items:center;gap:7px;font-size:15.5px;font-weight:700;color:var(--ink);
     text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color .16s}
   .gname:hover{color:var(--accent)}
@@ -167,8 +167,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   .empty b{display:block;font-size:18px;color:var(--ink);margin-bottom:6px}
 
   /* ===== 游戏详情 ===== */
-  .detail{padding-top:8px}
-  .dtop{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 2px 16px}
+  .detail{padding-top:2px}
+  .dtop{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 2px 10px}
   .dtop .back{margin:0}
   .dtop .seg button{padding:7px 13px;font-size:12.5px}
   .back{display:inline-flex;align-items:center;gap:6px;color:#5f5a4f;font-size:13px;font-weight:600;text-decoration:none;
@@ -176,28 +176,28 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     box-shadow:var(--shadow-sm);
     transition:color .18s var(--ease),border-color .18s var(--ease),background .18s var(--ease),transform .18s var(--ease)}
   .back:hover{color:var(--accent);border-color:#f1b69c;background:var(--accent-soft);transform:translateX(-2px)}
-  .dcard{position:relative;border:1px solid var(--line);border-radius:30px;padding:28px 30px 24px;
+  .dcard{position:relative;border:1px solid var(--line);border-radius:30px;padding:12px 30px 12px;
     background:
       radial-gradient(520px 220px at 4% -20%, rgba(244,81,30,.10), transparent 68%),
       radial-gradient(500px 220px at 100% 0%, rgba(37,99,235,.07), transparent 70%),
       var(--surface);
     box-shadow:var(--shadow);overflow:hidden}
-  .dhead{display:flex;gap:22px;align-items:center}
+  .dhead{display:flex;gap:18px;align-items:center}
   .dinfo{flex:1;min-width:0}
-  .dname{font-size:30px;font-weight:800;display:flex;align-items:center;gap:10px;line-height:1.2;letter-spacing:-.02em;color:var(--ink)}
+  .dname{font-size:26px;font-weight:800;display:flex;align-items:center;gap:10px;line-height:1.2;letter-spacing:-.02em;color:var(--ink)}
   .dsub{font-size:13px;color:var(--muted);margin-top:4px}
-  .dstats{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:14px}
-  .stat{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;
+  .dstats{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin-top:7px}
+  .stat{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:12px;
     background:#f7f4ec;border:1px solid #ebe5d8;font-size:12px;color:#736c5d;white-space:nowrap}
   .stat.updated{background:#fff7f2;border-color:#f6d7c6}
-  .stat.up{gap:7px}
+  .stat.up{gap:6px}
   .stat.up .up-char{display:inline-flex;align-items:center;gap:6px;min-width:0}
-  .stat.up .up-ic{width:34px;height:34px;border-radius:10px;object-fit:cover;flex:none;background:#fff;box-shadow:0 0 0 1px rgba(20,24,31,.08)}
+  .stat.up .up-ic{width:28px;height:28px;border-radius:8px;object-fit:cover;flex:none;background:#fff;box-shadow:0 0 0 1px rgba(20,24,31,.08)}
   .stat .sl{font-weight:600;letter-spacing:.02em}
-  .stat strong{font-size:15px;color:#1f2430;font-weight:750;font-variant-numeric:tabular-nums}
+  .stat strong{font-size:14px;color:#1f2430;font-weight:750;font-variant-numeric:tabular-nums}
   .stat .rk{color:#c2410c}
   .stat .u-aged{border:0;background:transparent;padding:0;font-size:12px}
-  .dctl{display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px;margin:20px 0 14px;padding-top:18px;border-top:1px solid var(--line-soft)}
+  .dctl{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin:8px 0 10px;padding-top:10px;border-top:1px solid var(--line-soft)}
   .chips{display:inline-flex;flex-wrap:wrap;gap:4px;padding:4px;border-radius:20px;background:#f1ece2;border:1px solid #e7e0d2}
   .chip{border:0;background:transparent;color:#696255;font-size:12.5px;font-weight:600;
     padding:7px 16px;border-radius:999px;cursor:pointer;font-family:inherit;transition:all .18s var(--ease);white-space:nowrap}
@@ -329,7 +329,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     .wrap{padding:0 16px 52px}
   }
   @media (max-width:900px){
-    :root{--chart-h:clamp(480px, 62vh, 620px)}
+    :root{--chart-h:clamp(520px, 68vh, 720px)}
     .wrap{padding:0 12px 44px}
     .controls{position:static;background:none;backdrop-filter:none;padding:12px 0 10px}
     .controls::before{display:none}
@@ -356,19 +356,19 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     .av .fb{font-size:16px}
     .gname{font-size:14px}
     .u-date{font-size:13.5px}
-    .dhead{flex-wrap:wrap;gap:16px}
-    .dname{font-size:24px}
-    .av.big{width:68px;height:68px;border-radius:19px}
-    .av.big .fb{font-size:26px}
-    .dcard{padding:20px 18px 16px;border-radius:24px}
+    .dhead{flex-wrap:wrap;gap:14px}
+    .dname{font-size:22px}
+    .av.big{width:58px;height:58px;border-radius:16px}
+    .av.big .fb{font-size:22px}
+    .dcard{padding:12px 16px 12px;border-radius:24px}
     .back{margin-bottom:14px}
     .chartbox{border-radius:20px;padding:4px 2px 2px}
   }
   @media (max-width:560px){
     .wrap{padding:0 8px 36px}
-    .dname{font-size:21px}
-    .dcard{padding:16px 14px 12px;border-radius:20px}
-    .dctl{margin:14px 0 10px;padding-top:14px}
+    .dname{font-size:20px}
+    .dcard{padding:12px 12px 10px;border-radius:20px}
+    .dctl{margin:8px 0 8px;padding-top:8px}
     .chip{padding:6px 12px;font-size:12px}
     .stat{padding:7px 10px;font-size:12px;gap:6px}
     .stat strong{font-size:13.5px}
@@ -549,13 +549,12 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     .gname{font-size:13px;gap:5px}
     .u-date{font-size:12.5px}
     .u-aged{font-size:10.5px;padding:2px 6px;gap:4px}
-    .dcard{padding:14px 12px 10px}
-    .dhead{gap:12px}
-    .av.big{width:60px;height:60px;border-radius:17px}
-    .av.big .fb{font-size:23px}
+    .dcard{padding:12px 10px 9px}
+    .dhead{gap:10px}
+    .av.big{width:54px;height:54px;border-radius:15px}
     .dname{font-size:19px;flex-wrap:wrap;overflow-wrap:anywhere}
     .dsub{font-size:12px}
-    .dstats{gap:6px;margin-top:12px}
+    .dstats{gap:6px;margin-top:6px}
     .stat{padding:6px 8px;font-size:11.5px;gap:5px}
     .stat strong{font-size:12.5px}
     .stat .u-aged{font-size:11px}
