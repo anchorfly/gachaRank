@@ -636,7 +636,6 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function upAsset(name){
     const n = encodeURIComponent(name || '');
     if (!n) return '';
-    if (location.hostname && location.hostname.indexOf('onrender.com') >= 0) return UP_PAGES_BASE + n;
     return 'up/' + n;
   }
   function upImgError(el){
@@ -647,6 +646,18 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (step < urls.length && urls[step] !== el.src){
       el.dataset.fb = String(step + 1);
       el.src = urls[step];
+    } else {
+      el.remove();
+    }
+  }
+  function upSvgImgError(el){
+    if (!el) return;
+    const ic = el.getAttribute('data-ic') || '';
+    const step = parseInt(el.getAttribute('data-fb') || '0', 10);
+    const urls = [UP_PAGES_BASE + encodeURIComponent(ic), UP_CDN_BASE + encodeURIComponent(ic), 'up/' + encodeURIComponent(ic)];
+    if (step < urls.length && urls[step] !== el.getAttribute('href')){
+      el.setAttribute('data-fb', String(step + 1));
+      el.setAttribute('href', urls[step]);
     } else {
       el.remove();
     }
@@ -751,7 +762,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       if (it.up){
         let inner = '';
         if (it.hasIcon){
-          inner += '<image href="'+esc(upAsset(it.up.icon))+'" x="'+cx.toFixed(1)+'" y="'+(cy-ic/2).toFixed(1)+'" width="'+ic+'" height="'+ic+'" preserveAspectRatio="xMidYMid slice"></image>';
+          inner += '<image href="'+esc(upAsset(it.up.icon))+'" data-ic="'+esc(it.up.icon)+'" onerror="upSvgImgError(this)" x="'+cx.toFixed(1)+'" y="'+(cy-ic/2).toFixed(1)+'" width="'+ic+'" height="'+ic+'" preserveAspectRatio="xMidYMid slice"></image>';
         }
         const tx = cx + (it.hasIcon ? ic + gap : 0);
         inner += '<text class="updlab updname" x="'+tx.toFixed(1)+'" y="'+(cy+4.8).toFixed(1)+'" text-anchor="start">'+esc(it.up.name)+'</text>';
