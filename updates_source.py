@@ -254,8 +254,6 @@ def _officialish(p, name):
     if a == name:
         return True
     # 少数官方运营/社区账号没有认证标识，但长期发布官方模板公告
-    if name == '恋与深空' and a == '米拉尔沃斯':
-        return True
     if name == '火环' and a in ('阿尔法', '黄金鸮商会'):
         return True
     if name == '物华弥新' and a == '桃不掉了':
