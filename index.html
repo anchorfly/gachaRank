@@ -1499,11 +1499,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const meta = chartRangeMeta(dt);
     if (meta.yearLike){
       const us = new Set();
-      entries.forEach(e=>{
-        const cd = byCountry[e.code] || {};
-        const ud = Array.isArray(cd.update_dates) ? cd.update_dates : (Array.isArray(cd.versions) ? cd.versions.map(v=>v && v.date) : []);
-        ud.forEach(ds=>{ if (ds && dateMap.has(ds)) us.add(ds); });
-      });
+      const ud = Array.isArray(d.update_dates) ? d.update_dates : (Array.isArray(d.versions) ? d.versions.map(v=>v && v.date) : []);
+      ud.forEach(ds=>{ if (ds && dateMap.has(ds)) us.add(ds); });
       if (!us.size && (gNow.update_date || gNow.version) && dateMap.has(gNow.update_date || gNow.version)) us.add(gNow.update_date || gNow.version);
       if (us.size > 22) meta.mt = Math.max(meta.mt, 60 + (Math.ceil(us.size / 10) - 1) * 28);
     }
