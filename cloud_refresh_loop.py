@@ -61,20 +61,25 @@ def data_rank_sig(data):
 
 
 def fetch_current_signature():
-    """读取 Render 当前线上快照的榜单指纹，作为本次任务的初始基准。"""
+    """读取 Render 当前线上快照的榜单指纹和数值缓存，作为本次任务的初始基准。"""
     base = (os.environ.get('RENDER_BASE_URL') or 'https://gacharank.onrender.com').rstrip('/')
+    cache = {}
     try:
         r = requests.get(base + '/live/data.json?ts=%d' % int(time.time()), timeout=(5, 20))
         if r.status_code == 200:
-            sig = data_rank_sig(r.json())
+            d = r.json()
+            sig = data_rank_sig(d)
+            for country, cobj in (d.get('countries') or {}).items():
+                for g in (cobj or {}).get('games') or []:
+                    cache[(country, str(g.get('id')))] = g.get('rank') or []
             if sig:
-                return sig
+                return sig, cache
     except Exception:
         pass
-    return ''
+    return '', cache
 
 
-def probe_rank_signature():
+def probe_rank_signature(cache):
     """只抓 149 个轻量榜单请求并计算数值指纹，不抓趋势也不构建。"""
     import serve
     items = []
@@ -115,12 +120,13 @@ def probe_rank_signature():
                     bad += 1
                     if not first_err:
                         first_err = str((r or {}).get('msg') or ('code=%s' % (r or {}).get('code')))[:120]
-                    vals = None
+                    vals = cache.get((country, aid), [])
                 else:
                     ok += 1
+                    cache[(country, aid)] = vals
             arr.append([aid, vals])
         countries[country] = arr
-    if bad or ok < max(1, int(len(items) * 0.9)):
+    if is_rate_limit(first_err) or bad > max(1, len(items) // 10) or ok < max(1, int(len(items) * 0.9)):
         return '', 'rank incomplete ok=%d bad=%d need=%d err=%s' % (ok, bad, len(items), first_err)
     rows = [[country, countries[country]] for country in sorted(countries.keys())]
     sig = hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
@@ -176,13 +182,13 @@ def main():
     start = time.monotonic()
     deadline = start + minutes * 60
     cycles = 0
-    last_sig = fetch_current_signature()
+    last_sig, probe_cache = fetch_current_signature()
     log('watch start max_minutes=%s probe_seconds=%s max_cycles=%s base_sig=%s now=%s' % (
         minutes, interval, max_cycles, (last_sig[:12] if last_sig else '-'), now_bj().strftime('%Y-%m-%d %H:%M:%S')))
 
     while time.monotonic() < deadline and cycles < max_cycles:
         probe_start = time.time()
-        sig, err = probe_rank_signature()
+        sig, err = probe_rank_signature(probe_cache)
         if not sig:
             log('probe failed err=%s' % err)
             cool = 31 * 60 if is_rate_limit(err) else interval
