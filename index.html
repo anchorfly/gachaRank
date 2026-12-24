@@ -1269,6 +1269,16 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const W = Math.max(220, Math.floor(box.clientWidth || 900));
     const H = Math.max(360, Math.round(box.getBoundingClientRect().height || (W < 560 ? 500 : 680)));
     const meta = chartRangeMeta(dt);
+    if (meta.yearLike){
+      const us = new Set();
+      entries.forEach(e=>{
+        const cd = byCountry[e.code] || {};
+        const ud = Array.isArray(cd.update_dates) ? cd.update_dates : (Array.isArray(cd.versions) ? cd.versions.map(v=>v && v.date) : []);
+        ud.forEach(ds=>{ if (ds && dateMap.has(ds)) us.add(ds); });
+      });
+      if (!us.size && (gNow.update_date || gNow.version) && dateMap.has(gNow.update_date || gNow.version)) us.add(gNow.update_date || gNow.version);
+      if (us.size > 22) meta.mt = Math.max(meta.mt, 60 + (Math.ceil(us.size / 10) - 1) * 28);
+    }
     const showUpdText = meta.showUpdText;
     const narrow = W < 320;
     const ml = narrow ? 42 : 58, mr = narrow ? 18 : 30, mb = 42;
@@ -1487,6 +1497,16 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const W = Math.max(220, Math.floor(box.clientWidth || 900));
     const H = Math.max(360, Math.round(box.getBoundingClientRect().height || (W < 560 ? 500 : 680)));
     const meta = chartRangeMeta(dt);
+    if (meta.yearLike){
+      const us = new Set();
+      entries.forEach(e=>{
+        const cd = byCountry[e.code] || {};
+        const ud = Array.isArray(cd.update_dates) ? cd.update_dates : (Array.isArray(cd.versions) ? cd.versions.map(v=>v && v.date) : []);
+        ud.forEach(ds=>{ if (ds && dateMap.has(ds)) us.add(ds); });
+      });
+      if (!us.size && (gNow.update_date || gNow.version) && dateMap.has(gNow.update_date || gNow.version)) us.add(gNow.update_date || gNow.version);
+      if (us.size > 22) meta.mt = Math.max(meta.mt, 60 + (Math.ceil(us.size / 10) - 1) * 28);
+    }
     const showUpdText = meta.showUpdText;
     const narrow = W < 320;
     const ml = narrow ? 42 : 58, mr = narrow ? 18 : 30, mb = 42;
