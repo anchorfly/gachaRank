@@ -88,6 +88,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   .table{position:relative;max-width:780px;margin:0 auto;border:1px solid var(--line);border-radius:24px;overflow:hidden;
     background:var(--surface);
     box-shadow:var(--shadow)}
+  .sub-title{max-width:780px;margin:26px auto 10px;padding:0 6px;font-size:13px;font-weight:700;letter-spacing:.12em;color:#8e8778}
+  .table-off{background:var(--surface-2)}
   .tr{display:grid;column-gap:14px;align-items:center}
   .rank-tr{grid-template-columns:64px minmax(0,1fr) minmax(170px,230px) 112px}
   .thead{height:46px;padding:0 22px;font-size:11px;font-weight:700;letter-spacing:.16em;color:#8e8778;
@@ -114,6 +116,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     box-shadow:0 10px 20px -10px rgba(20,24,31,.55)}
   .rkno.n2{background:#e9e3d6;color:#2d281f;border-color:#ddd5c4}
   .rkno.n3{background:#f6d8c5;color:#7a3417;border-color:#edc4aa}
+  .rkno.rkno-none{color:#b8b0a0;font-size:14px;font-weight:700}
 
   .gm{display:flex;align-items:center;gap:14px;min-width:0}
   .gmeta{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
@@ -326,6 +329,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     .controls{position:static;background:none;backdrop-filter:none;padding:12px 0 10px}
     .controls::before{display:none}
     .rank-tr.thead{display:none}
+    .sub-title{margin:22px auto 9px;padding:0 4px}
     .row{height:auto;padding:13px 14px}
     .skel-row{height:auto;padding:13px 14px}
     .rank-tr{grid-template-columns:40px minmax(0,1fr) auto;column-gap:10px;row-gap:3px;
@@ -769,26 +773,47 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function gameTag(g){ return /^云/.test(g.name) ? '<span class="tag">云</span>' : ''; }
 
   /* ===== 列表视图 ===== */
+  function unrankedList(chart){
+    const f = rankField(chart || state.chart);
+    return curDev().list.filter(g=> g[f] == null);
+  }
   function renderListView(){
-    let list = rankList(state.chart).filter(matchQ);
     const f = rankField(state.chart);
+    const all = curDev().list.filter(matchQ);
+    const list = all.filter(g=> g[f] != null).sort((a,b)=> a[f] - b[f] || a.name.localeCompare(b.name,'zh-Hans-CN'));
+    const offList = all.filter(g=> g[f] == null);
     let html = '';
-    if (!list.length){
-      html += '<div class="table"><div class="empty"><b>没有匹配的游戏</b>试试切换榜单</div></div>';
-      return html;
+    if (!list.length && !offList.length){
+      return '<div class="table"><div class="empty"><b>没有匹配的游戏</b>试试切换榜单</div></div>';
     }
-    html += '<div class="table"><div class="tr rank-tr thead"><div>排名</div><div>游戏</div><div>当期UP</div><div>更新时间</div></div>';
-    list.forEach((g, i)=>{
-      const rkCls = i === 0 ? 'n1' : (i === 1 ? 'n2' : (i === 2 ? 'n3' : ''));
-      html += '<div class="tr rank-tr row" data-id="'+esc(g.id)+'" style="--d:'+Math.min(i,14)+'">'+
-        '<div class="c-rk"><span class="rkno '+rkCls+'">'+g[f]+'</span></div>'+
-        '<div class="c-gm"><div class="gm">'+avatarHtml(g)+
-          '<div class="gmeta"><a class="gname" href="#/game/'+esc(g.id)+'" title="查看排名趋势"><span class="nm">'+esc(g.name)+'</span>'+gameTag(g)+'</a></div></div></div>'+
-        '<div class="c-up">'+upColHtml(g)+'</div>'+
-        '<div class="c-upd">'+updateHtml(g)+'</div>'+
-      '</div>';
-    });
-    html += '</div>';
+    if (list.length){
+      html += '<div class="table"><div class="tr rank-tr thead"><div>排名</div><div>游戏</div><div>当期UP</div><div>更新时间</div></div>';
+      list.forEach((g, i)=>{
+        const rkCls = i === 0 ? 'n1' : (i === 1 ? 'n2' : (i === 2 ? 'n3' : ''));
+        html += '<div class="tr rank-tr row" data-id="'+esc(g.id)+'" style="--d:'+Math.min(i,14)+'">'+
+          '<div class="c-rk"><span class="rkno '+rkCls+'">'+g[f]+'</span></div>'+
+          '<div class="c-gm"><div class="gm">'+avatarHtml(g)+
+            '<div class="gmeta"><a class="gname" href="#/game/'+esc(g.id)+'" title="查看排名趋势"><span class="nm">'+esc(g.name)+'</span>'+gameTag(g)+'</a></div></div></div>'+
+          '<div class="c-up">'+upColHtml(g)+'</div>'+
+          '<div class="c-upd">'+updateHtml(g)+'</div>'+
+        '</div>';
+      });
+      html += '</div>';
+    }
+    if (offList.length){
+      html += '<div class="sub-title">未上榜</div>';
+      html += '<div class="table table-off"><div class="tr rank-tr thead"><div>排名</div><div>游戏</div><div>当期UP</div><div>更新时间</div></div>';
+      offList.forEach((g, i)=>{
+        html += '<div class="tr rank-tr row row-off" data-id="'+esc(g.id)+'" style="--d:'+Math.min(i,14)+'">'+
+          '<div class="c-rk"><span class="rkno rkno-none">—</span></div>'+
+          '<div class="c-gm"><div class="gm">'+avatarHtml(g)+
+            '<div class="gmeta"><a class="gname" href="#/game/'+esc(g.id)+'" title="查看排名趋势"><span class="nm">'+esc(g.name)+'</span>'+gameTag(g)+'</a></div></div></div>'+
+          '<div class="c-up">'+upColHtml(g)+'</div>'+
+          '<div class="c-upd">'+updateHtml(g)+'</div>'+
+        '</div>';
+      });
+      html += '</div>';
+    }
     return html;
   }
   function renderListSkeleton(){
