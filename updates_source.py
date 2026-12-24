@@ -25,6 +25,7 @@ UPDATES_FILE = os.path.join(BASE, 'updates_cache.json')
 MAP_FILE = os.path.join(BASE, 'taptap_map.json')
 VERSIONS_FILE = os.path.join(BASE, 'versions_cache.json')
 GAMES_FILE = os.path.join(BASE, 'games.json')
+UP_TIMELINE_FILE = os.path.join(BASE, 'up_timeline.json')
 
 TTL = 12 * 3600
 TT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
@@ -44,6 +45,73 @@ _LOCK = threading.Lock()
 _REFRESHING = False
 _CACHE = None
 _CACHE_TS = 0.0
+_UP_TIMELINES = None
+
+
+def _read_up_timelines():
+    global _UP_TIMELINES
+    if _UP_TIMELINES is None:
+        try:
+            raw = json.load(open(UP_TIMELINE_FILE, encoding='utf-8'))
+            _UP_TIMELINES = raw if isinstance(raw, dict) else {}
+        except Exception:
+            _UP_TIMELINES = {}
+    return _UP_TIMELINES
+
+
+def _up_change_dates(aid):
+    """返回某游戏真实换 UP / 开新卡池的日期列表，没有时间线的游戏返回空。"""
+    timelines = _read_up_timelines()
+    gid = ALIAS_APPID.get(str(aid), str(aid))
+    arr = timelines.get(gid) or []
+    out = []
+    for it in arr:
+        if isinstance(it, (list, tuple)) and len(it) >= 2 and it[0]:
+            out.append((str(it[0]), str(it[1])))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def _filter_by_up_timeline(aid, info):
+    """主流游戏只把真正有新 UP 的日期算作更新节点。
+    时间线覆盖范围内的维护、闪断、修复公告日一律剔除；
+    没有 UP 时间线的游戏保持原逻辑。"""
+    if not isinstance(info, dict):
+        return info
+    changes = _up_change_dates(aid)
+    if not changes:
+        return info
+    start = changes[0][0]
+    known = {d for d, _ in changes}
+    arr = []
+    have = set()
+    for x in (info.get('dates') or []):
+        ds = str(x.get('date') or '')
+        if not ds:
+            continue
+        if ds < start:
+            arr.append(dict(x))
+            have.add(ds)
+        elif ds in known:
+            arr.append(dict(x))
+            have.add(ds)
+    for ds, name in changes:
+        if ds not in have:
+            arr.append({'date': ds, 'title': '新UP ' + name, 'ct': 0, 'source': 'up'})
+            have.add(ds)
+    arr.sort(key=lambda x: x.get('date') or '')
+    out = dict(info)
+    out['dates'] = arr
+    if arr:
+        latest = arr[-1]
+        out['latest'] = latest.get('date') or ''
+        out['latest_source'] = latest.get('source') or ''
+        out['latest_title'] = latest.get('title') or ''
+    else:
+        out['latest'] = ''
+        out['latest_source'] = ''
+        out['latest_title'] = ''
+    return out
 
 
 # ---------------- 缓存读写 / 对外接口 ----------------
@@ -101,7 +169,8 @@ def _refresh_worker(games):
 def get_update(appid):
     if _CACHE is None:
         _load_cache()
-    return (_CACHE or {}).get(str(appid))
+    info = (_CACHE or {}).get(str(appid))
+    return _filter_by_up_timeline(appid, info) if info else info
 
 
 def get_update_dates(appid):
@@ -502,12 +571,13 @@ def _build_one(g, today, taptap_map, versions_cache):
                     names[ad] = {'date': ad, 'title': ('App Store 版本 ' + av).strip(), 'ct': 0, 'source': 'appstore'}
     arr = sorted(names.values(), key=lambda x: x['date'])
     latest = arr[-1]['date'] if arr else ''
-    return aid, {
+    info = {
         'latest': latest,
         'latest_source': arr[-1]['source'] if arr else '',
         'latest_title': arr[-1]['title'] if arr else '',
         'dates': arr,
     }
+    return aid, _filter_by_up_timeline(aid, info)
 
 
 def build_updates_cache(games=None):
