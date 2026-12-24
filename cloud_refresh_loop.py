@@ -60,6 +60,15 @@ def data_rank_sig(data):
     return hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
 
 
+def ping_render():
+    """顺手保活 Render 免费实例，避免长时间无请求休眠。"""
+    base = (os.environ.get('RENDER_BASE_URL') or 'https://gacharank.onrender.com').rstrip('/')
+    try:
+        requests.get(base + '/api/ping?ts=%d' % int(time.time()), timeout=(3, 10))
+    except Exception:
+        pass
+
+
 def fetch_current_signature():
     """读取 Render 当前线上快照的榜单指纹和数值缓存，作为本次任务的初始基准。"""
     base = (os.environ.get('RENDER_BASE_URL') or 'https://gacharank.onrender.com').rstrip('/')
@@ -187,6 +196,7 @@ def main():
         minutes, interval, max_cycles, (last_sig[:12] if last_sig else '-'), now_bj().strftime('%Y-%m-%d %H:%M:%S')))
 
     while time.monotonic() < deadline and cycles < max_cycles:
+        ping_render()
         probe_start = time.time()
         sig, err = probe_rank_signature(probe_cache)
         if not sig:
