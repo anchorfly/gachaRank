@@ -877,7 +877,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
-        self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
+        if not (extra and 'Cache-Control' in extra):
+            self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
         if extra:
             for k, v in extra.items():
                 self.send_header(k, v)
@@ -940,6 +941,19 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, buf, 'application/json; charset=utf-8')
             else:
                 self._send(302, b'', 'text/plain; charset=utf-8', {'Location': STATIC_DATA_BASE + rel})
+            return
+        if path.startswith('/up/'):
+            name = path[len('/up/'):]
+            if not re.match(r'^[0-9]+\.png$', name):
+                self._send(404, json.dumps({'ok': False, 'error': 'not found'}))
+                return
+            fp = os.path.join(BASE, 'up', name)
+            if not os.path.isfile(fp):
+                self._send(302, b'', 'text/plain; charset=utf-8', {'Location': STATIC_DATA_BASE + 'up/' + name})
+                return
+            with open(fp, 'rb') as f:
+                buf = f.read()
+            self._send(200, buf, 'image/png', {'Cache-Control': 'public, max-age=86400'})
             return
         if path == '/favicon.ico':
             self._send(204, b'')

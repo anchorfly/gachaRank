@@ -180,6 +180,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   .stat{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:12px;
     background:#f7f4ec;border:1px solid #ebe5d8;font-size:12px;color:#736c5d;white-space:nowrap}
   .stat.updated{background:#fff7f2;border-color:#f6d7c6}
+  .stat.up{gap:7px}
+  .stat.up .up-char{display:inline-flex;align-items:center;gap:6px;min-width:0}
+  .stat.up .up-ic{width:24px;height:24px;border-radius:7px;object-fit:cover;flex:none;background:#fff;box-shadow:0 0 0 1px rgba(20,24,31,.08)}
   .stat .sl{font-weight:600;letter-spacing:.02em}
   .stat strong{font-size:15px;color:#1f2430;font-weight:750;font-variant-numeric:tabular-nums}
   .stat .rk{color:#c2410c}
@@ -345,6 +348,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     .chip{padding:6px 12px;font-size:12px}
     .stat{padding:7px 10px;font-size:12px;gap:6px}
     .stat strong{font-size:13.5px}
+    .stat.up .up-char{gap:5px}
+    .stat.up .up-ic{width:20px;height:20px;border-radius:6px}
     .chart text.ax,.chart text.xl{font-size:11.5px}
     .chart text.ptlab{font-size:12.5px}
     .cmp-actions{margin-left:0}
@@ -521,6 +526,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     .dstats{gap:6px;margin-top:12px}
     .stat{padding:6px 8px;font-size:11.5px;gap:5px}
     .stat strong{font-size:12.5px}
+    .stat.up .up-ic{width:19px;height:19px;border-radius:6px}
     .stat .u-aged{font-size:11px}
     .chips{max-width:100%;gap:2px;padding:3px}
     .chip{padding:6px 8px;font-size:11.5px}
@@ -564,6 +570,24 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
 (function(){
   const COUNTRIES = [['cn','国服'],['jp','日服'],['kr','韩服'],['tw','台服'],['us','美服']];
   const COUNTRY_LABEL = Object.fromEntries(COUNTRIES);
+  const UP_CHARS = {
+    '1467190251': {name:'安娜丝塔夏', icon:'1467190251.png'},
+    '1523037824': {name:'艾莲', icon:'1523037824.png'},
+    '1606359076': {name:'挽昼', icon:'1606359076.png'},
+    '6450693428': {name:'安娜', icon:'6450693428.png'},
+    '1454663939': {name:'娜斯提', icon:'1454663939.png'},
+    '6753859465': {name:'洛茜', icon:'6753859465.png'},
+    '6514281568': {name:'妮夏', icon:'6514281568.png'},
+    '6447541184': {name:'玲纱（魔法）', icon:'6447541184.png'},
+    '6467825646': {name:'基里：眼花鲁道夫', icon:'6467825646.png'},
+    '1461695441': {name:'卡俄斯', icon:'1461695441.png'},
+    '1143402987': {name:'薇塔', icon:'1143402987.png'},
+    '1618911882': {name:'夏以昼', icon:'1618911882.png'},
+    '1611712418': {name:'爱丝琳', icon:'1611712418.png'},
+    '1170457573': {name:'诺曼底', icon:'1170457573.png'},
+    '1590274853': {name:'莉丝贝特', icon:'1590274853.png'},
+    '6754017631': {name:'源千代', icon:'6754017631.png'}
+  };
   const state = {
     data: null, d: null, cd: null, loading: false, error: null,
     device: 'iphone', chart: 'ios', country: 'cn', q: '',
@@ -581,6 +605,14 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function ageClass(d){ if (d == null) return 'stale'; if (d <= 7) return 'fresh'; if (d <= 30) return 'recent'; if (d <= 60) return 'warn'; return 'stale'; }
   function ageText(d){ if (d == null) return '无更新记录'; if (d <= 0) return '今天'; if (d === 1) return '昨天'; return d + '天前'; }
   function shortAge(d){ if (d == null) return ''; if (d <= 0) return '今天'; return d + '天前'; }
+  function upStatHtml(g){
+    const up = UP_CHARS[String(g.id)];
+    if (!up) return '<span class="stat updated"><span class="sl">最近更新</span><strong>'+esc(g.update_date || g.version || '—')+'</strong>'+
+      '<span class="u-aged '+ageClass(g.age)+'">'+ageText(g.age)+'</span></span>';
+    return '<span class="stat updated up"><span class="sl">当期UP</span><span class="up-char">'+
+      '<img class="up-ic" src="up/'+esc(up.icon)+'" alt="" width="24" height="24" onerror="this.remove()">'+
+      '<strong>'+esc(up.name)+'</strong></span></span>';
+  }
   function fmtMoney(v){ if (v == null || isNaN(v)) return '—'; return '$' + Math.round(v).toLocaleString('en-US'); }
   function fmtFullDate(ts){ const d = new Date(ts); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
   function fmtShortDate(ts){ const d = new Date(ts); return String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
@@ -982,8 +1014,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     }
     const rks = detailGameRanks(dt.id, dt.platform);
     const statsHtml = '<div class="dstats">'+
-      '<span class="stat updated"><span class="sl">最近更新</span><strong>'+esc(g.update_date || g.version || '—')+'</strong>'+
-      '<span class="u-aged '+ageClass(g.age)+'">'+ageText(g.age)+'</span></span>'+
+      upStatHtml(g)+
       '<span class="stat"><span class="sl">iOS 总榜</span><strong class="rk">'+(rks.ios!=null?'#'+rks.ios:'未上榜')+'</strong></span>'+
       '<span class="stat"><span class="sl">游戏总榜</span><strong class="rk">'+(rks.game!=null?'#'+rks.game:'未上榜')+'</strong></span>'+
       '</div>';

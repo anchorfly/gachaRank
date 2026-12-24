@@ -160,6 +160,9 @@ def main():
     with open(os.path.join(out_dir, 'index.html'), 'w', encoding='utf-8') as f:
         f.write(html2)
     open(os.path.join(out_dir, '.nojekyll'), 'w').write('')
+    up_src = os.path.join(BASE, 'up')
+    if os.path.isdir(up_src):
+        shutil.copytree(up_src, os.path.join(out_dir, 'up'), dirs_exist_ok=True)
     print('done ->', out_dir, flush=True)
 
 
