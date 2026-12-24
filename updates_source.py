@@ -59,11 +59,21 @@ def _read_up_timelines():
     return _UP_TIMELINES
 
 
-def _up_change_dates(aid):
+def _timeline_array(raw, country='cn'):
+    if isinstance(raw, dict):
+        arr = raw.get(country) if country else None
+        if not arr:
+            arr = raw.get('default') or raw.get('cn') or []
+        return arr if isinstance(arr, list) else []
+    return raw if isinstance(raw, list) else []
+
+
+def _up_change_dates(aid, country='cn'):
     """返回某游戏真实换 UP / 开新卡池的日期列表，没有时间线的游戏返回空。"""
     timelines = _read_up_timelines()
     gid = ALIAS_APPID.get(str(aid), str(aid))
-    arr = timelines.get(gid) or []
+    raw = timelines.get(gid) or []
+    arr = _timeline_array(raw, country)
     out = []
     for it in arr:
         if isinstance(it, (list, tuple)) and len(it) >= 2 and it[0]:
@@ -72,13 +82,13 @@ def _up_change_dates(aid):
     return out
 
 
-def _filter_by_up_timeline(aid, info):
+def _filter_by_up_timeline(aid, info, country='cn'):
     """主流游戏只输出人工核对时间线里的新 UP 节点。
     原始更新日期（维护、公告、复刻等）一律不再作为更新节点；
     没有 UP 时间线的游戏保持原逻辑。"""
     if not isinstance(info, dict):
         return info
-    changes = _up_change_dates(aid)
+    changes = _up_change_dates(aid, country)
     if not changes:
         return info
     arr = []
@@ -151,15 +161,15 @@ def _refresh_worker(games):
             _REFRESHING = False
 
 
-def get_update(appid):
+def get_update(appid, country='cn'):
     if _CACHE is None:
         _load_cache()
     info = (_CACHE or {}).get(str(appid))
-    return _filter_by_up_timeline(appid, info) if info else info
+    return _filter_by_up_timeline(appid, info, country) if info else info
 
 
-def get_update_dates(appid):
-    info = get_update(appid) or {}
+def get_update_dates(appid, country='cn'):
+    info = get_update(appid, country) or {}
     return [x.get('date') for x in (info.get('dates') or []) if x.get('date')]
 
 

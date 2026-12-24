@@ -306,7 +306,7 @@ class Store:
             for g in GAMES:
                 aid = g['id']
                 m = meta.get(aid) or {}
-                upd = UPDATES.get_update(aid) or {}
+                upd = UPDATES.get_update(aid, country) or {}
                 rid = appid_for(aid, country) or ''
                 cols, vals = None, None
                 for dev in DEVICES:
@@ -764,7 +764,7 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None):
     }[rng]
     sdate = today - timedelta(days=days_ago)
     edate = today
-    upd_info = UPDATES.get_update(gid_cn) or {}
+    upd_info = UPDATES.get_update(gid_cn, country) or {}
     base_out = {
         'ok': True, 'appid': appid or '', 'game_id': gid_cn, 'country': country, 'range': rng,
         'sdate': sdate.strftime('%Y-%m-%d'), 'edate': edate.strftime('%Y-%m-%d'),
