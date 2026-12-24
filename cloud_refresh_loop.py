@@ -1,15 +1,17 @@
 # -*- coding: utf-8 -*-
 """GitHub Actions 云端监视刷新循环。
 
-不再每分钟全量抓取：每隔约 5 分钟只用一次轻量 appinfo 请求探测七麦榜单快照时间
-（appRealTimeRanks.rank.time），只有快照时间变化时才执行一轮全量构建并上传 Render。
-任务分段存活期间持续监视，长时间无变化几乎不消耗请求量。
+不再高频全量抓取：每隔约 10 分钟探测一次所有跟踪游戏的榜单数值指纹，
+只有榜单数值真的发生变化时才执行一轮全量构建（含趋势）并上传 Render。
 """
+import hashlib
+import json
 import os
 import signal
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
 import requests
@@ -17,11 +19,6 @@ import requests
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 import refresh_once
-
-PROBE_APPS = (
-    ('1467190251', 'cn'),  # 原神
-    ('1523037824', 'cn'),  # 崩坏：星穹铁道
-)
 
 
 def env_int(name, default):
@@ -52,46 +49,82 @@ def last_refresh_log():
     return ''
 
 
-def fetch_current_snapshot():
-    """读取 Render 当前线上快照的七麦快照时间，作为本次任务的初始基准。"""
+def data_rank_sig(data):
+    cs = data.get('countries') if isinstance(data, dict) else None
+    if not isinstance(cs, dict) or not cs:
+        return ''
+    rows = []
+    for country in sorted(cs.keys()):
+        games = (cs.get(country) or {}).get('games') or []
+        rows.append([country, [[str(g.get('id')), g.get('rank')] for g in games]])
+    return hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
+
+
+def fetch_current_signature():
+    """读取 Render 当前线上快照的榜单指纹，作为本次任务的初始基准。"""
     base = (os.environ.get('RENDER_BASE_URL') or 'https://gacharank.onrender.com').rstrip('/')
     try:
-        r = requests.get(base + '/live/data.json?ts=%d' % int(time.time()), timeout=(5, 15))
+        r = requests.get(base + '/live/data.json?ts=%d' % int(time.time()), timeout=(5, 20))
         if r.status_code == 200:
-            data = r.json() or {}
-            snap = str(data.get('snapshot') or '')
-            if snap:
-                return snap
+            sig = data_rank_sig(r.json())
+            if sig:
+                return sig
     except Exception:
         pass
     return ''
 
 
-def probe_qimai():
-    """轻量探测：只请求 1 个 appinfo，取七麦榜单全局刷新时间。"""
+def probe_rank_signature():
+    """只抓 149 个轻量榜单请求并计算数值指纹，不抓趋势也不构建。"""
     import serve
-    last_err = ''
-    for aid, country in PROBE_APPS:
-        try:
-            url = serve.sign([{'path': '/app/appinfo', 'params': {'appid': aid, 'country': country}}])[0]
-            r = serve.http_get_json(url, timeout=(3, 8))
-        except Exception as e:
-            last_err = str(e)[:200]
-            continue
-        if isinstance(r, dict) and r.get('code') == 10000:
-            ai = r.get('appInfo') or {}
-            art = ai.get('appRealTimeRanks') or {}
-            rank = art.get('rank') if isinstance(art, dict) else None
-            snap = (rank or {}).get('time') if isinstance(rank, dict) else ''
-            if snap:
-                return str(snap), ''
-            last_err = 'empty snapshot time'
-        else:
-            msg = str((r or {}).get('msg') or (r or {}).get('code') or 'bad response')
-            last_err = msg[:160]
-            if '账号异常' in msg or '半小时后重试' in msg or 'rate limited' in msg:
-                return None, last_err
-    return None, last_err or 'probe failed'
+    items = []
+    keys = []
+    for g in serve.GAMES:
+        aid = str(g['id'])
+        for country in serve.COUNTRIES:
+            rid = serve.appid_for(aid, country)
+            if not rid:
+                continue
+            items.append({'path': '/app/rank', 'params': {'appid': rid, 'country': country, 'device': 'iphone'}})
+            keys.append((aid, country))
+    try:
+        urls = serve.sign(items)
+    except Exception as e:
+        return '', 'sign fail: ' + str(e)[:160]
+    results = {}
+    with ThreadPoolExecutor(max_workers=serve.WORKERS) as ex:
+        fmap = {ex.submit(serve.http_get_json, u): k for u, k in zip(urls, keys)}
+        for fut in as_completed(fmap):
+            results[fmap[fut]] = fut.result()
+
+    countries = {}
+    ok = 0
+    bad = 0
+    first_err = ''
+    for country in serve.COUNTRIES:
+        arr = []
+        for g in serve.GAMES:
+            aid = str(g['id'])
+            rid = serve.appid_for(aid, country) or ''
+            if not rid:
+                vals = []
+            else:
+                r = results.get((aid, country))
+                cols, vals = serve.parse_rank(r)
+                if cols is None:
+                    bad += 1
+                    if not first_err:
+                        first_err = str((r or {}).get('msg') or ('code=%s' % (r or {}).get('code')))[:120]
+                    vals = None
+                else:
+                    ok += 1
+            arr.append([aid, vals])
+        countries[country] = arr
+    if bad or ok < max(1, int(len(items) * 0.9)):
+        return '', 'rank incomplete ok=%d bad=%d need=%d err=%s' % (ok, bad, len(items), first_err)
+    rows = [[country, countries[country]] for country in sorted(countries.keys())]
+    sig = hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
+    return sig, ''
 
 
 def run_cycle():
@@ -139,38 +172,38 @@ def is_rate_limit(text):
 def main():
     minutes = env_int('MAX_LOOP_MINUTES', 330)
     max_cycles = env_int('MAX_CYCLES_PER_JOB', 30)
-    interval = env_int('PROBE_INTERVAL_SECONDS', 300)
+    interval = env_int('PROBE_INTERVAL_SECONDS', 600)
     start = time.monotonic()
     deadline = start + minutes * 60
     cycles = 0
-    last_snap = fetch_current_snapshot()
-    log('watch start max_minutes=%s probe_seconds=%s max_cycles=%s last_snap=%s now=%s' % (
-        minutes, interval, max_cycles, last_snap or '-', now_bj().strftime('%Y-%m-%d %H:%M:%S')))
+    last_sig = fetch_current_signature()
+    log('watch start max_minutes=%s probe_seconds=%s max_cycles=%s base_sig=%s now=%s' % (
+        minutes, interval, max_cycles, (last_sig[:12] if last_sig else '-'), now_bj().strftime('%Y-%m-%d %H:%M:%S')))
 
     while time.monotonic() < deadline and cycles < max_cycles:
         probe_start = time.time()
-        snap, err = probe_qimai()
-        if not snap:
+        sig, err = probe_rank_signature()
+        if not sig:
             log('probe failed err=%s' % err)
             cool = 31 * 60 if is_rate_limit(err) else interval
             remain = deadline - time.monotonic()
             if remain > 0:
                 time.sleep(min(cool, remain))
             continue
-        if last_snap and snap == last_snap:
-            log('probe unchanged snap=%s' % snap)
+        if last_sig and sig == last_sig:
+            log('probe unchanged sig=%s' % sig[:12])
             remain = deadline - time.monotonic()
             wait_s = probe_start + interval - time.time()
             if wait_s > 0 and remain > 0:
                 time.sleep(min(wait_s, remain))
             continue
 
-        log('snapshot changed last=%s new=%s; build' % (last_snap or '-', snap))
+        log('rank data changed last=%s new=%s; build' % (last_sig[:12] if last_sig else '-', sig[:12]))
         ok = run_cycle()
         if ok:
-            last_snap = snap
+            last_sig = sig
             cycles += 1
-            log('snapshot refreshed snap=%s cycles=%s' % (snap, cycles))
+            log('snapshot refreshed sig=%s cycles=%s' % (sig[:12], cycles))
         else:
             tail = last_refresh_log()
             log('refresh failed tail=%s' % tail)
@@ -189,7 +222,7 @@ def main():
         if wait_s > 0 and remain > 0:
             time.sleep(min(wait_s, remain))
 
-    log('watch end cycles=%s last_snap=%s' % (cycles, last_snap or '-'))
+    log('watch end cycles=%s last_sig=%s' % (cycles, last_sig[:12] if last_sig else '-'))
     try:
         with open(refresh_once.LOG_PATH, encoding='utf-8', errors='replace') as f:
             for line in f.readlines()[-10:]:
