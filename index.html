@@ -631,6 +631,64 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const ds = now.getFullYear() + '-' + String(now.getMonth()+1).padStart(2,'0') + '-' + String(now.getDate()).padStart(2,'0');
     return upForDate(gid, ds, country || curCountry());
   }
+  const UP_PAGES_BASE = 'https://anchorfly.github.io/gachaRank/up/';
+  const UP_CDN_BASE = 'https://cdn.jsdelivr.net/gh/anchorfly/gachaRank@main/up/';
+  function upAsset(name){
+    const n = encodeURIComponent(name || '');
+    if (!n) return '';
+    if (location.hostname && location.hostname.indexOf('onrender.com') >= 0) return UP_PAGES_BASE + n;
+    return 'up/' + n;
+  }
+  function upImgError(el){
+    if (!el) return;
+    const ic = el.dataset.ic || '';
+    const step = parseInt(el.dataset.fb || '0', 10);
+    const urls = [UP_PAGES_BASE + encodeURIComponent(ic), UP_CDN_BASE + encodeURIComponent(ic), 'up/' + encodeURIComponent(ic)];
+    if (step < urls.length && urls[step] !== el.src){
+      el.dataset.fb = String(step + 1);
+      el.src = urls[step];
+    } else {
+      el.remove();
+    }
+  }
+  function upRawFor(gid){ return UP_TIMELINES[String(UP_ALIAS[String(gid)] || gid)] || []; }
+  function upHasTimeline(gid, country){
+    const raw = upRawFor(gid);
+    if (Array.isArray(raw)) return raw.length > 0;
+    if (!raw || typeof raw !== 'object') return false;
+    if (country === 'all') return Object.keys(raw).some(k=> Array.isArray(raw[k]) && raw[k].length);
+    const arr = (country && raw[country]) || raw['default'] || raw['cn'] || [];
+    return Array.isArray(arr) && arr.length > 0;
+  }
+  function upEventsOnDates(gid, country, dateSet){
+    const raw = upRawFor(gid);
+    const buckets = new Map();
+    const add = arr => {
+      if (!Array.isArray(arr)) return;
+      arr.forEach(it=>{
+        if (!Array.isArray(it) || !it[0] || !dateSet.has(it[0])) return;
+        if (!buckets.has(it[0])) buckets.set(it[0], []);
+        buckets.get(it[0]).push(it);
+      });
+    };
+    if (Array.isArray(raw)) add(raw);
+    else if (raw && typeof raw === 'object'){
+      if (country === 'all') Object.keys(raw).forEach(k=> add(raw[k]));
+      else add((country && raw[country]) || raw['default'] || raw['cn'] || []);
+    }
+    const out = new Map();
+    buckets.forEach((items, ds)=>{
+      const uniq = [], seen = new Set();
+      items.forEach(it=>{
+        const key = it[1] + '|' + (it[2] || '');
+        if (!seen.has(key)){ seen.add(key); uniq.push(it); }
+      });
+      if (!uniq.length) return;
+      if (uniq.length === 1) out.set(ds, {name: uniq[0][1], icon: uniq[0][2] || null});
+      else out.set(ds, {name: uniq.map(it=>it[1]).join(' / '), icon: uniq.every(it=> it[2] === uniq[0][2]) ? (uniq[0][2] || null) : null});
+    });
+    return out;
+  }
   const state = {
     data: null, d: null, cd: null, loading: false, error: null,
     device: 'iphone', chart: 'ios', country: 'cn', q: '',
@@ -693,7 +751,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       if (it.up){
         let inner = '';
         if (it.hasIcon){
-          inner += '<image href="up/'+esc(it.up.icon)+'" x="'+cx.toFixed(1)+'" y="'+(cy-ic/2).toFixed(1)+'" width="'+ic+'" height="'+ic+'" preserveAspectRatio="xMidYMid slice"></image>';
+          inner += '<image href="'+esc(upAsset(it.up.icon))+'" x="'+cx.toFixed(1)+'" y="'+(cy-ic/2).toFixed(1)+'" width="'+ic+'" height="'+ic+'" preserveAspectRatio="xMidYMid slice"></image>';
         }
         const tx = cx + (it.hasIcon ? ic + gap : 0);
         inner += '<text class="updlab updname" x="'+tx.toFixed(1)+'" y="'+(cy+4.8).toFixed(1)+'" text-anchor="start">'+esc(it.up.name)+'</text>';
@@ -773,7 +831,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function upColHtml(g){
     const up = currentUp(g.id, curCountry());
     if (!up) return '<span class="cup-none">—</span>';
-    const img = up.icon ? '<img class="cup-ic" src="up/'+esc(up.icon)+'" alt="" width="40" height="40" loading="eager" decoding="async" onerror="this.remove()">' : '';
+    const img = up.icon ? '<img class="cup-ic" src="'+esc(upAsset(up.icon))+'" data-ic="'+esc(up.icon)+'" alt="" width="40" height="40" loading="eager" decoding="async" onerror="upImgError(this)">' : '';
     return '<div class="cup" title="当期UP '+esc(up.name)+'">'+
       img+
       '<span class="cup-nm">'+esc(up.name)+'</span></div>';
@@ -783,7 +841,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (ctry === 'all') return '';
     const up = currentUp(g.id, ctry);
     if (!up) return '';
-    const img = up.icon ? '<img class="up-ic" src="up/'+esc(up.icon)+'" alt="" width="34" height="34" onerror="this.remove()">' : '';
+    const img = up.icon ? '<img class="up-ic" src="'+esc(upAsset(up.icon))+'" data-ic="'+esc(up.icon)+'" alt="" width="34" height="34" onerror="upImgError(this)">' : '';
     return '<span class="stat updated up"><span class="sl">当期UP</span><span class="up-char">'+
       img+
       '<strong>'+esc(up.name)+'</strong></span></span>';
@@ -1318,6 +1376,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       if (!dateMap.has(k)) dateMap.set(k, p.ts);
     }));
     const dates = Array.from(dateMap.keys()).sort();
+    const dateSet = new Set(dates);
+    const tlMap = upEventsOnDates(dt.id, 'all', dateSet);
+    const hasTl = upHasTimeline(dt.id, 'all');
     const pts = dates.map(ds=> ({ts: dateMap.get(ds)}));
     const n = pts.length;
     entries.forEach(e=>{
@@ -1339,12 +1400,16 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const meta = chartRangeMeta(dt);
     if (meta.yearLike){
       const us = new Set();
-      entries.forEach(e=>{
-        const cd = byCountry[e.code] || {};
-        const ud = Array.isArray(cd.update_dates) ? cd.update_dates : (Array.isArray(cd.versions) ? cd.versions.map(v=>v && v.date) : []);
-        ud.forEach(ds=>{ if (ds && dateMap.has(ds)) us.add(ds); });
-      });
-      if (!us.size && (gNow.update_date || gNow.version) && dateMap.has(gNow.update_date || gNow.version)) us.add(gNow.update_date || gNow.version);
+      if (hasTl){
+        dates.forEach(ds=>{ if (tlMap.has(ds)) us.add(ds); });
+      } else {
+        entries.forEach(e=>{
+          const cd = byCountry[e.code] || {};
+          const ud = Array.isArray(cd.update_dates) ? cd.update_dates : (Array.isArray(cd.versions) ? cd.versions.map(v=>v && v.date) : []);
+          ud.forEach(ds=>{ if (ds && dateMap.has(ds)) us.add(ds); });
+        });
+        if (!us.size && (gNow.update_date || gNow.version) && dateMap.has(gNow.update_date || gNow.version)) us.add(gNow.update_date || gNow.version);
+      }
       if (us.size > 22) meta.mt = Math.max(meta.mt, 60 + (Math.ceil(us.size / 8) - 1) * 28);
     }
     const showUpdText = meta.showUpdText;
@@ -1383,16 +1448,20 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       xlab += '<text class="xl" x="'+xAt(i).toFixed(1)+'" y="'+(H-14)+'" text-anchor="'+anchor+'">'+fmtCnDate(pts[i].ts)+'</text>';
     });
 
-    // 更新节点：合并各地区更新日期
+    // 更新节点：有时间线的游戏只标注真实换 UP 日期，避免同一卡池在多个更新日重复显示
     const dateIdx = new Map();
     dates.forEach((ds, i)=> dateIdx.set(ds, i));
     const updIdxSet = new Set();
-    entries.forEach(e=>{
-      const cd = byCountry[e.code] || {};
-      const udates = Array.isArray(cd.update_dates) ? cd.update_dates : (Array.isArray(cd.versions) ? cd.versions.map(v=>v && v.date) : []);
-      udates.forEach(ds=>{ if (ds && dateIdx.has(ds)) updIdxSet.add(dateIdx.get(ds)); });
-    });
-    if (!updIdxSet.size && (gNow.update_date || gNow.version) && dateIdx.has(gNow.update_date || gNow.version)) updIdxSet.add(dateIdx.get(gNow.update_date || gNow.version));
+    if (hasTl){
+      dates.forEach((ds, i)=>{ if (tlMap.has(ds)) updIdxSet.add(i); });
+    } else {
+      entries.forEach(e=>{
+        const cd = byCountry[e.code] || {};
+        const udates = Array.isArray(cd.update_dates) ? cd.update_dates : (Array.isArray(cd.versions) ? cd.versions.map(v=>v && v.date) : []);
+        udates.forEach(ds=>{ if (ds && dateIdx.has(ds)) updIdxSet.add(dateIdx.get(ds)); });
+      });
+      if (!updIdxSet.size && (gNow.update_date || gNow.version) && dateIdx.has(gNow.update_date || gNow.version)) updIdxSet.add(dateIdx.get(gNow.update_date || gNow.version));
+    }
     const updIdxs = Array.from(updIdxSet).sort((a,b)=> a - b);
 
     const showDots = n <= 62;
@@ -1451,7 +1520,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       const ux = xAt(idx);
       updLine += '<line x1="'+ux.toFixed(1)+'" y1="'+mt+'" x2="'+ux.toFixed(1)+'" y2="'+(mt+ih)+'" stroke="rgba('+updRGB+','+updAlpha+')" stroke-dasharray="4 4" stroke-width="1.1"></line>';
     });
-    const updTag = showUpdText ? updTagsSvg(updIdxs, xAt, idx=>upForDate(dt.id, dates[idx], 'all'), mt, ml, W - mr, meta.yearLike) : '';
+    const updTag = showUpdText ? updTagsSvg(updIdxs, xAt, idx=>tlMap.get(dates[idx]) || null, mt, ml, W - mr, hasTl ? true : meta.yearLike) : '';
 
     const svg =
       '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" role="img" aria-label="各地区排名趋势折线图">'+
@@ -1540,6 +1609,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       return;
     }
     const n = pts.length;
+    const dateSet = new Set(pts.map(p=>fmtFullDate(p.ts)));
+    const tlMap = upEventsOnDates(dt.id, dCountry, dateSet);
+    const hasTl = upHasTimeline(dt.id, dCountry);
     const gNow = findGame(dt.id) || {};
     const dark = isDark();
     const COLOR = dark ? '#ff6a3d' : '#f4511e';
@@ -1575,10 +1647,13 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const meta = chartRangeMeta(dt);
     if (meta.yearLike){
       const us = new Set();
-      const dateSet = new Set(pts.map(p=>fmtFullDate(p.ts)));
-      const ud = Array.isArray(d.update_dates) ? d.update_dates : (Array.isArray(d.versions) ? d.versions.map(v=>v && v.date) : []);
-      ud.forEach(ds=>{ if (ds && dateSet.has(ds)) us.add(ds); });
-      if (!us.size && (gNow.update_date || gNow.version) && dateSet.has(gNow.update_date || gNow.version)) us.add(gNow.update_date || gNow.version);
+      if (hasTl){
+        pts.forEach(p=>{ const ds = fmtFullDate(p.ts); if (tlMap.has(ds)) us.add(ds); });
+      } else {
+        const ud = Array.isArray(d.update_dates) ? d.update_dates : (Array.isArray(d.versions) ? d.versions.map(v=>v && v.date) : []);
+        ud.forEach(ds=>{ if (ds && dateSet.has(ds)) us.add(ds); });
+        if (!us.size && (gNow.update_date || gNow.version) && dateSet.has(gNow.update_date || gNow.version)) us.add(gNow.update_date || gNow.version);
+      }
       if (us.size > 22) meta.mt = Math.max(meta.mt, 60 + (Math.ceil(us.size / 8) - 1) * 28);
     }
     const showUpdText = meta.showUpdText;
@@ -1620,15 +1695,19 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       xlab += '<text class="xl" x="'+xAt(i).toFixed(1)+'" y="'+(H-14)+'" text-anchor="'+anchor+'">'+fmtCnDate(pts[i].ts)+'</text>';
     });
 
-    // 版本更新节点：范围内每个版本发布日都特殊标注（竖虚线 + 光圈 + “更新”标签）
+    // 更新节点：有时间线的游戏只标注真实换 UP 日期，避免同一卡池在多个更新日重复显示
     const dateIdx = new Map();
     pts.forEach((p, i)=> dateIdx.set(fmtFullDate(p.ts), i));
     const updIdxSet = new Set();
-    const udates = Array.isArray(d.update_dates) ? d.update_dates : (Array.isArray(d.versions) ? d.versions.map(v=>v && v.date) : []);
-    udates.forEach(ds=>{
-      if (ds && dateIdx.has(ds)) updIdxSet.add(dateIdx.get(ds));
-    });
-    if (!updIdxSet.size && (gNow.update_date || gNow.version) && dateIdx.has(gNow.update_date || gNow.version)) updIdxSet.add(dateIdx.get(gNow.update_date || gNow.version));
+    if (hasTl){
+      pts.forEach((p, i)=>{ if (tlMap.has(fmtFullDate(p.ts))) updIdxSet.add(i); });
+    } else {
+      const udates = Array.isArray(d.update_dates) ? d.update_dates : (Array.isArray(d.versions) ? d.versions.map(v=>v && v.date) : []);
+      udates.forEach(ds=>{
+        if (ds && dateIdx.has(ds)) updIdxSet.add(dateIdx.get(ds));
+      });
+      if (!updIdxSet.size && (gNow.update_date || gNow.version) && dateIdx.has(gNow.update_date || gNow.version)) updIdxSet.add(dateIdx.get(gNow.update_date || gNow.version));
+    }
     const updIdxs = Array.from(updIdxSet).sort((a,b)=> a - b);
 
     // 哪些点要直接显示名次数字：近一周/近一个月全部显示；近三个月/近一年按更新节点分段，每个区间只标排名最高的点（名次数值最小）
@@ -1711,7 +1790,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         updLine += '<circle cx="'+ux.toFixed(1)+'" cy="'+uy.toFixed(1)+'" r="'+updRing+'" fill="none" stroke="'+updStroke+'" stroke-width="2"></circle>';
       }
     });
-    const updTag = showUpdText ? updTagsSvg(updIdxs, xAt, idx=>upForDate(dt.id, fmtFullDate(pts[idx].ts), dt.country || curCountry()), mt, ml, W - mr, meta.yearLike) : '';
+    const updTag = showUpdText ? updTagsSvg(updIdxs, xAt, idx=>tlMap.get(fmtFullDate(pts[idx].ts)) || null, mt, ml, W - mr, hasTl ? true : meta.yearLike) : '';
 
     const svg =
       '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" role="img" aria-label="'+(hasCmp?'排名趋势对比折线图':(picked.label+'排名趋势折线图'))+'">'+
