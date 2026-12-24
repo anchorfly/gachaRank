@@ -670,6 +670,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       el.remove();
     }
   }
+  window.upImgError = upImgError;
+  window.upSvgImgError = upSvgImgError;
   function upRawFor(gid){ return UP_TIMELINES[String(UP_ALIAS[String(gid)] || gid)] || []; }
   function upHasTimeline(gid, country){
     const raw = upRawFor(gid);
