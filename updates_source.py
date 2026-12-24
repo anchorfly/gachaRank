@@ -73,32 +73,17 @@ def _up_change_dates(aid):
 
 
 def _filter_by_up_timeline(aid, info):
-    """主流游戏只把真正有新 UP 的日期算作更新节点。
-    时间线覆盖范围内的维护、闪断、修复公告日一律剔除；
+    """主流游戏只输出人工核对时间线里的新 UP 节点。
+    原始更新日期（维护、公告、复刻等）一律不再作为更新节点；
     没有 UP 时间线的游戏保持原逻辑。"""
     if not isinstance(info, dict):
         return info
     changes = _up_change_dates(aid)
     if not changes:
         return info
-    start = changes[0][0]
-    known = {d for d, _ in changes}
     arr = []
-    have = set()
-    for x in (info.get('dates') or []):
-        ds = str(x.get('date') or '')
-        if not ds:
-            continue
-        if ds < start:
-            arr.append(dict(x))
-            have.add(ds)
-        elif ds in known:
-            arr.append(dict(x))
-            have.add(ds)
     for ds, name in changes:
-        if ds not in have:
-            arr.append({'date': ds, 'title': '新UP ' + name, 'ct': 0, 'source': 'up'})
-            have.add(ds)
+        arr.append({'date': ds, 'title': '新UP ' + name, 'ct': 0, 'source': 'up'})
     arr.sort(key=lambda x: x.get('date') or '')
     out = dict(info)
     out['dates'] = arr
