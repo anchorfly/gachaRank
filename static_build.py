@@ -11,14 +11,23 @@
 """
 import json, os, re, shutil, sys, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 
 
+def current_trend_slot():
+    now = datetime.now(timezone.utc)
+    half = '00' if now.minute < 30 else '30'
+    return now.strftime('%Y%m%d%H') + half
+
+
 def main():
     out_dir = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(BASE, 'dist_static')
     os.makedirs(os.path.join(out_dir, 'trends'), exist_ok=True)
+    trend_slot = (os.environ.get('TREND_CACHE_SLOT') or '').strip() or current_trend_slot()
+    trend_meta_path = os.path.join(out_dir, 'trends_meta.json')
 
     import serve
 
@@ -68,6 +77,7 @@ def main():
     print('data.json games=%d ok_rank=%d in %.1fs' % (len(data['devices']['iphone']['games']), data.get('ok_rank', 0), time.time() - t0), flush=True)
 
     # 2) 全部游戏 × 全部国家/地区 × 全部时间范围的趋势（无海外版本的游戏跳过）
+    # 趋势数据现在按日更新，同一 30 分钟缓存槽内复用上一轮文件，不再每分钟重抓 596 个请求
     jobs = []
     for g in games:
         for country in serve.COUNTRIES:
@@ -75,67 +85,101 @@ def main():
                 continue
             for rng in serve.TREND_RANGES:
                 jobs.append((g['id'], country, rng))
-    t1 = time.time()
-    failed = []
-    fail_errs = {}
+    trends_dir = os.path.join(out_dir, 'trends')
 
-    # 一次性为全部趋势请求签名，避免几百次拉起 node 进程
-    req_items = []
-    req_by_job = {}
-    for job in jobs:
-        game_id, country, rng = job
-        item = {'path': '/app/rankMore', 'params': serve.trend_request_params(game_id, rng, country)}
-        req_items.append(item)
-        req_by_job[job] = item
-    ts = time.time()
-    job_urls = dict(zip(jobs, serve.sign(req_items))) if req_items else {}
-    print('trends signed=%d in %.1fs' % (len(job_urls), time.time() - ts), flush=True)
-
-    def run_job(job, pre_url=None):
-        game_id, country, rng = job
+    reuse_trends = False
+    if jobs:
         try:
-            r = serve.fetch_trend(game_id, rng, fresh=True, country=country, pre_url=pre_url)
-        except Exception as e:
-            r = {'ok': False, 'error': str(e)[:200]}
-        return game_id, country, rng, r
-
-    def write_trend(game_id, country, rng, r):
-        with open(os.path.join(out_dir, 'trends', '%s_%s_%s.json' % (game_id, country, rng)), 'w', encoding='utf-8') as f:
-            json.dump(r, f, ensure_ascii=False, separators=(',', ':'))
-
-    with ThreadPoolExecutor(max_workers=12) as ex:
-        futs = [ex.submit(run_job, j, job_urls.get(j)) for j in jobs]
-        for fut in as_completed(futs):
-            game_id, country, rng, r = fut.result()
-            if r.get('ok'):
-                write_trend(game_id, country, rng, r)
-            else:
-                job = (game_id, country, rng)
-                failed.append(job)
-                fail_errs[job] = str(r.get('error') or '')
-    if failed:
-        rate_limited = [j for j in failed if '账号异常' in fail_errs.get(j, '') or '半小时后重试' in fail_errs.get(j, '')]
-        if rate_limited:
-            print('rate limited on trends first pass, abort:', rate_limited[:5], flush=True)
-            raise SystemExit('qimai rate limited')
-        print('retrying failed trends:', failed, flush=True)
-        try:
-            retry_urls = dict(zip(failed, serve.sign([req_by_job[j] for j in failed])))
+            with open(trend_meta_path, encoding='utf-8') as f:
+                meta = json.load(f)
+            if isinstance(meta, dict) and str(meta.get('slot') or '') == trend_slot:
+                missing = False
+                for game_id, country, rng in jobs:
+                    if not os.path.isfile(os.path.join(trends_dir, '%s_%s_%s.json' % (game_id, country, rng))):
+                        missing = True
+                        break
+                if not missing:
+                    reuse_trends = True
+                    print('trends reused=%d slot=%s updated_at=%s' % (len(jobs), trend_slot, meta.get('updated_at') or ''), flush=True)
         except Exception:
-            retry_urls = {}
-        still = []
-        for job in failed:
-            game_id, country, rng, r = run_job(job, retry_urls.get(job))
-            if r.get('ok'):
-                write_trend(game_id, country, rng, r)
-            else:
-                still.append((game_id, country, rng, r.get('error')))
-        if still:
-            print('still failed:', still[:10], flush=True)
-            if len(still) > max(5, int(len(jobs) * 0.05)):
-                raise SystemExit('too many trend failures %d/%d' % (len(still), len(jobs)))
-        failed = still
-    print('trends total=%d failed=%d in %.1fs' % (len(jobs), len(failed), time.time() - t1), flush=True)
+            pass
+
+    if not reuse_trends:
+        t1 = time.time()
+        failed = []
+        fail_errs = {}
+
+        # 一次性为全部趋势请求签名，避免几百次拉起 node 进程
+        req_items = []
+        req_by_job = {}
+        for job in jobs:
+            game_id, country, rng = job
+            item = {'path': '/app/rankMore', 'params': serve.trend_request_params(game_id, rng, country)}
+            req_items.append(item)
+            req_by_job[job] = item
+        ts = time.time()
+        job_urls = dict(zip(jobs, serve.sign(req_items))) if req_items else {}
+        print('trends signed=%d in %.1fs' % (len(job_urls), time.time() - ts), flush=True)
+
+        def run_job(job, pre_url=None):
+            game_id, country, rng = job
+            try:
+                r = serve.fetch_trend(game_id, rng, fresh=True, country=country, pre_url=pre_url)
+            except Exception as e:
+                r = {'ok': False, 'error': str(e)[:200]}
+            return game_id, country, rng, r
+
+        def write_trend(game_id, country, rng, r):
+            with open(os.path.join(trends_dir, '%s_%s_%s.json' % (game_id, country, rng)), 'w', encoding='utf-8') as f:
+                json.dump(r, f, ensure_ascii=False, separators=(',', ':'))
+
+        with ThreadPoolExecutor(max_workers=12) as ex:
+            futs = [ex.submit(run_job, j, job_urls.get(j)) for j in jobs]
+            for fut in as_completed(futs):
+                game_id, country, rng, r = fut.result()
+                if r.get('ok'):
+                    write_trend(game_id, country, rng, r)
+                else:
+                    job = (game_id, country, rng)
+                    failed.append(job)
+                    fail_errs[job] = str(r.get('error') or '')
+        if failed:
+            rate_limited = [j for j in failed if '账号异常' in fail_errs.get(j, '') or '半小时后重试' in fail_errs.get(j, '')]
+            if rate_limited:
+                print('rate limited on trends first pass, abort:', rate_limited[:5], flush=True)
+                raise SystemExit('qimai rate limited')
+            print('retrying failed trends:', failed, flush=True)
+            try:
+                retry_urls = dict(zip(failed, serve.sign([req_by_job[j] for j in failed])))
+            except Exception:
+                retry_urls = {}
+            still = []
+            for job in failed:
+                game_id, country, rng, r = run_job(job, retry_urls.get(job))
+                if r.get('ok'):
+                    write_trend(game_id, country, rng, r)
+                else:
+                    still.append((game_id, country, rng, r.get('error')))
+            if still:
+                print('still failed:', still[:10], flush=True)
+                if len(still) > max(5, int(len(jobs) * 0.05)):
+                    raise SystemExit('too many trend failures %d/%d' % (len(still), len(jobs)))
+            failed = still
+        print('trends total=%d failed=%d in %.1fs' % (len(jobs), len(failed), time.time() - t1), flush=True)
+        try:
+            meta = {
+                'slot': trend_slot,
+                'ts': time.time(),
+                'updated_at': time.strftime('%Y-%m-%d %H:%M:%S', time.localtime()),
+                'count': len(jobs),
+                'failed': len(failed),
+            }
+            tmp = trend_meta_path + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(meta, f, ensure_ascii=False, separators=(',', ':'))
+            os.replace(tmp, trend_meta_path)
+        except Exception:
+            pass
 
     # 3) 改写前端接口地址为静态相对路径
     html = open(os.path.join(BASE, 'index.html'), encoding='utf-8').read()

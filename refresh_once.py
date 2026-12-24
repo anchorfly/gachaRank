@@ -21,10 +21,10 @@ WINDOWS = [
     ((6, 0), (13, 0)),
     ((14, 0), (21, 0)),
 ]
-DIST_DIR = os.path.join(tempfile.gettempdir(), 'gacharank_live_dist')
+DIST_DIR = os.environ.get('GACHARANK_DIST_DIR') or os.path.join(tempfile.gettempdir(), 'gacharank_live_dist')
 LOG_PATH = os.path.join(tempfile.gettempdir(), 'gacharank_refresh_once.log')
 LOCK_PORT = 8799
-BUILD_TIMEOUT = 60
+BUILD_TIMEOUT = 100
 
 
 def now_bj():
