@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """GitHub Actions 云端监视刷新循环。
 
-不再高频全量抓取：每隔约 10 分钟探测一次所有跟踪游戏的榜单数值指纹，
+不再高频全量抓取：每分钟探测一次所有跟踪游戏的榜单数值指纹，
 只有榜单数值真的发生变化时才执行一轮全量构建（含趋势）并上传 Render。
 """
 import hashlib
@@ -178,7 +178,7 @@ def is_rate_limit(text):
 def main():
     minutes = env_int('MAX_LOOP_MINUTES', 330)
     max_cycles = env_int('MAX_CYCLES_PER_JOB', 30)
-    interval = env_int('PROBE_INTERVAL_SECONDS', 600)
+    interval = env_int('PROBE_INTERVAL_SECONDS', 60)
     start = time.monotonic()
     deadline = start + minutes * 60
     cycles = 0

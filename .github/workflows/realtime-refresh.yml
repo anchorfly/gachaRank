@@ -16,7 +16,7 @@ on:
       probe_seconds:
         description: Optional probe interval seconds
         required: false
-        default: '600'
+        default: '60'
 
 permissions:
   contents: read
@@ -26,7 +26,7 @@ env:
   TZ: Asia/Shanghai
   MAX_LOOP_MINUTES: ${{ github.event.inputs.max_minutes || '330' }}
   MAX_CYCLES_PER_JOB: ${{ github.event.inputs.max_cycles || '30' }}
-  PROBE_INTERVAL_SECONDS: ${{ github.event.inputs.probe_seconds || '600' }}
+  PROBE_INTERVAL_SECONDS: ${{ github.event.inputs.probe_seconds || '60' }}
 
 concurrency:
   group: gacharank-realtime-refresh
