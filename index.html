@@ -256,15 +256,20 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     .dp-blank{height:34px}
   }
   .cmp-actions{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-  .cmp-btn{height:32px;border-radius:999px;padding:0 13px;font-weight:700;box-shadow:none}
-  .cmp-pill{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 5px 0 5px;border-radius:999px;
-    border:1px solid var(--line);background:var(--surface-2);font-size:12.5px;font-weight:700;color:var(--ink)}
-  .cmp-pill .cmp-av{width:21px;height:21px;border-radius:7px;box-shadow:none;flex:none}
-  .cmp-pill .cmp-av .fb{font-size:10px}
+  .cmp-btn{height:44px;border-radius:999px;padding:0 15px;font-weight:700;box-shadow:none}
+  .cmp-pill{display:inline-flex;align-items:center;gap:8px;height:44px;padding:0 7px 0 5px;border-radius:999px;
+    border:1px solid var(--line);background:var(--surface-2);font-size:13px;font-weight:700;color:var(--ink)}
+  .cmp-pill .cmp-av{width:34px;height:34px;border-radius:11px;box-shadow:none;flex:none}
+  .cmp-pill .cmp-av .fb{font-size:15px}
   .cmp-pill .nm{max-width:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .cmp-dot{width:10px;height:10px;border-radius:50%;flex:none}
+  .cmp-dot.ci0{background:#0b8f7b}
+  .cmp-dot.ci1{background:#7c3aed}
+  .cmp-dot.ci2{background:#db2777}
+  .cmp-dot.ci3{background:#b7791f}
   .cmp-pill.err{border-color:#f5c2b8}
   .cmp-remove,.cmp-retry{border:0;background:none;font-family:inherit;cursor:pointer;padding:0 3px}
-  .cmp-remove{color:var(--muted);font-size:16px;line-height:1;border-radius:50%;width:22px;height:22px;display:inline-grid;place-items:center}
+  .cmp-remove{color:var(--muted);font-size:16px;line-height:1;border-radius:50%;width:26px;height:26px;display:inline-grid;place-items:center}
   .cmp-remove:hover{color:var(--accent);background:var(--accent-soft)}
   .cmp-retry{color:var(--accent);font-size:12px;font-weight:700}
   .cmp-host{flex-basis:100%}
@@ -473,6 +478,10 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   html[data-theme="dark"] .chart text.xl{fill:#7f8ca0}
   html[data-theme="dark"] .chart text.ptlab{fill:#f3f6fb;stroke:rgba(21,27,36,.96)}
   html[data-theme="dark"] .chart text.ptlab.cmp{fill:#5eead4}
+  html[data-theme="dark"] .cmp-dot.ci0{background:#34d399}
+  html[data-theme="dark"] .cmp-dot.ci1{background:#a78bfa}
+  html[data-theme="dark"] .cmp-dot.ci2{background:#fb7185}
+  html[data-theme="dark"] .cmp-dot.ci3{background:#facc15}
   html[data-theme="dark"] .chart text.updlab{fill:#7aa7ff;stroke:rgba(21,27,36,.96)}
   html[data-theme="dark"] .cmp-search:focus{border-color:rgba(255,106,61,.55)}
   html[data-theme="dark"] .cmp-opt:hover{border-color:rgba(255,106,61,.38)}
@@ -512,7 +521,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     .cmp-search{height:40px;font-size:16px}
     .cmp-opt{padding:9px 9px;min-height:44px}
     .cmp-remove{width:28px;height:28px;font-size:17px}
-    .cmp-pill,.cmp-btn{height:36px}
+    .cmp-pill,.cmp-btn{height:44px}
     .chtip{max-width:calc(100% - 8px)}
     .chtip .trow .tn{max-width:118px}
     .chtip .trow .tv{padding-left:10px}
@@ -832,6 +841,12 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function fmtShortDate(ts){ const d = new Date(ts); return String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
   function pad2(n){ return String(n).padStart(2,'0'); }
   function isDark(){ return document.documentElement.dataset.theme === 'dark'; }
+  function cmpLineColor(ci, dark){
+    const palette = (dark === undefined ? isDark() : dark)
+      ? ['#34d399','#a78bfa','#fb7185','#facc15']
+      : ['#0b8f7b','#7c3aed','#db2777','#b7791f'];
+    return palette[(ci != null ? ci : 0) % palette.length] || palette[0];
+  }
 
   /* ===== 数据预处理（按设备） ===== */
   function prepDevice(games, snapDay){
@@ -1305,6 +1320,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         if (!cg) return;
         cmpHtml += '<span class="cmp-pill'+(c.error?' err':'')+'"'+(c.error?' title="'+esc(c.error)+'"':'')+'>'+
           avatarHtml(cg,'cmp-av')+'<span class="nm">'+esc(cg.name)+'</span>'+
+          '<span class="cmp-dot ci'+(((c.ci != null ? c.ci : 0) % 4) + 4) % 4+'" aria-hidden="true"></span>'+
           (c.error ? '<button type="button" class="cmp-retry" data-cmp-id="'+esc(c.id)+'">重试</button>' : '')+
           '<button type="button" class="cmp-remove" data-cmp-id="'+esc(c.id)+'" aria-label="取消对比">×</button></span>';
       });
@@ -1681,12 +1697,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const gNow = findGame(dt.id) || {};
     const dark = isDark();
     const COLOR = dark ? '#ff6a3d' : '#f4511e';
-    const CMP_COLORS = dark ? ['#34d399','#a78bfa','#fb7185','#facc15'] : ['#0b8f7b','#7c3aed','#db2777','#b7791f'];
     const comps = [];
     (dt.cmps || []).forEach(c=>{
       const game = findGame(c.id);
       if (!game) return;
-      const color = CMP_COLORS[(c.ci != null ? c.ci : 0) % CMP_COLORS.length] || CMP_COLORS[0];
+      const color = cmpLineColor(c.ci, dark);
       let vals = null;
       if (c.data && c.data.ok){
         const map = new Map();
