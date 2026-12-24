@@ -97,8 +97,10 @@ def _filter_by_up_timeline(aid, info, country='cn'):
     arr.sort(key=lambda x: x.get('date') or '')
     out = dict(info)
     out['dates'] = arr
-    if arr:
-        latest = arr[-1]
+    today = datetime.now().strftime('%Y-%m-%d')
+    past = [x for x in arr if (x.get('date') or '') <= today]
+    latest = past[-1] if past else (arr[-1] if arr else None)
+    if latest:
         out['latest'] = latest.get('date') or ''
         out['latest_source'] = latest.get('source') or ''
         out['latest_title'] = latest.get('title') or ''
