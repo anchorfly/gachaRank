@@ -633,6 +633,9 @@ def fetch_revenue(appid, platform, days, fresh=False):
 TREND_TTL = 60
 TREND_CACHE = {}
 TREND_LOCK = threading.Lock()
+PRE_TREND_TTL = 60
+PRE_TREND_CACHE = {}
+PRE_TREND_LOCK = threading.Lock()
 TREND_RANGES = ('week', 'month', '3m', 'year')
 VERSION_TTL = 6 * 3600
 VERSION_LOCK = threading.Lock()
@@ -873,6 +876,8 @@ def _store_day_payload(appid, gid_en, country, date_s, order, rows_by_ts, step, 
 def _store_hourly_days_from_table(gid_en, appid, country, order, table, step, ts_now=None):
     if not HOURLY_CACHE_ENABLED or not order:
         return
+    gids = [g for g, _ in order]
+    valid_dates = set()
     by_date = {}
     for row in (table or []):
         if not isinstance(row, dict):
@@ -882,14 +887,20 @@ def _store_hourly_days_from_table(gid_en, appid, country, order, table, step, ts
             continue
         ds = datetime.fromtimestamp(ts / 1000.0, TZ8).strftime('%Y-%m-%d')
         by_date.setdefault(ds, {})[int(ts)] = row
+        if ds not in valid_dates and any(_rank_val(row.get(g)) is not None for g in gids):
+            valid_dates.add(ds)
     for ds, rows_by_ts in by_date.items():
+        # 七麦小时级历史只保留最近约 3 个月，更早日期整段都是空值，不能当作“该日无数据”写进按天缓存
+        if ds not in valid_dates:
+            continue
         _store_day_payload(appid, gid_en, country, ds, order, rows_by_ts, step, ts_now=ts_now)
 
 
-def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None):
+def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None, daily_pre_url=None):
     """/app/rankMore 排名趋势（iPhone 各地区畅销榜）。
-    国服各时间范围统一用小时级数据按天取最小名次，即真正的当日最高排名；
-    海外地区小时级历史覆盖不全，保留官方日级数据，当天点位再用小时级数据的最小名次覆盖校正。
+    国服周/月/三个月用小时级数据按天取最小名次；一年区间小时历史只有最近约三个月，
+    因此另取日级表补齐全年，最近有小时数据的日期仍优先用小时级的最小名次。
+    海外地区保留官方日级数据，当天点位再用小时级数据的最小名次覆盖校正。
     所有日期都按北京时间（UTC+8）分桶，避免 Render 等 UTC 主机把日期算早一天。"""
     if rng not in TREND_RANGES:
         rng = 'week'
@@ -980,6 +991,45 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None):
             if gid in row:
                 buckets[ds].setdefault(gid, []).append(_rank_val(row.get(gid)))
     dates.sort()
+    # 国服近一年：七麦小时级历史只保留约 3 个月，老日期整段为空；
+    # 再取一份日级表补齐全年，最近有小时级数据的日期仍以小时级算出的当日最高为准。
+    daily_vals = {}
+    if country == 'cn' and rng == 'year':
+        dparams = dict(params)
+        dparams['day'] = '1'
+        dparams['rankEchartType'] = '1'
+        try:
+            durl = daily_pre_url or sign([{'path': '/app/rankMore', 'params': dparams}])[0]
+            dj = http_get_json(durl, timeout=(4, 12))
+        except Exception:
+            dj = None
+        if isinstance(dj, dict) and dj.get('code') == 10000:
+            dd = dj.get('data') or {}
+            dhead = dd.get('table_header') or {}
+            dgids = set(g for g, _ in order)
+            dgids.update(str(g) for g in dhead.keys())
+            dset = set(dates)
+            for row in (dd.get('table') or []):
+                if not isinstance(row, dict):
+                    continue
+                ts = row.get('date')
+                if not isinstance(ts, (int, float)):
+                    continue
+                ds = datetime.fromtimestamp(ts / 1000.0, TZ8).strftime('%Y-%m-%d')
+                if ds not in dset:
+                    dset.add(ds)
+                    dates.append(ds)
+                for gid in dgids:
+                    if gid not in row:
+                        continue
+                    v = _rank_val(row.get(gid))
+                    if v is None:
+                        continue
+                    old = daily_vals.get((ds, gid))
+                    if old is None or v < old:
+                        daily_vals[(ds, gid)] = v
+            dates.sort()
+        base_out['duration_ms'] = int((time.time() - t0) * 1000)
     today_s = now_bj().strftime('%Y-%m-%d')
     # 国服小时级表已含今天全部小时行，今日最高直接由表内取最小，无需再单独查一次今日接口
     today_high = fetch_today_high(gid_cn, country) if country != 'cn' else {}
@@ -995,7 +1045,9 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None):
                 r = min(vals)  # 当日最高排名（第 1 名最高，数值最小）
                 any_valid = True
             else:
-                r = None
+                r = daily_vals.get((ds, gid)) if daily_vals else None
+                if r is not None:
+                    any_valid = True
             if ds == today_s and today_high:
                 hv = today_high.get(gid)
                 if hv is not None and (r is None or hv < r):
@@ -1175,6 +1227,61 @@ def fetch_day_trend(game_id, date_s, country='cn', fresh=False):
             ev.set()
 
 
+def fetch_precomputed_trend(game_id, rng='week', country='cn', fresh=False):
+    """论天趋势（周/月/三个月/一年）只读预计算数据：
+    优先 Render 内存里 GitHub Actions 上传的快照，其次 GitHub Pages 的静态 JSON。
+    只有预计算数据缺失时才由调用方决定是否回退实时抓取。"""
+    if rng not in TREND_RANGES:
+        rng = 'week'
+    if country not in COUNTRIES:
+        country = 'cn'
+    gid = str(game_id)
+    if not appid_for(gid, country):
+        return {'ok': True, 'appid': '', 'game_id': gid, 'country': country, 'range': rng,
+                'series': [], 'empty_reason': '暂无排名趋势数据', 'source': 'precomputed'}
+    key = '%s|%s|%s' % (gid, country, rng)
+    now = time.time()
+    if not fresh:
+        with PRE_TREND_LOCK:
+            c = PRE_TREND_CACHE.get(key)
+            if c and now - c['ts'] < PRE_TREND_TTL:
+                out = dict(c['data'])
+                out['cached'] = True
+                return out
+    rel = 'trends/%s_%s_%s.json' % (gid, country, rng)
+    j = None
+    source = ''
+    with LIVE_LOCK:
+        buf = LIVE_FILES.get(rel)
+    if buf:
+        try:
+            j = json.loads(buf.decode('utf-8'))
+            source = 'snapshot'
+        except Exception:
+            j = None
+    if not isinstance(j, dict) or not j.get('ok'):
+        try:
+            url = STATIC_DATA_BASE + rel
+            r = requests.get(url, timeout=(2.5, 8), headers={'Cache-Control': 'no-cache'})
+            if r.status_code == 200:
+                j = r.json()
+                source = 'static'
+        except Exception:
+            j = None
+    if not isinstance(j, dict) or not j.get('ok'):
+        return None
+    out = dict(j)
+    out['source'] = source
+    out['cached'] = False
+    with PRE_TREND_LOCK:
+        PRE_TREND_CACHE[key] = {'ts': time.time(), 'data': out}
+        if len(PRE_TREND_CACHE) > 800:
+            keep = sorted(PRE_TREND_CACHE.items(), key=lambda kv: kv[1].get('ts', 0))[-600:]
+            PRE_TREND_CACHE.clear()
+            PRE_TREND_CACHE.update(dict(keep))
+    return dict(out)
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
@@ -1221,7 +1328,12 @@ class Handler(BaseHTTPRequestHandler):
             if not appid.isdigit():
                 self._send(400, json.dumps({'ok': False, 'error': 'bad appid'}))
                 return
-            data = fetch_trend(appid, rng, fresh=fresh, country=country)
+            data = fetch_precomputed_trend(appid, rng, country, fresh=fresh)
+            if data is None:
+                # 预计算文件缺失时兜底实时抓取（正常详情加载不会走到这里）
+                data = fetch_trend(appid, rng, fresh=fresh, country=country)
+                if isinstance(data, dict) and data.get('ok'):
+                    data['source'] = 'live_fallback'
             self._send(200 if data.get('ok') else 500, json.dumps(data, ensure_ascii=False))
             return
         if path == '/api/day':

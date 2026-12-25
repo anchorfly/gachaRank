@@ -88,10 +88,17 @@ def main():
     # 一次性为全部趋势请求签名，避免几百次拉起 node 进程
     signed_inputs = []
     job_idx = {}
+    year_daily_idx = {}
     for job in jobs:
         game_id, country, rng = job
         job_idx[job] = len(signed_inputs)
         signed_inputs.append({'path': '/app/rankMore', 'params': serve.trend_request_params(game_id, rng, country)})
+        if country == 'cn' and rng == 'year':
+            dp = dict(serve.trend_request_params(game_id, rng, country))
+            dp['day'] = '1'
+            dp['rankEchartType'] = '1'
+            year_daily_idx[job] = len(signed_inputs)
+            signed_inputs.append({'path': '/app/rankMore', 'params': dp})
     today_pairs = sorted(set((job[0], job[1]) for job in jobs))
     today_idx = {}
     for pair in today_pairs:
@@ -102,8 +109,9 @@ def main():
     ts = time.time()
     signed_urls = serve.sign(signed_inputs) if signed_inputs else []
     job_urls = {job: signed_urls[i] for job, i in job_idx.items()}
+    year_daily_urls = {job: signed_urls[i] for job, i in year_daily_idx.items()}
     today_urls = {pair: signed_urls[i] for pair, i in today_idx.items()}
-    print('trends signed=%d today=%d in %.1fs' % (len(jobs), len(today_urls), time.time() - ts), flush=True)
+    print('trends signed=%d today=%d year_daily=%d in %.1fs' % (len(jobs), len(today_urls), len(year_daily_urls), time.time() - ts), flush=True)
 
     # 预先抓取每款游戏每个地区的当日小时级曲线，算出真正的当日最高排名并写入内存缓存
     if today_urls:
@@ -117,10 +125,10 @@ def main():
                     pass
         print('today high prewarmed=%d in %.1fs' % (len(today_urls), time.time() - tt), flush=True)
 
-    def run_job(job, pre_url=None):
+    def run_job(job, pre_url=None, daily_pre_url=None):
         game_id, country, rng = job
         try:
-            r = serve.fetch_trend(game_id, rng, fresh=True, country=country, pre_url=pre_url)
+            r = serve.fetch_trend(game_id, rng, fresh=True, country=country, pre_url=pre_url, daily_pre_url=daily_pre_url)
         except Exception as e:
             r = {'ok': False, 'error': str(e)[:200]}
         return game_id, country, rng, r
@@ -130,7 +138,7 @@ def main():
             json.dump(r, f, ensure_ascii=False, separators=(',', ':'))
 
     with ThreadPoolExecutor(max_workers=12) as ex:
-        futs = [ex.submit(run_job, j, job_urls.get(j)) for j in jobs]
+        futs = [ex.submit(run_job, j, job_urls.get(j), year_daily_urls.get(j)) for j in jobs]
         for fut in as_completed(futs):
             game_id, country, rng, r = fut.result()
             if r.get('ok'):
@@ -146,12 +154,27 @@ def main():
             raise SystemExit('qimai rate limited')
         print('retrying failed trends:', failed, flush=True)
         try:
-            retry_urls = dict(zip(failed, serve.sign([req_by_job[j] for j in failed])))
+            retry_in = []
+            retry_idx = {}
+            retry_daily_idx = {}
+            for j in failed:
+                retry_idx[j] = len(retry_in)
+                retry_in.append({'path': '/app/rankMore', 'params': serve.trend_request_params(j[0], j[2], j[1])})
+                if j[1] == 'cn' and j[2] == 'year':
+                    dp = dict(serve.trend_request_params(j[0], j[2], j[1]))
+                    dp['day'] = '1'
+                    dp['rankEchartType'] = '1'
+                    retry_daily_idx[j] = len(retry_in)
+                    retry_in.append({'path': '/app/rankMore', 'params': dp})
+            retry_signed = serve.sign(retry_in)
+            retry_urls = {j: retry_signed[i] for j, i in retry_idx.items()}
+            retry_daily = {j: retry_signed[i] for j, i in retry_daily_idx.items()}
         except Exception:
             retry_urls = {}
+            retry_daily = {}
         still = []
         for job in failed:
-            game_id, country, rng, r = run_job(job, retry_urls.get(job))
+            game_id, country, rng, r = run_job(job, retry_urls.get(job), retry_daily.get(job))
             if r.get('ok'):
                 write_trend(game_id, country, rng, r)
             else:
@@ -169,15 +192,7 @@ def main():
         "fetch('/api/data' + (force ? '?fresh=1' : ''), {cache:'no-store'})",
         "fetch('data.json?ts=' + Date.now(), {cache:'no-store'})",
     )
-    old_trend = ("const url = '/api/trend?id=' + encodeURIComponent(id) + '&range=' + encodeURIComponent(range) +\n"
-                 "      '&country=' + encodeURIComponent(ctry) + (fresh ? '&fresh=1' : '');")
-    new_trend = "const url = 'trends/' + encodeURIComponent(id) + '_' + encodeURIComponent(ctry) + '_' + encodeURIComponent(range) + '.json?ts=' + Date.now();"
-    if old_trend not in html2:
-        # 兼容换行/空格差异
-        html2 = re.sub(r"const url = '/api/trend\?id=' \+ encodeURIComponent\(id\) \+ '&range=' \+ encodeURIComponent\(range\) \+\s*'&country=' \+ encodeURIComponent\(ctry\) \+ \(fresh \? '&fresh=1' : ''\);", new_trend, html2)
-    else:
-        html2 = html2.replace(old_trend, new_trend)
-    if "'/api/data'" in html2 or "'/api/trend" in html2:
+    if "'/api/data'" in html2:
         print('WARN: api path replacement incomplete', flush=True)
     with open(os.path.join(out_dir, 'index.html'), 'w', encoding='utf-8') as f:
         f.write(html2)
