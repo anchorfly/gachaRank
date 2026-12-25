@@ -1111,43 +1111,60 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       if (dt.custom.start.slice(0,4) === dt.custom.end.slice(0,4)) return a + '-' + b.slice(5);
       return a + '-' + b;
     }
-    return '自定义';
-  }
-  function dayChipLabel(dt){
-    if (dt && dt.range === 'day' && dt.dayDate){
-      if (dt.dayDate === todayDateStr()) return '今天';
-      const p = dt.dayDate.split('-');
-      return p.length === 3 ? (p[1] + '.' + p[2]) : dt.dayDate;
-    }
     return '按天变化';
+  }
+  function defaultHourlyRange(){
+    const end = todayDateStr();
+    return {start: addDaysStr(end, -2), end: end};
+  }
+  function hourlyRangeKey(r){
+    return (r && r.start && r.end) ? (r.start + '~' + r.end) : '';
+  }
+  function parseHourlyRangeKey(s){
+    const p = String(s || '').split('~');
+    return (p.length === 2 && p[0] && p[1]) ? {start: p[0], end: p[1]} : defaultHourlyRange();
+  }
+  function detailHourlyKey(dt){
+    return (dt && dt.range === 'hourly' && dt.hourly) ? hourlyRangeKey(dt.hourly) : '';
+  }
+  function hourlyRangeText(r){
+    const a = dateChipText(r.start), b = dateChipText(r.end);
+    if (r.start === r.end) return a;
+    if (r.start.slice(0,4) === r.end.slice(0,4)) return a + '-' + b.slice(5);
+    return a + '-' + b;
+  }
+  function hourlyChipLabel(dt){
+    if (dt && dt.range === 'hourly' && dt.hourly){
+      const def = defaultHourlyRange();
+      if (dt.hourly.start === def.start && dt.hourly.end === def.end) return '最近三天';
+      return hourlyRangeText(dt.hourly);
+    }
+    return '按小时变化';
   }
   function customBounds(){
     const max = todayDateStr();
     return {min: addDaysStr(max, -364), max: max};
   }
-  function initDayDraft(dt){
-    const bounds = customBounds();
-    let ds = (dt && dt.dayDate) ? dt.dayDate : bounds.max;
-    if (ds < bounds.min || ds > bounds.max) ds = bounds.max;
-    const p = ds.split('-').map(Number);
-    return {y: p[0], m: p[1], date: ds};
+  function hourlyBounds(){
+    const max = todayDateStr();
+    return {min: addDaysStr(max, -91), max: max};
   }
-  function dayPopHtml(dt){
-    const draft = dt.dayDraft;
-    if (!draft) return '';
-    const bounds = customBounds();
-    const minP = bounds.min.split('-').map(Number), maxP = bounds.max.split('-').map(Number);
-    const curK = monthKey(draft.y, draft.m);
-    const minK = monthKey(minP[0], minP[1]), maxK = monthKey(maxP[0], maxP[1]);
-    const selected = draft.date || '';
-    const cal = calendarMonthHtml(draft.y, draft.m, {start: selected, end: selected}, bounds, '');
-    return '<div class="dp-backdrop" data-dp="cancel"></div>'+
-      '<div class="date-pop single" id="datePop" role="dialog" aria-label="选择日期">'+
-      '<div class="dp-nav"><button type="button" class="dp-arrow" data-dp="prev" aria-label="上个月"'+(curK > minK ? '' : ' disabled')+'>‹</button>'+
-      '<button type="button" class="dp-arrow" data-dp="next" aria-label="下个月"'+(curK < maxK ? '' : ' disabled')+'>›</button></div>'+
-      '<div class="dp-months single">'+cal+'</div>'+
-      '<div class="dp-foot"><button type="button" class="btn" data-dp="cancel">取消</button></div>'+
-      '</div>';
+  function initHourlyDraft(dt){
+    const bounds = hourlyBounds();
+    let start = '', end = '';
+    if (dt && dt.hourly && dt.hourly.start && dt.hourly.end){
+      start = dt.hourly.start; end = dt.hourly.end;
+    } else {
+      const def = defaultHourlyRange();
+      start = def.start; end = def.end;
+    }
+    if (start < bounds.min) start = bounds.min;
+    if (end > bounds.max) end = bounds.max;
+    if (start > end){ const t = start; start = end; end = t; }
+    let anchor = end;
+    if (daysBetweenStr(start, end) <= 62) anchor = start;
+    const p = anchor.split('-').map(Number);
+    return {start: start, end: end, y: p[0], m: p[1]};
   }
   function initDateDraft(dt){
     const bounds = customBounds();
@@ -1201,10 +1218,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       '<div class="dp-week"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>'+
       '<div class="dp-days">'+cells+'</div></div>';
   }
-  function datePopHtml(dt){
-    const draft = dt.dateDraft;
+  function rangePopHtml(draft, bounds, ariaLabel){
     if (!draft) return '';
-    const bounds = customBounds();
     const next = shiftMonth(draft.y, draft.m, 1);
     const minP = bounds.min.split('-').map(Number), maxP = bounds.max.split('-').map(Number);
     const minK = monthKey(minP[0], minP[1]), maxK = monthKey(maxP[0], maxP[1]);
@@ -1219,7 +1234,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       '<div class="dp-field'+(pickingEnd?' active':'')+'"><span class="dp-lab">结束日期</span><b>'+(draft.end || '请选择')+'</b></div>'+
       '</div>';
     return '<div class="dp-backdrop" data-dp="cancel"></div>'+
-      '<div class="date-pop'+(hasNext?'':' single')+'" id="datePop" role="dialog" aria-label="选择日期范围">'+
+      '<div class="date-pop'+(hasNext?'':' single')+'" id="datePop" role="dialog" aria-label="'+ariaLabel+'">'+
       fields+
       '<div class="dp-nav"><button type="button" class="dp-arrow" data-dp="prev" aria-label="上个月"'+(curK > minK ? '' : ' disabled')+'>‹</button>'+
       '<button type="button" class="dp-arrow" data-dp="next" aria-label="下个月"'+(curK < maxK ? '' : ' disabled')+'>›</button></div>'+
@@ -1228,10 +1243,16 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       '<button type="button" class="btn dp-apply" data-dp="apply"'+((draft.start && draft.end)?'':' disabled')+'>确定</button></div>'+
       '</div>';
   }
+  function datePopHtml(dt){
+    return rangePopHtml(dt.dateDraft, customBounds(), '选择日期范围');
+  }
+  function hourlyPopHtml(dt){
+    return rangePopHtml(dt.dayDraft, hourlyBounds(), '选择小时范围');
+  }
   function renderDatePopHost(){
     const dt = state.detail, host = document.getElementById('datePopHost');
     if (!dt || !host) return;
-    host.innerHTML = dt.dateOpen ? datePopHtml(dt) : (dt.dayOpen ? dayPopHtml(dt) : '');
+    host.innerHTML = dt.dateOpen ? datePopHtml(dt) : (dt.dayOpen ? hourlyPopHtml(dt) : '');
   }
   function syncRangeChips(){
     const dt = state.detail, box = document.getElementById('dRange');
@@ -1240,11 +1261,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       const r = b.dataset.range;
       let on;
       if (r === 'custom') on = (dt.range === 'custom' || dt.dateOpen);
-      else if (r === 'day') on = (dt.range === 'day' && !dt.dateOpen) || dt.dayOpen;
+      else if (r === 'hourly') on = (dt.range === 'hourly' && !dt.dateOpen) || dt.dayOpen;
       else on = (dt.range === r && !dt.dateOpen && !dt.dayOpen);
       b.classList.toggle('on', on);
       if (r === 'custom') b.innerHTML = esc(rangeChipLabel(dt)) + '<span class="car">▾</span>';
-      if (r === 'day') b.innerHTML = esc(dayChipLabel(dt)) + '<span class="car">▾</span>';
+      if (r === 'hourly') b.innerHTML = esc(hourlyChipLabel(dt)) + '<span class="car">▾</span>';
     });
   }
   function openDatePop(){
@@ -1268,21 +1289,20 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     renderDatePopHost();
     syncRangeChips();
   }
-  function openDayPop(){
+  function openHourlyPop(){
     const dt = state.detail;
     if (!dt) return;
     dt.dateOpen = false;
     dt.dateDraft = null;
-    dt.dayDraft = initDayDraft(dt);
+    dt.dayDraft = initHourlyDraft(dt);
     dt.dayOpen = true;
     dt.pickerOpen = false; dt.cmpQ = '';
     const ph = document.getElementById('dPickerHost');
     if (ph) ph.innerHTML = '';
     renderDatePopHost();
     syncRangeChips();
-    if (dt.dayDraft) warmDayMonth(dt, dt.dayDraft.y, dt.dayDraft.m);
   }
-  function closeDayPop(){
+  function closeHourlyPop(){
     const dt = state.detail;
     if (!dt || !dt.dayOpen) return;
     dt.dayOpen = false;
@@ -1290,29 +1310,39 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     renderDatePopHost();
     syncRangeChips();
   }
-  function handleDayPopAction(action, date){
+  function handleHourlyPopAction(action, date){
     const dt = state.detail;
     if (!dt || !dt.dayOpen || !dt.dayDraft) return;
     const draft = dt.dayDraft;
-    if (action === 'cancel'){ closeDayPop(); return; }
+    if (action === 'cancel'){ closeHourlyPop(); return; }
+    if (action === 'apply'){
+      if (!draft.start || !draft.end) return;
+      setDetailHourly(draft.start, draft.end);
+      return;
+    }
     if (action === 'prev' || action === 'next'){
-      const bounds = customBounds();
+      const bounds = hourlyBounds();
       const minP = bounds.min.split('-').map(Number), maxP = bounds.max.split('-').map(Number);
       const shifted = shiftMonth(draft.y, draft.m, action === 'prev' ? -1 : 1);
       const k = monthKey(shifted.y, shifted.m);
       if (k < monthKey(minP[0], minP[1]) || k > monthKey(maxP[0], maxP[1])) return;
       draft.y = shifted.y; draft.m = shifted.m;
       renderDatePopHost();
-      warmDayMonth(dt, draft.y, draft.m);
       return;
     }
     if (action === 'day' && date){
-      const bounds = customBounds();
+      const bounds = hourlyBounds();
       if (date < bounds.min || date > bounds.max) return;
-      if (date === dt.dayDate){ closeDayPop(); return; }
-      dt.dayOpen = false;
-      dt.dayDraft = null;
-      setDetailDay(date);
+      if (!draft.start || (draft.start && draft.end)){
+        draft.start = date;
+        draft.end = '';
+      } else if (date < draft.start){
+        draft.end = draft.start;
+        draft.start = date;
+      } else {
+        draft.end = date;
+      }
+      renderDatePopHost();
     }
   }
   function handleDatePopAction(action, date){
@@ -1355,7 +1385,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (!dt) return;
     dt.range = rng;
     dt.custom = rng === 'custom' ? custom : null;
-    dt.dayDate = null;
+    dt.hourly = null;
     dt.dateOpen = false;
     dt.dateDraft = null;
     dt.dayOpen = false;
@@ -1368,15 +1398,16 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     dt.loading = true;
     const baseRng = baseTrendRange(rng);
     const ctry = dt.country || curCountry();
+    const dstr = '';
     if (ctry === 'all'){
-      const ta = peekAllTrends(dt.id, baseRng);
+      const ta = peekAllTrends(dt.id, baseRng, dstr);
       if (ta && ta.data){ dt.data = ta.data; dt.loading = false; }
       (dt.cmps || []).forEach(x=>{ x.data = null; x.loading = false; x.error = null; });
     } else {
-      const tc = peekTrend(dt.id, baseRng, ctry);
+      const tc = peekTrend(dt.id, baseRng, ctry, dstr);
       if (tc && tc.data){ dt.data = tc.data; dt.loading = false; }
       (dt.cmps || []).forEach(x=>{
-        const cx = peekTrend(x.id, baseRng, ctry);
+        const cx = peekTrend(x.id, baseRng, ctry, dstr);
         x.data = (cx && cx.data) ? cx.data : null;
         x.loading = false;
         x.error = null;
@@ -1384,58 +1415,20 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     }
     fetchTrend();
   }
-  const dayWarmMap = new Map();
-  function warmDayMonth(dt, y, m){
-    if (!dt) return;
-    const nowD = new Date();
-    const ty = nowD.getFullYear(), tm = nowD.getMonth() + 1, td = nowD.getDate();
-    if (!y || !m){ y = ty; m = tm; }
-    const firstD = new Date(y, m - 1, 1);
-    const todayD = new Date(ty, tm - 1, td);
-    if (firstD > todayD) return;
-    // 当前月前 7 天已完全包含在近一周按天缓存里，无需预热
-    if (y === ty && m === tm && td <= 7) return;
-    const monthStart = y + '-' + String(m).padStart(2, '0') + '-01';
-    const ctry0 = dt.country || curCountry();
-    const list = ctry0 === 'all' ? COUNTRIES.map(x=>x[0]) : [ctry0];
-    const base = location.hostname === 'anchorfly.github.io' ? 'https://gacharank.onrender.com' : '';
-    list.forEach(ctry=>{
-      if (!gameCountryAppid(dt.id, ctry)) return;
-      const key = dt.id + '|' + ctry + '|' + monthStart;
-      const prev = dayWarmMap.get(key);
-      if (prev && Date.now() - prev < 600000) return;
-      dayWarmMap.set(key, Date.now());
-      const u = base + '/api/day?id=' + encodeURIComponent(dt.id) + '&date=' + encodeURIComponent(monthStart) +
-        '&country=' + encodeURIComponent(ctry);
-      fetch(u, {cache:'no-store'}).catch(()=>{});
-    });
-  }
-  const dayTodayWarmMap = new Map();
-  function preloadDetailDay(dt){
-    if (!dt || !state.cd) return;
-    const ctry = dt.country || curCountry();
-    const today = todayDateStr();
-    const list = ctry === 'all' ? COUNTRIES.map(x=>x[0]) : [ctry];
-    const now = Date.now();
-    list.forEach(c=>{
-      if (!gameCountryAppid(dt.id, c)) return;
-      const key = dt.id + '|' + c + '|' + today;
-      const prev = dayTodayWarmMap.get(key);
-      if (prev && now - prev < 60000) return;
-      dayTodayWarmMap.set(key, now);
-      // 打开详情时只预加载今天的小时级曲线，点击“按天变化”可直接命中缓存
-      loadTrend(dt.id, 'day', c, false, today).catch(()=>{});
-    });
-  }
-  function setDetailDay(date){
+  function setDetailHourly(start, end){
     const dt = state.detail;
     if (!dt) return;
-    const bounds = customBounds();
-    let ds = date || bounds.max;
-    if (ds < bounds.min || ds > bounds.max) ds = bounds.max;
-    dt.range = 'day';
+    const bounds = hourlyBounds();
+    let s = start || bounds.max, e = end || s;
+    if (s > e){ const t = s; s = e; e = t; }
+    if (s < bounds.min) s = bounds.min;
+    if (e > bounds.max) e = bounds.max;
+    if (s > e) s = e;
+    const hr = {start: s, end: e};
+    const dstr = hourlyRangeKey(hr);
+    dt.range = 'hourly';
     dt.custom = null;
-    dt.dayDate = ds;
+    dt.hourly = hr;
     dt.dateOpen = false;
     dt.dateDraft = null;
     dt.dayOpen = false;
@@ -1448,21 +1441,38 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     dt.loading = true;
     const ctry = dt.country || curCountry();
     if (ctry === 'all'){
-      const ta = peekAllTrends(dt.id, 'day', ds);
+      const ta = peekAllTrends(dt.id, 'hourly', dstr);
       if (ta && ta.data){ dt.data = ta.data; dt.loading = false; }
       (dt.cmps || []).forEach(x=>{ x.data = null; x.loading = false; x.error = null; });
     } else {
-      const tc = peekTrend(dt.id, 'day', ctry, ds);
+      const tc = peekTrend(dt.id, 'hourly', ctry, dstr);
       if (tc && tc.data){ dt.data = tc.data; dt.loading = false; }
       (dt.cmps || []).forEach(x=>{
-        const cx = peekTrend(x.id, 'day', ctry, ds);
+        const cx = peekTrend(x.id, 'hourly', ctry, dstr);
         x.data = (cx && cx.data) ? cx.data : null;
         x.loading = false;
         x.error = null;
       });
     }
     fetchTrend();
-    warmDayMonth(dt, Number(ds.slice(0,4)), Number(ds.slice(5,7)));
+  }
+  const dayTodayWarmMap = new Map();
+  function preloadDetailHourly(dt){
+    if (!dt || !state.cd) return;
+    const ctry = dt.country || curCountry();
+    const def = defaultHourlyRange();
+    const dstr = hourlyRangeKey(def);
+    const list = ctry === 'all' ? COUNTRIES.map(x=>x[0]) : [ctry];
+    const now = Date.now();
+    list.forEach(c=>{
+      if (!gameCountryAppid(dt.id, c)) return;
+      const key = dt.id + '|' + c + '|' + dstr;
+      const prev = dayTodayWarmMap.get(key);
+      if (prev && now - prev < 60000) return;
+      dayTodayWarmMap.set(key, now);
+      // 打开详情时预加载最近三天（含今天）的小时级曲线，点击“按小时变化”直接命中缓存
+      loadTrend(dt.id, 'hourly', c, false, dstr).catch(()=>{});
+    });
   }
   function renderDetailView(){
     const dt = state.detail;
@@ -1498,7 +1508,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       }
       cmpHtml += '</div><div class="cmp-host" id="dPickerHost">'+(dt.pickerOpen?cmpPickerHtml(dt):'')+'</div>';
     }
-    const rangeBtns = '<button type="button" class="chip chip-day'+(((dt.range==='day' && !dt.dateOpen)||dt.dayOpen)?' on':'')+'" data-range="day">'+esc(dayChipLabel(dt))+'<span class="car">▾</span></button>'+
+    const rangeBtns = '<button type="button" class="chip chip-day'+(((dt.range==='hourly' && !dt.dateOpen)||dt.dayOpen)?' on':'')+'" data-range="hourly">'+esc(hourlyChipLabel(dt))+'<span class="car">▾</span></button>'+
       [['week','近一周'],['month','近一个月'],['3m','近三个月'],['year','近一年']].map(x=>
       '<button type="button" class="chip'+((dt.range===x[0] && !dt.dateOpen && !dt.dayOpen)?' on':'')+'" data-range="'+x[0]+'">'+x[1]+'</button>').join('')+
       '<button type="button" class="chip chip-custom'+((dt.range==='custom'||dt.dateOpen)?' on':'')+'" data-range="custom">'+esc(rangeChipLabel(dt))+'<span class="car">▾</span></button>';
@@ -1507,7 +1517,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       '<div class="dinfo"><div class="dname">'+esc(g.name)+gameTag(g)+'</div>'+
       statsHtml+'</div></div>'+
       '<div class="dctl"><div class="range-wrap"><div class="chips" id="dRange">'+rangeBtns+
-      '</div><div class="date-pop-host" id="datePopHost">'+(dt.dateOpen ? datePopHtml(dt) : (dt.dayOpen ? dayPopHtml(dt) : ''))+'</div></div>'+cmpHtml+'</div>'+
+      '</div><div class="date-pop-host" id="datePopHost">'+(dt.dateOpen ? datePopHtml(dt) : (dt.dayOpen ? hourlyPopHtml(dt) : ''))+'</div></div>'+cmpHtml+'</div>'+
       '<div id="dBody">';
     if (dt.loading){
       html += renderChartSkeleton();
@@ -1620,8 +1630,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       const map = new Map();
       picked.pts.forEach(p=>{
         if (!p || typeof p.ts !== 'number') return;
-        const bp = bjParts(p.ts);
-        map.set(bp.min, {min: bp.min, v: p.v, ts: p.ts});
+        map.set(p.ts, {v: p.v, ts: p.ts});
       });
       const keys = Array.from(map.keys()).sort((a,b)=>a-b);
       if (!keys.length || !keys.some(k=> map.get(k).v != null)) return;
@@ -1654,7 +1663,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       });
     }
     if (!entries.length){
-      box.innerHTML = '<div class="chempty">所选日期暂无小时排名数据</div>';
+      box.innerHTML = '<div class="chempty">所选时段暂无小时排名数据</div>';
       if (legendEl) legendEl.innerHTML = '';
       return;
     }
@@ -1670,14 +1679,14 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     }
     const n = keys.length;
     const keyTs = new Map();
-    entries.forEach(e=> e.keys.forEach(k=>{ if (!keyTs.has(k)) keyTs.set(k, e.map.get(k).ts); }));
+    entries.forEach(e=> e.keys.forEach(k=>{ if (!keyTs.has(k)) keyTs.set(k, k); }));
     entries.forEach(e=>{
       e.vals = keys.map(k=>{
         if (e.map.has(k)){
           const v = e.map.get(k).v;
           return (typeof v === 'number' && v > 0) ? v : null;
         }
-        let bv = null, bd = 16;
+        let bv = null, bd = 16 * 60000;
         e.keys.forEach(ek=>{
           const diff = Math.abs(ek - k);
           if (diff < bd){ bd = diff; const v = e.map.get(ek).v; bv = (typeof v === 'number' && v > 0) ? v : null; }
@@ -1695,12 +1704,13 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const narrow = W < 320;
     const ml = narrow ? 42 : 58, mr = narrow ? 18 : 30, mb = 42, mt = 26;
     const iw = W - ml - mr, ih = H - mt - mb;
-    const firstMin = keys.length ? keys[0] : 0;
-    const lastMin = keys.length ? keys[keys.length - 1] : 60;
-    const maxMin = Math.max(lastMin, firstMin + 60);
-    const axisMaxMin = Math.max(60, Math.ceil(maxMin / 60) * 60);
-    const xAt = i => ml + iw * (keys[i] / axisMaxMin);
-    const xAtMin = m => ml + iw * (m / axisMaxMin);
+    const hr = (dt.range === 'hourly' && dt.hourly) ? dt.hourly : defaultHourlyRange();
+    const rangeStartTs = Date.parse(hr.start + 'T00:00:00+08:00');
+    const lastTs = keys.length ? keys[keys.length - 1] : rangeStartTs;
+    const rangeEndTs = Math.max(lastTs, rangeStartTs + 3600000, Math.ceil(lastTs / 3600000) * 3600000);
+    const spanMs = Math.max(3600000, rangeEndTs - rangeStartTs);
+    const xAtTs = ts => ml + iw * ((ts - rangeStartTs) / spanMs);
+    const xAt = i => xAtTs(keys[i]);
     let maxRank = 0;
     entries.forEach(e=> e.vals.forEach(v=>{ if (v != null && v > maxRank) maxRank = v; }));
     const yMax = niceRankMax(Math.max(maxRank, 10));
@@ -1719,16 +1729,30 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     });
 
     let xlab = '';
-    const stepH = W < 420 ? 6 : (W < 700 ? 4 : 3);
-    const maxHour = Math.floor(maxMin / 60);
-    const tickHours = [];
-    for (let h=0; h<=maxHour; h+=stepH) tickHours.push(h);
-    if (maxHour > 0 && tickHours.length && maxHour - tickHours[tickHours.length - 1] >= stepH / 2) tickHours.push(maxHour);
-    tickHours.forEach(h=>{
-      const xx = xAtMin(h * 60);
+    const totalHours = spanMs / 3600000;
+    let stepH;
+    if (totalHours <= 24) stepH = W < 420 ? 6 : (W < 700 ? 4 : 3);
+    else {
+      const maxTicks = Math.max(3, Math.floor(iw / (W < 560 ? 56 : 72)));
+      const rawStep = totalHours / maxTicks;
+      const choices = [6, 12, 24, 48, 72, 120, 168, 240, 360, 480, 720];
+      stepH = choices.find(c=> c >= rawStep) || Math.ceil(rawStep / 24) * 24;
+    }
+    for (let h = 0; h <= totalHours + 0.001; h += stepH){
+      const tickTs = rangeStartTs + h * 3600000;
+      if (tickTs > rangeEndTs + 60000) break;
+      const maxTickTs = Date.parse(hr.end + 'T23:59:59+08:00');
+      if (tickTs > maxTickTs) break;
+      const p = bjParts(tickTs);
+      let lab;
+      if (totalHours <= 24) lab = pad2(p.hh) + ':00';
+      else if (p.hh === 0) lab = p.mo + '.' + p.d;
+      else lab = pad2(p.hh) + ':00';
+      if (!lab) continue;
+      const xx = xAtTs(tickTs);
       const anchor = xx <= ml + 4 ? 'start' : (xx >= W - mr - 4 ? 'end' : 'middle');
-      xlab += '<text class="xl" x="'+xx.toFixed(1)+'" y="'+(H-14)+'" text-anchor="'+anchor+'">'+pad2(h)+':00</text>';
-    });
+      xlab += '<text class="xl" x="'+xx.toFixed(1)+'" y="'+(H-14)+'" text-anchor="'+anchor+'">'+lab+'</text>';
+    }
 
     function pathFor(vals){
       let out = '';
@@ -1757,10 +1781,12 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       if (pd){
         paths += '<path d="'+pd+'" fill="none" stroke="'+e.color+'" stroke-width="'+(e.isMain || entries.length === 1 ? 2.4 : 2.1)+'" stroke-linejoin="round" stroke-linecap="round"></path>';
       }
-      e.vals.forEach((v, i)=>{
-        if (v == null) return;
-        dots += '<circle cx="'+xAt(i).toFixed(1)+'" cy="'+yAt(v).toFixed(1)+'" r="'+(e.isMain ? 3.3 : 3)+'" fill="'+e.color+'" stroke="'+dotStroke+'" stroke-width="1.5"></circle>';
-      });
+      if (n <= 420){
+        e.vals.forEach((v, i)=>{
+          if (v == null) return;
+          dots += '<circle cx="'+xAt(i).toFixed(1)+'" cy="'+yAt(v).toFixed(1)+'" r="'+(e.isMain ? 3.3 : 3)+'" fill="'+e.color+'" stroke="'+dotStroke+'" stroke-width="1.5"></circle>';
+        });
+      }
       let cap;
       if (e.isMain) cap = W < 480 ? 4 : Math.max(5, Math.min(10, Math.floor(iw / 85)));
       else cap = W < 480 ? 3 : Math.max(4, Math.min(8, Math.floor(iw / 90)));
@@ -1791,7 +1817,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       });
     });
 
-    const aria = hasMain ? (mainEntry.label + '当日排名变化折线图') : '各地区当日排名变化折线图';
+    const aria = hasMain ? (mainEntry.label + '小时排名变化折线图') : '各地区小时排名变化折线图';
     const svg =
       '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" role="img" aria-label="'+aria+'">'+
       grid + xlab + paths + dots + labels +
@@ -1822,8 +1848,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         if (dd < bd){ bd = dd; i = k; }
       }
       const px = xAt(i);
-      const min = keys[i];
-      const ts = keyTs.has(min) ? keyTs.get(min) : (Date.parse((dt.dayDate || d.date || '') + 'T00:00:00+08:00') + min * 60000);
+      const ts = keys[i];
       focus.style.display = '';
       fline.setAttribute('x1', px); fline.setAttribute('x2', px);
       let fd = '';
@@ -2108,7 +2133,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (!dt || !dt.data) return;
     const d = dt.data;
     const dCountry = dt.country || curCountry();
-    if (dt.range === 'day'){
+    if (dt.range === 'hourly'){
       drawDayChart(box, dt, document.getElementById('clegend'));
       return;
     }
@@ -2438,13 +2463,13 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const dt = state.detail;
     if (!dt || (!dt.dateOpen && !dt.dayOpen)) return;
     if (e.target && e.target.closest && (e.target.closest('#datePop') || e.target.closest('[data-dp]') ||
-      e.target.closest('#dRange button[data-range="custom"]') || e.target.closest('#dRange button[data-range="day"]'))) return;
+      e.target.closest('#dRange button[data-range="custom"]') || e.target.closest('#dRange button[data-range="hourly"]'))) return;
     if (dt.dateOpen) closeDatePop();
-    if (dt.dayOpen) closeDayPop();
+    if (dt.dayOpen) closeHourlyPop();
   }, true);
   document.addEventListener('keydown', e=>{
     if (e.key === 'Escape' && state.detail && state.detail.dateOpen) closeDatePop();
-    if (e.key === 'Escape' && state.detail && state.detail.dayOpen) closeDayPop();
+    if (e.key === 'Escape' && state.detail && state.detail.dayOpen) closeHourlyPop();
   });
 
   /* ===== 渲染入口 ===== */
@@ -2544,8 +2569,70 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   const TREND_STORE_KEY = 'qimai-trends-v2';
   const TREND_STORE_MAX = 24;
   const trendCache = new Map(); // key -> {ts, data, promise}
+  const hourlyRawCache = new Map(); // id|country -> {ts, data, promise}
+  function hourlyRawKey(id, country){
+    return id + '|' + (country || 'cn');
+  }
   function trendKey(id, range, country, date){
-    return id + '|' + (country || 'cn') + '|' + range + ((range === 'day' && date) ? '|' + date : '');
+    return id + '|' + (country || 'cn') + '|' + range + ((range === 'hourly' && date) ? '|' + date : '');
+  }
+  function fetchTrendJson(u){
+    let ctl = null, timer = null;
+    if (typeof AbortController !== 'undefined'){
+      ctl = new AbortController();
+      timer = setTimeout(()=>{ try{ ctl.abort(); }catch(e){} }, 15000);
+    }
+    return fetch(u, ctl ? {cache:'no-store', signal: ctl.signal} : {cache:'no-store'}).then(res=>{
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    }).finally(()=>{ if (timer) clearTimeout(timer); });
+  }
+  function filterHourlyRange(raw, start, end){
+    const a = Date.parse(start + 'T00:00:00+08:00');
+    const b = Date.parse(end + 'T00:00:00+08:00') + 86400000 - 1;
+    const series = [];
+    ((raw && raw.series) || []).forEach(s=>{
+      const pts = ((s && s.points) || []).filter(p=> Array.isArray(p) && typeof p[0] === 'number' && p[0] >= a && p[0] <= b);
+      if (pts.some(p=> typeof p[1] === 'number' && p[1] > 0)) series.push({id: s.id, name: s.name, points: pts});
+    });
+    return Object.assign({}, raw || {}, {
+      range: 'hourly', start: start, end: end, series: series,
+      empty_reason: series.length ? '' : '所选时段暂无小时排名数据',
+    });
+  }
+  function loadHourlyRaw(id, country, fresh){
+    const ctry = country || 'cn';
+    const key = hourlyRawKey(id, ctry);
+    const now = Date.now();
+    if (!fresh){
+      const c = hourlyRawCache.get(key);
+      if (c){
+        if (c.data && now - c.ts < TREND_TTL_MS) return Promise.resolve(c.data);
+        if (c.promise) return c.promise;
+      }
+    }
+    const prev = hourlyRawCache.get(key) || null;
+    const name = encodeURIComponent(id) + '_' + encodeURIComponent(ctry) + '_hourly.json';
+    const staticUrl = 'https://anchorfly.github.io/gachaRank/trends/' + name + '?ts=' + Date.now();
+    const staticRetryUrl = staticUrl + '&r=' + Date.now();
+    const liveBase = location.hostname === 'anchorfly.github.io' ? 'https://gacharank.onrender.com' : '';
+    const liveUrl = liveBase + '/live/trends/' + name + '?ts=' + Date.now();
+    const promise = fetchTrendJson(staticUrl)
+      .catch(()=> new Promise(r=>setTimeout(r, 300)).then(()=> fetchTrendJson(staticRetryUrl)))
+      .catch(()=> fetchTrendJson(liveUrl))
+      .then(j=>{
+        if (!j || !j.ok) throw new Error((j && j.error) || '小时排名数据异常');
+        const ts = Date.now();
+        hourlyRawCache.set(key, {ts: ts, data: j, promise: null});
+        return j;
+      }).catch(err=>{
+        if (prev && prev.data) hourlyRawCache.set(key, {ts: prev.ts, data: prev.data, promise: null});
+        else hourlyRawCache.delete(key);
+        throw err;
+      });
+    if (prev && prev.data && !fresh) hourlyRawCache.set(key, {ts: prev.ts, data: prev.data, promise: promise});
+    else hourlyRawCache.set(key, {ts: now, data: null, promise: promise});
+    return promise;
   }
   function readTrendStore(){
     try{
@@ -2592,7 +2679,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   }
   function loadTrend(id, range, country, fresh, date){
     const ctry = country || 'cn';
-    const dstr = range === 'day' ? (date || todayDateStr()) : '';
+    const dstr = range === 'hourly' ? (date || hourlyRangeKey(defaultHourlyRange())) : '';
     const key = trendKey(id, range, ctry, dstr);
     const now = Date.now();
     if (!fresh){
@@ -2605,41 +2692,26 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const prev = trendCache.get(key) || null;
     if (!gameCountryAppid(id, ctry)){
       const empty = {ok: true, game_id: String(id), country: ctry, range: range, series: [], empty_reason: '暂无排名趋势数据'};
-      if (range === 'day') empty.date = dstr;
+      if (range === 'hourly') empty.hourly = dstr;
       const ts = Date.now();
       trendCache.set(key, {ts: ts, data: empty, promise: null});
       saveStoredTrend(key, empty);
       return Promise.resolve(empty);
     }
-    const fetchTrendJson = (u)=>{
-      let ctl = null, timer = null;
-      if (typeof AbortController !== 'undefined'){
-        ctl = new AbortController();
-        timer = setTimeout(()=>{ try{ ctl.abort(); }catch(e){} }, 15000);
-      }
-      return fetch(u, ctl ? {cache:'no-store', signal: ctl.signal} : {cache:'no-store'}).then(res=>{
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        return res.json();
-      }).finally(()=>{ if (timer) clearTimeout(timer); });
-    };
-    if (range === 'day'){
-      const base = location.hostname === 'anchorfly.github.io' ? 'https://gacharank.onrender.com' : '';
-      const dayUrl = base + '/api/day?id=' + encodeURIComponent(id) + '&date=' + encodeURIComponent(dstr) +
-        '&country=' + encodeURIComponent(ctry) + (fresh ? '&fresh=1' : '');
-      const dayRetry = dayUrl + (dayUrl.indexOf('?') >= 0 ? '&' : '?') + 'r=' + Date.now();
-      const promise = fetchTrendJson(dayUrl)
-        .catch(()=> new Promise(r=>setTimeout(r, 500)).then(()=> fetchTrendJson(dayRetry)))
-        .then(j=>{
-          if (!j.ok) throw new Error(j.error || '按天排名接口返回异常');
-          const ts = Date.now();
-          trendCache.set(key, {ts: ts, data: j, promise: null});
-          saveStoredTrend(key, j);
-          return j;
-        }).catch(err=>{
-          if (prev && prev.data) trendCache.set(key, prev);
-          else trendCache.delete(key);
-          throw err;
-        });
+    if (range === 'hourly'){
+      const hr = parseHourlyRangeKey(dstr);
+      const promise = loadHourlyRaw(id, ctry, fresh).then(raw=>{
+        const j = filterHourlyRange(raw, hr.start, hr.end);
+        if (!j.ok) throw new Error(j.error || '小时排名数据异常');
+        const ts = Date.now();
+        trendCache.set(key, {ts: ts, data: j, promise: null});
+        saveStoredTrend(key, j);
+        return j;
+      }).catch(err=>{
+        if (prev && prev.data) trendCache.set(key, {ts: prev.ts, data: prev.data, promise: null});
+        else trendCache.delete(key);
+        throw err;
+      });
       if (prev && prev.data && !fresh) trendCache.set(key, {ts: prev.ts, data: prev.data, promise: promise});
       else trendCache.set(key, {ts: now, data: null, promise: promise});
       return promise;
@@ -2672,9 +2744,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function ensureCmpTrend(dt, item, fresh){
     if (!dt || !item) return Promise.resolve();
     const cid = item.id, rng = dt.range, baseRng = baseTrendRange(rng), ctry = dt.country || curCountry();
-    const dstr = rng === 'day' ? (dt.dayDate || todayDateStr()) : '';
+    const dstr = rng === 'hourly' ? detailHourlyKey(dt) : '';
     const alive = ()=> state.detail === dt && dt.country === ctry && (dt.cmps || []).indexOf(item) >= 0 && dt.range === rng &&
-      (rng !== 'day' || (dt.dayDate || todayDateStr()) === dstr);
+      (rng !== 'hourly' || detailHourlyKey(dt) === dstr);
     if (!fresh){
       const c = peekTrend(cid, baseRng, ctry, dstr);
       if (c && c.data){
@@ -2760,10 +2832,10 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const dt = state.detail;
     if (!dt) return;
     const rng = dt.range, baseRng = baseTrendRange(rng), ctry = dt.country || curCountry();
-    const dstr = rng === 'day' ? (dt.dayDate || todayDateStr()) : '';
+    const dstr = rng === 'hourly' ? detailHourlyKey(dt) : '';
     const isAll = ctry === 'all';
     const alive = ()=> state.detail === dt && dt.range === rng && dt.country === ctry &&
-      (rng !== 'day' || (dt.dayDate || todayDateStr()) === dstr);
+      (rng !== 'hourly' || detailHourlyKey(dt) === dstr);
     if (!fresh){
       const c = isAll ? peekAllTrends(dt.id, baseRng, dstr) : peekTrend(dt.id, baseRng, ctry, dstr);
       if (c && c.data){
@@ -2811,11 +2883,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (m){
       const id = m[1];
       if (!state.detail || state.detail.id !== id){
-        state.detail = {id: id, platform: 'iphone', country: curCountry(), range: 'week', custom: null, dayDate: null, data: null, loading: true, error: null, hidden: new Set(),
+        state.detail = {id: id, platform: 'iphone', country: curCountry(), range: 'week', custom: null, hourly: null, data: null, loading: true, error: null, hidden: new Set(),
           cmps: [], pickerOpen: false, cmpQ: '', dateOpen: false, dateDraft: null, dayOpen: false, dayDraft: null};
         state.view = 'detail';
         fetchTrend();
-        preloadDetailDay(state.detail);
+        preloadDetailHourly(state.detail);
       } else {
         state.view = 'detail';
       }
@@ -2864,7 +2936,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     dt.data = null;
     dt.loading = true;
     const baseRng = baseTrendRange(dt.range);
-    const dstr = dt.range === 'day' ? (dt.dayDate || todayDateStr()) : '';
+    const dstr = dt.range === 'hourly' ? detailHourlyKey(dt) : '';
     if (c !== 'all'){
       const tc = peekTrend(dt.id, baseRng, c, dstr);
       dt.data = (tc && tc.data) ? tc.data : null;
@@ -2876,7 +2948,6 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         x.error = null;
       });
     }
-    if (dt.range === 'day') dt.dayDate = dstr;
     fetchTrend();
   }
   document.getElementById('listControls').addEventListener('click', e=>{
@@ -2899,7 +2970,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     }
     const dpBtn = e.target.closest('[data-dp]');
     if (dpBtn && state.detail && state.detail.dayOpen){
-      handleDayPopAction(dpBtn.dataset.dp, dpBtn.dataset.date);
+      handleHourlyPopAction(dpBtn.dataset.dp, dpBtn.dataset.date);
       return;
     }
     if (dpBtn && state.detail && state.detail.dateOpen){
@@ -2911,13 +2982,14 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       const dt = state.detail;
       const rng = rbtn.dataset.range;
       if (!dt) return;
-      if (rng === 'day'){
-        if (dt.range === 'day'){
-          if (dt.dayOpen) closeDayPop(); else openDayPop();
+      if (rng === 'hourly'){
+        if (dt.range === 'hourly'){
+          if (dt.dayOpen) closeHourlyPop(); else openHourlyPop();
           return;
         }
         if (dt.loading) return;
-        setDetailDay(todayDateStr());
+        const def = defaultHourlyRange();
+        setDetailHourly(def.start, def.end);
         return;
       }
       if (dt.loading) return;

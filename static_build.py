@@ -99,43 +99,89 @@ def main():
             dp['rankEchartType'] = '1'
             year_daily_idx[job] = len(signed_inputs)
             signed_inputs.append({'path': '/app/rankMore', 'params': dp})
-    today_pairs = sorted(set((job[0], job[1]) for job in jobs))
-    today_idx = {}
-    for pair in today_pairs:
-        params = serve.today_high_request_params(pair[0], pair[1])
+    # 国服小时级数据直接复用近三个月趋势响应里的 day=0 小时表；
+    # 海外地区趋势是日级数据，额外请求最近 7 天小时表，既生成小时级静态文件，也预热当日最高排名。
+    hourly_pairs = sorted(set((job[0], job[1]) for job in jobs if job[1] != 'cn'))
+    hourly_idx = {}
+    for pair in hourly_pairs:
+        params = serve.hourly_window_request_params(pair[0], pair[1], days=6)
         if params:
-            today_idx[pair] = len(signed_inputs)
+            hourly_idx[pair] = len(signed_inputs)
             signed_inputs.append({'path': '/app/rankMore', 'params': params})
     ts = time.time()
     signed_urls = serve.sign(signed_inputs) if signed_inputs else []
     job_urls = {job: signed_urls[i] for job, i in job_idx.items()}
     year_daily_urls = {job: signed_urls[i] for job, i in year_daily_idx.items()}
-    today_urls = {pair: signed_urls[i] for pair, i in today_idx.items()}
-    print('trends signed=%d today=%d year_daily=%d in %.1fs' % (len(jobs), len(today_urls), len(year_daily_urls), time.time() - ts), flush=True)
+    hourly_urls = {pair: signed_urls[i] for pair, i in hourly_idx.items()}
+    print('trends signed=%d hourly=%d year_daily=%d in %.1fs' % (len(jobs), len(hourly_urls), len(year_daily_urls), time.time() - ts), flush=True)
 
-    # 预先抓取每款游戏每个地区的当日小时级曲线，算出真正的当日最高排名并写入内存缓存
-    if today_urls:
-        tt = time.time()
+    def write_hourly(game_id, country, payload):
+        with open(os.path.join(out_dir, 'trends', '%s_%s_hourly.json' % (game_id, country)), 'w', encoding='utf-8') as f:
+            json.dump(payload, f, ensure_ascii=False, separators=(',', ':'))
+
+    # 预先生成非国服最近几天的多日小时级静态文件，同时预热当日最高排名缓存
+    hourly_failed = []
+    if hourly_urls:
+        th = time.time()
         with ThreadPoolExecutor(max_workers=12) as ex:
-            futs = [ex.submit(serve.fetch_today_high, pair[0], pair[1], pre_url=url, fresh=True) for pair, url in today_urls.items()]
+            futs = {ex.submit(serve.fetch_hourly_window_payload, pair[0], pair[1], 6, url): pair for pair, url in hourly_urls.items()}
             for fut in as_completed(futs):
+                pair = futs[fut]
                 try:
-                    fut.result()
-                except Exception:
-                    pass
-        print('today high prewarmed=%d in %.1fs' % (len(today_urls), time.time() - tt), flush=True)
+                    payload = fut.result()
+                except Exception as e:
+                    payload = {'ok': False, 'error': str(e)[:200]}
+                if payload and payload.get('ok'):
+                    write_hourly(pair[0], pair[1], payload)
+                else:
+                    hourly_failed.append((pair, str((payload or {}).get('error') or 'hourly payload failed')))
+        print('hourly window fetched=%d failed=%d in %.1fs' % (len(hourly_urls) - len(hourly_failed), len(hourly_failed), time.time() - th), flush=True)
+    if hourly_failed:
+        rate_limited_h = [pair for pair, err in hourly_failed if '账号异常' in err or '半小时后重试' in err]
+        if rate_limited_h:
+            print('rate limited on hourly windows, abort:', rate_limited_h[:5], flush=True)
+            raise SystemExit('qimai rate limited')
+        print('retrying failed hourly windows:', [pair for pair, _ in hourly_failed], flush=True)
+        try:
+            rh_in = []
+            rh_idx = {}
+            for pair, _ in hourly_failed:
+                rh_idx[pair] = len(rh_in)
+                rh_in.append({'path': '/app/rankMore', 'params': serve.hourly_window_request_params(pair[0], pair[1], days=6)})
+            rh_signed = serve.sign(rh_in)
+            rh_urls = {pair: rh_signed[i] for pair, i in rh_idx.items()}
+        except Exception:
+            rh_urls = {}
+        still_h = []
+        for pair, _ in hourly_failed:
+            try:
+                payload = serve.fetch_hourly_window_payload(pair[0], pair[1], 6, pre_url=rh_urls.get(pair))
+            except Exception as e:
+                payload = {'ok': False, 'error': str(e)[:200]}
+            if payload and payload.get('ok'):
+                write_hourly(pair[0], pair[1], payload)
+            else:
+                still_h.append((pair, str((payload or {}).get('error') or 'hourly payload failed')))
+        if still_h:
+            print('hourly still failed:', still_h[:10], flush=True)
+            if len(still_h) > max(5, int(len(hourly_pairs) * 0.05)):
+                raise SystemExit('too many hourly failures %d/%d' % (len(still_h), len(hourly_pairs)))
 
     def run_job(job, pre_url=None, daily_pre_url=None):
         game_id, country, rng = job
         try:
-            r = serve.fetch_trend(game_id, rng, fresh=True, country=country, pre_url=pre_url, daily_pre_url=daily_pre_url)
+            r = serve.fetch_trend(game_id, rng, fresh=True, country=country, pre_url=pre_url,
+                                 daily_pre_url=daily_pre_url, include_hourly=(country == 'cn' and rng == '3m'))
         except Exception as e:
             r = {'ok': False, 'error': str(e)[:200]}
         return game_id, country, rng, r
 
     def write_trend(game_id, country, rng, r):
+        hourly_payload = r.pop('hourly', None)
         with open(os.path.join(out_dir, 'trends', '%s_%s_%s.json' % (game_id, country, rng)), 'w', encoding='utf-8') as f:
             json.dump(r, f, ensure_ascii=False, separators=(',', ':'))
+        if country == 'cn' and rng == '3m' and hourly_payload is not None:
+            write_hourly(game_id, country, hourly_payload)
 
     with ThreadPoolExecutor(max_workers=12) as ex:
         futs = [ex.submit(run_job, j, job_urls.get(j), year_daily_urls.get(j)) for j in jobs]

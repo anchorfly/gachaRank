@@ -762,6 +762,95 @@ def parse_today_high(j):
     return out
 
 
+def hourly_window_request_params(game_id, country='cn', days=6):
+    """最近若干天的小时级排名请求参数，用于预生成小时级静态文件。"""
+    params = today_high_request_params(game_id, country)
+    if not params:
+        return None
+    today = now_bj().date()
+    params['sdate'] = (today - timedelta(days=days)).strftime('%Y-%m-%d')
+    return params
+
+
+def build_hourly_payload(gid_en, appid, country, order, table, step):
+    """把 /app/rankMore 的 day=0 小时表整理成多日小时级静态数据。
+    只保留至少有一条曲线有效的时刻，避免海外地区历史空行把文件撑大。"""
+    by_ts = {}
+    for row in (table or []):
+        if not isinstance(row, dict):
+            continue
+        ts = row.get('date')
+        if not isinstance(ts, (int, float)):
+            continue
+        ts = int(ts)
+        vals = {}
+        any_valid = False
+        for gid, _ in order:
+            v = _rank_val(row.get(gid))
+            if v is not None:
+                any_valid = True
+            vals[gid] = v
+        if any_valid:
+            by_ts[ts] = vals
+    ts_list = sorted(by_ts.keys())
+    series = []
+    for gid, name in order:
+        pts = [[ts, by_ts[ts].get(gid)] for ts in ts_list]
+        if any(p[1] is not None for p in pts):
+            series.append({'id': gid, 'name': name, 'points': pts})
+    out = {
+        'ok': True, 'appid': appid or '', 'game_id': str(gid_en), 'country': country,
+        'range': 'hourly', 'fetched_at': now_bj().strftime('%Y-%m-%d %H:%M:%S'),
+        'step': int(step or 3600), 'series': series,
+        'empty_reason': '' if series else '暂无小时排名数据',
+    }
+    if ts_list:
+        out['start'] = datetime.fromtimestamp(ts_list[0] / 1000.0, TZ8).strftime('%Y-%m-%d')
+        out['end'] = datetime.fromtimestamp(ts_list[-1] / 1000.0, TZ8).strftime('%Y-%m-%d')
+    return out
+
+
+def fetch_hourly_window_payload(game_id, country='cn', days=6, pre_url=None):
+    """拉取最近若干天小时级排名，返回可直接发布的静态小时数据，并预热当日最高排名缓存。"""
+    if country not in COUNTRIES:
+        country = 'cn'
+    gid_en = str(game_id)
+    appid = appid_for(gid_en, country)
+    if not appid:
+        return build_hourly_payload(gid_en, '', country, [], [], 3600)
+    params = hourly_window_request_params(gid_en, country, days)
+    if not params:
+        return build_hourly_payload(gid_en, appid, country, [], [], 3600)
+    try:
+        url = pre_url or sign([{'path': '/app/rankMore', 'params': params}])[0]
+        j = http_get_json(url, timeout=(4, 12))
+    except Exception as e:
+        return {'ok': False, 'error': str(e)[:300]}
+    if not isinstance(j, dict):
+        return {'ok': False, 'error': '七麦小时级接口无响应'}
+    if j.get('code') != 10000:
+        msg = j.get('msg') or ''
+        if j.get('code') == 20000:
+            today_s = now_bj().strftime('%Y-%m-%d')
+            key = '%s|%s|%s' % (appid, country, today_s)
+            with TODAY_HIGH_LOCK:
+                TODAY_HIGH_CACHE[key] = {'ts': time.time(), 'data': {}, 'ttl': 120}
+            return build_hourly_payload(gid_en, appid, country, [], [], 3600)
+        return {'ok': False, 'error': msg or '七麦小时级接口返回异常'}
+    d = j.get('data') or {}
+    order = _parse_rank_order(d)
+    step = d.get('step') or 3600
+    table = d.get('table') or []
+    payload = build_hourly_payload(gid_en, appid, country, order, table, step)
+    # 这份响应本身包含今天的小时数据，顺便写入当日最高排名缓存，趋势任务不用再额外请求
+    today_s = now_bj().strftime('%Y-%m-%d')
+    key = '%s|%s|%s' % (appid, country, today_s)
+    th = parse_today_high(j)
+    with TODAY_HIGH_LOCK:
+        TODAY_HIGH_CACHE[key] = {'ts': time.time(), 'data': th, 'ttl': 1800 if th else 120}
+    return payload
+
+
 def fetch_today_high(game_id, country='cn', pre_url=None, fresh=False):
     if country not in COUNTRIES:
         country = 'cn'
@@ -896,7 +985,7 @@ def _store_hourly_days_from_table(gid_en, appid, country, order, table, step, ts
         _store_day_payload(appid, gid_en, country, ds, order, rows_by_ts, step, ts_now=ts_now)
 
 
-def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None, daily_pre_url=None):
+def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None, daily_pre_url=None, include_hourly=False):
     """/app/rankMore 排名趋势（iPhone 各地区畅销榜）。
     国服周/月/三个月用小时级数据按天取最小名次；一年区间小时历史只有最近约三个月，
     因此另取日级表补齐全年，最近有小时数据的日期仍优先用小时级的最小名次。
@@ -953,6 +1042,8 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None, da
         if j.get('code') == 20000:
             # 未获取到排行数据：游戏没进畅销榜，按空数据正常返回
             out = dict(base_out, series=[], empty_reason=msg or '未获取到排行数据')
+            if include_hourly and day_flag == '0':
+                out['hourly'] = build_hourly_payload(gid_cn, appid, country, [], [], 3600)
             with TREND_LOCK:
                 TREND_CACHE[key] = {'ts': time.time(), 'data': out}
             res = dict(out)
@@ -1059,11 +1150,16 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None, da
         if any_valid:
             series.append({'id': gid, 'name': name, 'points': pts})
     out = dict(base_out, step=step, series=series, empty_reason='' if series else '暂无排名趋势数据')
+    hourly_payload = None
+    if include_hourly and day_flag == '0':
+        hourly_payload = build_hourly_payload(gid_cn, appid, country, order, table, step)
     with TREND_LOCK:
         TREND_CACHE[key] = {'ts': time.time(), 'data': out}
         for k in [k for k, v in TREND_CACHE.items() if time.time() - v['ts'] > 3600]:
             TREND_CACHE.pop(k, None)
     res = dict(out)
+    if hourly_payload is not None:
+        res['hourly'] = hourly_payload
     res['cached'] = False
     return res
 
