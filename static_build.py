@@ -21,6 +21,8 @@ def main():
     os.makedirs(os.path.join(out_dir, 'trends'), exist_ok=True)
 
     import serve
+    # 静态构建不需要维护按天小时级内存缓存，避免预抓取大量历史趋势时额外占内存
+    serve.HOURLY_CACHE_ENABLED = False
 
     # 监视到快照变化触发全量构建时，强制刷新 appinfo，保证 data.json 的 snapshot 时间同步更新
     if os.environ.get('FORCE_META') == '1':

@@ -15,7 +15,7 @@ import json, os, sys, time, threading, subprocess, webbrowser, re, hashlib, hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, date
 
 TZ8 = timezone(timedelta(hours=8))
 
@@ -813,6 +813,79 @@ def trend_request_params(game_id, rng='week', country='cn'):
     return params
 
 
+DAY_CACHE = {}
+DAY_LOCK = threading.Lock()
+DAY_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+DAY_MONTH_INFLIGHT = {}
+HOURLY_CACHE_ENABLED = True
+
+
+def _parse_rank_order(d):
+    header = d.get('table_header') or {}
+    order = []
+    seen = set()
+    for it in (d.get('list') or []):
+        gid = str(it.get('genre_id') or '')
+        if not gid or gid in seen:
+            continue
+        seen.add(gid)
+        order.append((gid, header.get(gid) or it.get('name') or gid))
+    if not order:
+        for gid, name in header.items():
+            order.append((str(gid), name))
+    return order
+
+
+def _store_day_payload(appid, gid_en, country, date_s, order, rows_by_ts, step, ts_now=None):
+    series = []
+    for gid, name in order:
+        pts = []
+        any_valid = False
+        for ts in sorted(rows_by_ts.keys()):
+            v = _rank_val(rows_by_ts[ts].get(gid))
+            if v is not None:
+                any_valid = True
+            pts.append([ts, v])
+        if any_valid:
+            series.append({'id': gid, 'name': name, 'points': pts})
+    out = {
+        'ok': True, 'appid': appid, 'game_id': str(gid_en), 'country': country, 'range': 'day',
+        'date': date_s, 'sdate': date_s, 'edate': date_s,
+        'fetched_at': now_bj().strftime('%Y-%m-%d %H:%M:%S'), 'duration_ms': 0,
+        'step': step or 3600, 'series': series,
+        'empty_reason': '' if series else '所选日期暂无小时排名数据',
+        '_partial': 1 if date_s == now_bj().strftime('%Y-%m-%d') else 0,
+    }
+    key = 'day|%s|%s|%s' % (appid, country, date_s)
+    with DAY_LOCK:
+        DAY_CACHE[key] = {'ts': ts_now or time.time(), 'data': out}
+        if len(DAY_CACHE) > 3000:
+            cutoff = time.time() - 2 * 86400
+            for k in [k for k, v in DAY_CACHE.items() if v.get('ts', 0) < cutoff]:
+                DAY_CACHE.pop(k, None)
+        if len(DAY_CACHE) > 3500:
+            ordered = sorted(DAY_CACHE.items(), key=lambda kv: kv[1].get('ts', 0))
+            for k, _ in ordered[:len(DAY_CACHE) - 3000]:
+                DAY_CACHE.pop(k, None)
+    return out
+
+
+def _store_hourly_days_from_table(gid_en, appid, country, order, table, step, ts_now=None):
+    if not HOURLY_CACHE_ENABLED or not order:
+        return
+    by_date = {}
+    for row in (table or []):
+        if not isinstance(row, dict):
+            continue
+        ts = row.get('date')
+        if not isinstance(ts, (int, float)):
+            continue
+        ds = datetime.fromtimestamp(ts / 1000.0, TZ8).strftime('%Y-%m-%d')
+        by_date.setdefault(ds, {})[int(ts)] = row
+    for ds, rows_by_ts in by_date.items():
+        _store_day_payload(appid, gid_en, country, ds, order, rows_by_ts, step, ts_now=ts_now)
+
+
 def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None):
     """/app/rankMore 排名趋势（iPhone 各地区畅销榜）。
     国服各时间范围统一用小时级数据按天取最小名次，即真正的当日最高排名；
@@ -908,7 +981,10 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None):
                 buckets[ds].setdefault(gid, []).append(_rank_val(row.get(gid)))
     dates.sort()
     today_s = now_bj().strftime('%Y-%m-%d')
-    today_high = fetch_today_high(gid_cn, country)
+    # 国服小时级表已含今天全部小时行，今日最高直接由表内取最小，无需再单独查一次今日接口
+    today_high = fetch_today_high(gid_cn, country) if country != 'cn' else {}
+    if day_flag == '0':
+        _store_hourly_days_from_table(gid_cn, appid, country, order, table, step)
     series = []
     for gid, name in order:
         pts = []
@@ -940,13 +1016,42 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None):
     return res
 
 
-DAY_CACHE = {}
-DAY_LOCK = threading.Lock()
-DAY_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+def _get_day_cache(key, is_today, now=None):
+    now = now or time.time()
+    ttl = 60 if is_today else 86400
+    with DAY_LOCK:
+        c = DAY_CACHE.get(key)
+        if not c or now - c.get('ts', 0) >= ttl:
+            return None
+        d = c.get('data') or {}
+        # 当天抓取的小时表是不完整的，跨天后旧快照不能当作历史完整数据使用
+        if d.get('_partial') and not is_today and now - c.get('ts', 0) >= 60:
+            return None
+        out = dict(d)
+        out.pop('_partial', None)
+        return out
+
+
+def _month_bounds_for(d_obj, today):
+    start = date(d_obj.year, d_obj.month, 1)
+    if d_obj.month == 12:
+        next_first = date(d_obj.year + 1, 1, 1)
+    else:
+        next_first = date(d_obj.year, d_obj.month + 1, 1)
+    end = next_first - timedelta(days=1)
+    if end > today:
+        end = today
+    min_day = today - timedelta(days=364)
+    if start < min_day:
+        start = min_day
+    if start > end:
+        start = end
+    return start, end
 
 
 def fetch_day_trend(game_id, date_s, country='cn', fresh=False):
-    """按某一天查询小时级排名（北京时间），返回每小时（含最新半点快照）的原始名次点。"""
+    """按某一天查询小时级排名（北京时间），返回每小时（含最新半点快照）的原始名次点。
+    缓存未命中时一次拉取所选日期所在的整个自然月并写入缓存，同月其余日期直接命中。"""
     if country not in COUNTRIES:
         country = 'cn'
     gid_en = str(game_id)
@@ -968,85 +1073,106 @@ def fetch_day_trend(game_id, date_s, country='cn', fresh=False):
         return {'ok': False, 'error': '日期格式错误'}
     if d_obj > today or (today - d_obj).days > 364:
         return {'ok': False, 'error': '日期超出范围'}
-    is_today = date_s == today.strftime('%Y-%m-%d')
+    today_s = today.strftime('%Y-%m-%d')
+    is_today = date_s == today_s
     key = 'day|%s|%s|%s' % (appid, country, date_s)
-    ttl = 60 if is_today else 3600
     now = time.time()
     if not fresh:
-        with DAY_LOCK:
+        cached = _get_day_cache(key, is_today, now)
+        if cached is not None:
+            cached['cached'] = True
+            return cached
+    m_start, m_end = _month_bounds_for(d_obj, today)
+    month_key = '%s|%s|%s' % (appid, country, m_start.strftime('%Y-%m-%d'))
+    with DAY_LOCK:
+        if not fresh:
             c = DAY_CACHE.get(key)
-            if c and now - c['ts'] < c.get('ttl', ttl):
-                out = dict(c['data'])
+            ttl = 60 if is_today else 86400
+            if c and time.time() - c.get('ts', 0) < ttl:
+                out = dict(c.get('data') or {})
+                out.pop('_partial', None)
                 out['cached'] = True
                 return out
-    t0 = time.time()
-    params = {
-        'appid': appid, 'country': country, 'export_type': 'app_rank', 'brand': 'grossing',
-        'day': '0', 'appRankShow': '1', 'subclass': 'all', 'simple': '1',
-        'sdate': date_s, 'edate': date_s,
-    }
+        ev_existing = DAY_MONTH_INFLIGHT.get(month_key)
+        if ev_existing is not None:
+            leader = False
+            ev = ev_existing
+        else:
+            leader = True
+            ev = threading.Event()
+            DAY_MONTH_INFLIGHT[month_key] = ev
+    if not leader:
+        ev.wait(timeout=20)
+        if not fresh:
+            cached = _get_day_cache(key, is_today)
+            if cached is not None:
+                cached['cached'] = True
+                return cached
+        # 领头请求失败时的兜底：只查当前所选这一天
+        q_start = q_end = d_obj
+        store_dates = [date_s]
+    else:
+        q_start, q_end = m_start, m_end
+        store_dates = []
+        cur = m_start
+        while cur <= m_end:
+            store_dates.append(cur.strftime('%Y-%m-%d'))
+            cur += timedelta(days=1)
     try:
-        url = sign([{'path': '/app/rankMore', 'params': params}])[0]
-        j = http_get_json(url, timeout=(4, 12))
-    except Exception as e:
-        return {'ok': False, 'error': str(e)[:300]}
-    base_out['duration_ms'] = int((time.time() - t0) * 1000)
-    if not isinstance(j, dict):
-        return {'ok': False, 'error': '七麦排名趋势接口无响应'}
-    if j.get('code') != 10000:
-        msg = j.get('msg') or ''
-        if j.get('code') == 20000:
-            out = dict(base_out, series=[], empty_reason=msg or '所选日期暂无小时排名数据')
+        t0 = time.time()
+        params = {
+            'appid': appid, 'country': country, 'export_type': 'app_rank', 'brand': 'grossing',
+            'day': '0', 'appRankShow': '1', 'subclass': 'all', 'simple': '1',
+            'sdate': q_start.strftime('%Y-%m-%d'), 'edate': q_end.strftime('%Y-%m-%d'),
+        }
+        try:
+            url = sign([{'path': '/app/rankMore', 'params': params}])[0]
+            j = http_get_json(url, timeout=(4, 12))
+        except Exception as e:
+            return {'ok': False, 'error': str(e)[:300]}
+        elapsed_ms = int((time.time() - t0) * 1000)
+        base_out['duration_ms'] = elapsed_ms
+        if not isinstance(j, dict):
+            return {'ok': False, 'error': '七麦排名趋势接口无响应'}
+        if j.get('code') != 10000:
+            msg = j.get('msg') or ''
+            if j.get('code') == 20000:
+                order = _parse_rank_order(j.get('data') or {})
+                ts_now = time.time()
+                for ds in store_dates:
+                    _store_day_payload(appid, gid_en, country, ds, order, {}, 3600, ts_now=ts_now)
+                out = _get_day_cache(key, is_today) or dict(
+                    base_out, series=[], empty_reason=msg or '所选日期暂无小时排名数据')
+                res = dict(out)
+                res.update({'cached': False, 'duration_ms': elapsed_ms})
+                return res
+            return {'ok': False, 'error': msg or '七麦排名趋势接口返回异常'}
+        d = j.get('data') or {}
+        order = _parse_rank_order(d)
+        step = d.get('step') or 3600
+        by_date = {}
+        for row in (d.get('table') or []):
+            if not isinstance(row, dict):
+                continue
+            ts = row.get('date')
+            if not isinstance(ts, (int, float)):
+                continue
+            ds = datetime.fromtimestamp(ts / 1000.0, TZ8).strftime('%Y-%m-%d')
+            by_date.setdefault(ds, {})[int(ts)] = row
+        ts_now = time.time()
+        for ds in store_dates:
+            _store_day_payload(appid, gid_en, country, ds, order, by_date.get(ds, {}), step, ts_now=ts_now)
+        out = _get_day_cache(key, is_today)
+        if out is None:
+            out = dict(base_out, step=step, series=[], empty_reason='所选日期暂无小时排名数据')
+        res = dict(out)
+        res.update({'cached': False, 'duration_ms': elapsed_ms})
+        return res
+    finally:
+        if leader:
             with DAY_LOCK:
-                DAY_CACHE[key] = {'ts': time.time(), 'data': out, 'ttl': ttl}
-            res = dict(out)
-            res['cached'] = False
-            return res
-        return {'ok': False, 'error': msg or '七麦排名趋势接口返回异常'}
-    d = j.get('data') or {}
-    header = d.get('table_header') or {}
-    order = []
-    seen = set()
-    for it in (d.get('list') or []):
-        gid = str(it.get('genre_id') or '')
-        if not gid or gid in seen:
-            continue
-        seen.add(gid)
-        order.append((gid, header.get(gid) or it.get('name') or gid))
-    if not order:
-        for gid, name in header.items():
-            order.append((str(gid), name))
-    rows_by_ts = {}
-    for row in (d.get('table') or []):
-        if not isinstance(row, dict):
-            continue
-        ts = row.get('date')
-        if not isinstance(ts, (int, float)):
-            continue
-        if datetime.fromtimestamp(ts / 1000.0, TZ8).strftime('%Y-%m-%d') != date_s:
-            continue
-        rows_by_ts[int(ts)] = row
-    rows = [(ts, rows_by_ts[ts]) for ts in sorted(rows_by_ts.keys())]
-    series = []
-    for gid, name in order:
-        pts = []
-        any_valid = False
-        for ts, row in rows:
-            v = _rank_val(row.get(gid))
-            if v is not None:
-                any_valid = True
-            pts.append([ts, v])
-        if any_valid:
-            series.append({'id': gid, 'name': name, 'points': pts})
-    out = dict(base_out, step=d.get('step') or 3600, series=series,
-               empty_reason='' if series else '所选日期暂无小时排名数据')
-    with DAY_LOCK:
-        DAY_CACHE[key] = {'ts': time.time(), 'data': out, 'ttl': ttl}
-        for k in [k for k, v in DAY_CACHE.items() if time.time() - v['ts'] > 7200]:
-            DAY_CACHE.pop(k, None)
-    res = dict(out)
-    res['cached'] = False
-    return res
+                DAY_MONTH_INFLIGHT.pop(month_key, None)
+            ev.set()
 
 
 class Handler(BaseHTTPRequestHandler):

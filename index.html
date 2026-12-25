@@ -1280,6 +1280,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (ph) ph.innerHTML = '';
     renderDatePopHost();
     syncRangeChips();
+    if (dt.dayDraft) warmDayMonth(dt, dt.dayDraft.y, dt.dayDraft.m);
   }
   function closeDayPop(){
     const dt = state.detail;
@@ -1302,6 +1303,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       if (k < monthKey(minP[0], minP[1]) || k > monthKey(maxP[0], maxP[1])) return;
       draft.y = shifted.y; draft.m = shifted.m;
       renderDatePopHost();
+      warmDayMonth(dt, draft.y, draft.m);
       return;
     }
     if (action === 'day' && date){
@@ -1382,6 +1384,32 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     }
     fetchTrend();
   }
+  const dayWarmMap = new Map();
+  function warmDayMonth(dt, y, m){
+    if (!dt) return;
+    const nowD = new Date();
+    const ty = nowD.getFullYear(), tm = nowD.getMonth() + 1, td = nowD.getDate();
+    if (!y || !m){ y = ty; m = tm; }
+    const firstD = new Date(y, m - 1, 1);
+    const todayD = new Date(ty, tm - 1, td);
+    if (firstD > todayD) return;
+    // 当前月前 7 天已完全包含在近一周按天缓存里，无需预热
+    if (y === ty && m === tm && td <= 7) return;
+    const monthStart = y + '-' + String(m).padStart(2, '0') + '-01';
+    const ctry0 = dt.country || curCountry();
+    const list = ctry0 === 'all' ? COUNTRIES.map(x=>x[0]) : [ctry0];
+    const base = location.hostname === 'anchorfly.github.io' ? 'https://gacharank.onrender.com' : '';
+    list.forEach(ctry=>{
+      if (!gameCountryAppid(dt.id, ctry)) return;
+      const key = dt.id + '|' + ctry + '|' + monthStart;
+      const prev = dayWarmMap.get(key);
+      if (prev && Date.now() - prev < 600000) return;
+      dayWarmMap.set(key, Date.now());
+      const u = base + '/api/day?id=' + encodeURIComponent(dt.id) + '&date=' + encodeURIComponent(monthStart) +
+        '&country=' + encodeURIComponent(ctry);
+      fetch(u, {cache:'no-store'}).catch(()=>{});
+    });
+  }
   function setDetailDay(date){
     const dt = state.detail;
     if (!dt) return;
@@ -1417,6 +1445,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       });
     }
     fetchTrend();
+    warmDayMonth(dt, Number(ds.slice(0,4)), Number(ds.slice(5,7)));
   }
   function renderDetailView(){
     const dt = state.detail;
