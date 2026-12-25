@@ -84,16 +84,36 @@ def main():
     fail_errs = {}
 
     # 一次性为全部趋势请求签名，避免几百次拉起 node 进程
-    req_items = []
-    req_by_job = {}
+    signed_inputs = []
+    job_idx = {}
     for job in jobs:
         game_id, country, rng = job
-        item = {'path': '/app/rankMore', 'params': serve.trend_request_params(game_id, rng, country)}
-        req_items.append(item)
-        req_by_job[job] = item
+        job_idx[job] = len(signed_inputs)
+        signed_inputs.append({'path': '/app/rankMore', 'params': serve.trend_request_params(game_id, rng, country)})
+    today_pairs = sorted(set((job[0], job[1]) for job in jobs))
+    today_idx = {}
+    for pair in today_pairs:
+        params = serve.today_high_request_params(pair[0], pair[1])
+        if params:
+            today_idx[pair] = len(signed_inputs)
+            signed_inputs.append({'path': '/app/rankMore', 'params': params})
     ts = time.time()
-    job_urls = dict(zip(jobs, serve.sign(req_items))) if req_items else {}
-    print('trends signed=%d in %.1fs' % (len(job_urls), time.time() - ts), flush=True)
+    signed_urls = serve.sign(signed_inputs) if signed_inputs else []
+    job_urls = {job: signed_urls[i] for job, i in job_idx.items()}
+    today_urls = {pair: signed_urls[i] for pair, i in today_idx.items()}
+    print('trends signed=%d today=%d in %.1fs' % (len(jobs), len(today_urls), time.time() - ts), flush=True)
+
+    # 预先抓取每款游戏每个地区的当日小时级曲线，算出真正的当日最高排名并写入内存缓存
+    if today_urls:
+        tt = time.time()
+        with ThreadPoolExecutor(max_workers=12) as ex:
+            futs = [ex.submit(serve.fetch_today_high, pair[0], pair[1], pre_url=url, fresh=True) for pair, url in today_urls.items()]
+            for fut in as_completed(futs):
+                try:
+                    fut.result()
+                except Exception:
+                    pass
+        print('today high prewarmed=%d in %.1fs' % (len(today_urls), time.time() - tt), flush=True)
 
     def run_job(job, pre_url=None):
         game_id, country, rng = job

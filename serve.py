@@ -15,7 +15,13 @@ import json, os, sys, time, threading, subprocess, webbrowser, re, hashlib, hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+
+TZ8 = timezone(timedelta(hours=8))
+
+
+def now_bj():
+    return datetime.now(TZ8)
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -346,7 +352,7 @@ class Store:
         finished = time.time()
         data = {
             'ok': True,
-            'fetched_at': datetime.fromtimestamp(finished).strftime('%Y-%m-%d %H:%M:%S'),
+            'fetched_at': datetime.fromtimestamp(finished, TZ8).strftime('%Y-%m-%d %H:%M:%S'),
             'fetched_ts': finished,
             'duration_ms': int((finished - t0) * 1000),
             'snapshot': self.snapshot,
@@ -484,16 +490,8 @@ def public_index_html():
     if _INDEX_CACHE is not None:
         return _INDEX_CACHE
     html = open(os.path.join(BASE, 'index.html'), encoding='utf-8').read()
-    if os.environ.get('PORT'):
-        old_data = "fetch('/api/data' + (force ? '?fresh=1' : ''), {cache:'no-store'})"
-        new_data = "fetch('/live/data.json?ts=' + Date.now(), {cache:'no-store'})"
-        if old_data in html:
-            html = html.replace(old_data, new_data)
-        old_trend = r"const url = '/api/trend\?id=' \+ encodeURIComponent\(id\) \+ '&range=' \+ encodeURIComponent\(range\) \+\s*'&country=' \+ encodeURIComponent\(ctry\) \+ \(fresh \? '&fresh=1' : ''\);"
-        new_trend = "const url = '/live/trends/' + encodeURIComponent(id) + '_' + encodeURIComponent(ctry) + '_' + encodeURIComponent(range) + '.json?ts=' + Date.now();"
-        html = re.sub(old_trend, new_trend, html)
-        if "'/api/data'" in html or "'/api/trend" in html:
-            print('WARN: static API rewrite incomplete', flush=True)
+    # Render 直接使用服务端实时 /api/data 与 /api/trend，不再读 GitHub Actions 上传的 /live 静态快照，
+    # 避免定时工作流延迟时页面长时间停在旧名次。
     _INDEX_CACHE = html
     return html
 
@@ -563,7 +561,7 @@ REV_LOCK = threading.Lock()
 
 def fetch_revenue(appid, platform, days, fresh=False):
     """/pred/revenue 收入预估：返回最近 days 天（截止昨天）的每日预估收入（美元）"""
-    edate = datetime.now().date() - timedelta(days=1)
+    edate = now_bj().date() - timedelta(days=1)
     sdate = edate - timedelta(days=days - 1)
     key = '%s|%s|%s|%s' % (appid, platform, days, edate)
     now = time.time()
@@ -611,7 +609,7 @@ def fetch_revenue(appid, platform, days, fresh=False):
         'days': days,
         'sdate': sdate.strftime('%Y-%m-%d'),
         'edate': edate.strftime('%Y-%m-%d'),
-        'fetched_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'fetched_at': now_bj().strftime('%Y-%m-%d %H:%M:%S'),
         'duration_ms': int((time.time() - t0) * 1000),
         'sum': d.get('sum'),
         'avgValue': d.get('avgValue') if d.get('avgValue') is not None else (round(sum(valid) / len(valid)) if valid else 0),
@@ -717,6 +715,78 @@ def _rank_val(v):
     return None
 
 
+TODAY_HIGH_CACHE = {}
+TODAY_HIGH_LOCK = threading.Lock()
+TODAY_HIGH_TTL = 600
+
+
+def today_high_request_params(game_id, country='cn'):
+    """当日小时级排名请求参数：从 00:00 到当前时刻，用来计算真正的当日最高排名。"""
+    if country not in COUNTRIES:
+        country = 'cn'
+    appid = appid_for(str(game_id), country)
+    if not appid:
+        return None
+    today = now_bj().date()
+    return {
+        'appid': appid, 'country': country, 'export_type': 'app_rank', 'brand': 'grossing',
+        'day': '0', 'appRankShow': '1', 'subclass': 'all', 'simple': '1',
+        'sdate': today.strftime('%Y-%m-%d'), 'edate': today.strftime('%Y-%m-%d'),
+    }
+
+
+def parse_today_high(j):
+    """解析小时级响应，返回当天（北京时间）各条曲线的最小名次，即当日最高排名。"""
+    if not isinstance(j, dict) or j.get('code') != 10000:
+        return {}
+    d = j.get('data') or {}
+    header = d.get('table_header') or {}
+    gids = [str(k) for k in header.keys()]
+    today_s = now_bj().strftime('%Y-%m-%d')
+    out = {}
+    for row in (d.get('table') or []):
+        if not isinstance(row, dict):
+            continue
+        ts = row.get('date')
+        if not isinstance(ts, (int, float)):
+            continue
+        if datetime.fromtimestamp(ts / 1000.0, TZ8).strftime('%Y-%m-%d') != today_s:
+            continue
+        for gid in gids:
+            v = _rank_val(row.get(gid))
+            if v is not None and (gid not in out or v < out[gid]):
+                out[gid] = v
+    return out
+
+
+def fetch_today_high(game_id, country='cn', pre_url=None, fresh=False):
+    if country not in COUNTRIES:
+        country = 'cn'
+    appid = appid_for(str(game_id), country)
+    if not appid:
+        return {}
+    today_s = now_bj().strftime('%Y-%m-%d')
+    key = '%s|%s|%s' % (appid, country, today_s)
+    now = time.time()
+    if not fresh:
+        with TODAY_HIGH_LOCK:
+            c = TODAY_HIGH_CACHE.get(key)
+            if c and now - c['ts'] < c.get('ttl', TODAY_HIGH_TTL):
+                return dict(c['data'])
+    params = today_high_request_params(game_id, country)
+    if not params:
+        return {}
+    try:
+        url = pre_url or sign([{'path': '/app/rankMore', 'params': params}])[0]
+        j = http_get_json(url, timeout=(4, 12))
+        data = parse_today_high(j)
+    except Exception:
+        data = {}
+    with TODAY_HIGH_LOCK:
+        TODAY_HIGH_CACHE[key] = {'ts': time.time(), 'data': data, 'ttl': TODAY_HIGH_TTL if data else 60}
+    return dict(data)
+
+
 def trend_request_params(game_id, rng='week', country='cn'):
     if rng not in TREND_RANGES:
         rng = 'week'
@@ -725,13 +795,12 @@ def trend_request_params(game_id, rng='week', country='cn'):
     appid = appid_for(str(game_id), country)
     if not appid:
         return None
-    today = datetime.now().date()
-    days_ago, day_flag, echart = {
-        'week': (6, '1', '1'),
-        'month': (29, '1', '1'),
-        '3m': (91, '1', '1'),
-        'year': (364, '1', '1'),
-    }[rng]
+    today = now_bj().date()
+    if country == 'cn':
+        day_flag, echart = '0', None
+    else:
+        day_flag, echart = '1', '1'
+    days_ago = {'week': 6, 'month': 29, '3m': 91, 'year': 364}[rng]
     sdate = today - timedelta(days=days_ago)
     edate = today
     params = {
@@ -746,29 +815,28 @@ def trend_request_params(game_id, rng='week', country='cn'):
 
 def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None):
     """/app/rankMore 排名趋势（iPhone 各地区畅销榜）。
-    返回总榜(畅销) / 游戏(畅销) / 分类(畅销) 等曲线的每日排名。
-    四个时间范围统一使用日级数据（day=1 & rankEchartType=1），确保同一天在不同时间维度下数值一致；
-    小时级接口在部分海外地区历史覆盖不全，且与日级接口的取值口径不同。"""
+    国服各时间范围统一用小时级数据按天取最小名次，即真正的当日最高排名；
+    海外地区小时级历史覆盖不全，保留官方日级数据，当天点位再用小时级数据的最小名次覆盖校正。
+    所有日期都按北京时间（UTC+8）分桶，避免 Render 等 UTC 主机把日期算早一天。"""
     if rng not in TREND_RANGES:
         rng = 'week'
     if country not in COUNTRIES:
         country = 'cn'
     gid_cn = str(game_id)
     appid = appid_for(gid_cn, country)
-    today = datetime.now().date()
-    days_ago, day_flag, echart = {
-        'week': (6, '1', '1'),
-        'month': (29, '1', '1'),
-        '3m': (91, '1', '1'),
-        'year': (364, '1', '1'),
-    }[rng]
+    today = now_bj().date()
+    if country == 'cn':
+        day_flag, echart = '0', None
+    else:
+        day_flag, echart = '1', '1'
+    days_ago = {'week': 6, 'month': 29, '3m': 91, 'year': 364}[rng]
     sdate = today - timedelta(days=days_ago)
     edate = today
     upd_info = UPDATES.get_update(gid_cn, country) or {}
     base_out = {
         'ok': True, 'appid': appid or '', 'game_id': gid_cn, 'country': country, 'range': rng,
         'sdate': sdate.strftime('%Y-%m-%d'), 'edate': edate.strftime('%Y-%m-%d'),
-        'fetched_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'fetched_at': now_bj().strftime('%Y-%m-%d %H:%M:%S'),
         'duration_ms': 0,
         'update_date': upd_info.get('latest') or '',
         'update_dates': [x.get('date') for x in (upd_info.get('dates') or []) if x.get('date')],
@@ -790,7 +858,7 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None):
         return dict(base_out, series=[], empty_reason='暂无排名趋势数据')
     try:
         url = pre_url or sign([{'path': '/app/rankMore', 'params': params}])[0]
-        j = http_get_json(url)
+        j = http_get_json(url, timeout=(4, 12))
     except Exception as e:
         return {'ok': False, 'error': str(e)[:300]}
     base_out['duration_ms'] = int((time.time() - t0) * 1000)
@@ -831,7 +899,7 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None):
         ts = row.get('date')
         if not isinstance(ts, (int, float)):
             continue
-        ds = datetime.fromtimestamp(ts / 1000.0).strftime('%Y-%m-%d')
+        ds = datetime.fromtimestamp(ts / 1000.0, TZ8).strftime('%Y-%m-%d')
         if ds not in buckets:
             buckets[ds] = {}
             dates.append(ds)
@@ -839,6 +907,8 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None):
             if gid in row:
                 buckets[ds].setdefault(gid, []).append(_rank_val(row.get(gid)))
     dates.sort()
+    today_s = now_bj().strftime('%Y-%m-%d')
+    today_high = fetch_today_high(gid_cn, country)
     series = []
     for gid, name in order:
         pts = []
@@ -850,8 +920,13 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None):
                 any_valid = True
             else:
                 r = None
+            if ds == today_s and today_high:
+                hv = today_high.get(gid)
+                if hv is not None and (r is None or hv < r):
+                    r = hv
+                    any_valid = True
             y, m, dd = [int(x) for x in ds.split('-')]
-            ts_ms = int(datetime(y, m, dd).timestamp() * 1000)
+            ts_ms = int(datetime(y, m, dd, tzinfo=TZ8).timestamp() * 1000)
             pts.append([ts_ms, r])
         if any_valid:
             series.append({'id': gid, 'name': name, 'points': pts})
