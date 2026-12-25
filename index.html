@@ -1746,8 +1746,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       });
       let cap;
       if (e.isMain) cap = W < 480 ? 4 : Math.max(5, Math.min(10, Math.floor(iw / 85)));
-      else if (hasMain) cap = 0;
-      else cap = W < 480 ? 2 : 3;
+      else cap = W < 480 ? 3 : Math.max(4, Math.min(8, Math.floor(iw / 90)));
       if (!cap) return;
       let set = new Set();
       e.vals.forEach((v, i)=>{ if (v != null) set.add(i); });
@@ -1763,7 +1762,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         if (v == null) return;
         const x = xAt(i);
         const y0 = yAt(v);
-        const cands = [y0 - 9, y0 + 17, y0 - 24, y0 + 32];
+        const cands = [y0 - 9, y0 + 17, y0 - 24, y0 + 32, y0 - 39, y0 + 47, y0 - 54, y0 + 62];
         let ly = null;
         for (let k=0;k<cands.length;k++){
           const cand = cands[k];
