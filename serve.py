@@ -940,6 +940,115 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None):
     return res
 
 
+DAY_CACHE = {}
+DAY_LOCK = threading.Lock()
+DAY_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+
+
+def fetch_day_trend(game_id, date_s, country='cn', fresh=False):
+    """按某一天查询小时级排名（北京时间），返回每小时（含最新半点快照）的原始名次点。"""
+    if country not in COUNTRIES:
+        country = 'cn'
+    gid_en = str(game_id)
+    appid = appid_for(gid_en, country)
+    today = now_bj().date()
+    date_s = (date_s or '').strip()
+    base_out = {
+        'ok': True, 'appid': appid or '', 'game_id': gid_en, 'country': country, 'range': 'day',
+        'date': date_s, 'sdate': date_s, 'edate': date_s,
+        'fetched_at': now_bj().strftime('%Y-%m-%d %H:%M:%S'), 'duration_ms': 0,
+    }
+    if not appid:
+        return dict(base_out, series=[], empty_reason='暂无排名趋势数据')
+    if not DAY_DATE_RE.match(date_s):
+        return {'ok': False, 'error': '日期格式错误'}
+    try:
+        d_obj = datetime.strptime(date_s, '%Y-%m-%d').date()
+    except Exception:
+        return {'ok': False, 'error': '日期格式错误'}
+    if d_obj > today or (today - d_obj).days > 364:
+        return {'ok': False, 'error': '日期超出范围'}
+    is_today = date_s == today.strftime('%Y-%m-%d')
+    key = 'day|%s|%s|%s' % (appid, country, date_s)
+    ttl = 60 if is_today else 3600
+    now = time.time()
+    if not fresh:
+        with DAY_LOCK:
+            c = DAY_CACHE.get(key)
+            if c and now - c['ts'] < c.get('ttl', ttl):
+                out = dict(c['data'])
+                out['cached'] = True
+                return out
+    t0 = time.time()
+    params = {
+        'appid': appid, 'country': country, 'export_type': 'app_rank', 'brand': 'grossing',
+        'day': '0', 'appRankShow': '1', 'subclass': 'all', 'simple': '1',
+        'sdate': date_s, 'edate': date_s,
+    }
+    try:
+        url = sign([{'path': '/app/rankMore', 'params': params}])[0]
+        j = http_get_json(url, timeout=(4, 12))
+    except Exception as e:
+        return {'ok': False, 'error': str(e)[:300]}
+    base_out['duration_ms'] = int((time.time() - t0) * 1000)
+    if not isinstance(j, dict):
+        return {'ok': False, 'error': '七麦排名趋势接口无响应'}
+    if j.get('code') != 10000:
+        msg = j.get('msg') or ''
+        if j.get('code') == 20000:
+            out = dict(base_out, series=[], empty_reason=msg or '所选日期暂无小时排名数据')
+            with DAY_LOCK:
+                DAY_CACHE[key] = {'ts': time.time(), 'data': out, 'ttl': ttl}
+            res = dict(out)
+            res['cached'] = False
+            return res
+        return {'ok': False, 'error': msg or '七麦排名趋势接口返回异常'}
+    d = j.get('data') or {}
+    header = d.get('table_header') or {}
+    order = []
+    seen = set()
+    for it in (d.get('list') or []):
+        gid = str(it.get('genre_id') or '')
+        if not gid or gid in seen:
+            continue
+        seen.add(gid)
+        order.append((gid, header.get(gid) or it.get('name') or gid))
+    if not order:
+        for gid, name in header.items():
+            order.append((str(gid), name))
+    rows_by_ts = {}
+    for row in (d.get('table') or []):
+        if not isinstance(row, dict):
+            continue
+        ts = row.get('date')
+        if not isinstance(ts, (int, float)):
+            continue
+        if datetime.fromtimestamp(ts / 1000.0, TZ8).strftime('%Y-%m-%d') != date_s:
+            continue
+        rows_by_ts[int(ts)] = row
+    rows = [(ts, rows_by_ts[ts]) for ts in sorted(rows_by_ts.keys())]
+    series = []
+    for gid, name in order:
+        pts = []
+        any_valid = False
+        for ts, row in rows:
+            v = _rank_val(row.get(gid))
+            if v is not None:
+                any_valid = True
+            pts.append([ts, v])
+        if any_valid:
+            series.append({'id': gid, 'name': name, 'points': pts})
+    out = dict(base_out, step=d.get('step') or 3600, series=series,
+               empty_reason='' if series else '所选日期暂无小时排名数据')
+    with DAY_LOCK:
+        DAY_CACHE[key] = {'ts': time.time(), 'data': out, 'ttl': ttl}
+        for k in [k for k, v in DAY_CACHE.items() if time.time() - v['ts'] > 7200]:
+            DAY_CACHE.pop(k, None)
+    res = dict(out)
+    res['cached'] = False
+    return res
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
@@ -952,6 +1061,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
+        self.send_header('Access-Control-Allow-Origin', '*')
         if not (extra and 'Cache-Control' in extra):
             self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
         if extra:
@@ -986,6 +1096,32 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, json.dumps({'ok': False, 'error': 'bad appid'}))
                 return
             data = fetch_trend(appid, rng, fresh=fresh, country=country)
+            self._send(200 if data.get('ok') else 500, json.dumps(data, ensure_ascii=False))
+            return
+        if path == '/api/day':
+            q = parse_qs(p.query)
+            appid = (q.get('id') or q.get('appid') or [''])[0].strip()
+            country = (q.get('country') or ['cn'])[0].strip().lower()
+            date_s = (q.get('date') or [now_bj().strftime('%Y-%m-%d')])[0].strip()
+            fresh = (q.get('fresh') or ['0'])[0] == '1'
+            if country not in COUNTRIES:
+                country = 'cn'
+            if not appid.isdigit():
+                self._send(400, json.dumps({'ok': False, 'error': 'bad appid'}))
+                return
+            if not DAY_DATE_RE.match(date_s):
+                self._send(400, json.dumps({'ok': False, 'error': 'bad date'}))
+                return
+            try:
+                d_obj = datetime.strptime(date_s, '%Y-%m-%d').date()
+            except Exception:
+                self._send(400, json.dumps({'ok': False, 'error': 'bad date'}))
+                return
+            today = now_bj().date()
+            if d_obj > today or (today - d_obj).days > 364:
+                self._send(400, json.dumps({'ok': False, 'error': 'date out of range'}))
+                return
+            data = fetch_day_trend(appid, date_s, country=country, fresh=fresh)
             self._send(200 if data.get('ok') else 500, json.dumps(data, ensure_ascii=False))
             return
         if path == '/api/ping':

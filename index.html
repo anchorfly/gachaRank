@@ -1113,9 +1113,41 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     }
     return '自定义';
   }
+  function dayChipLabel(dt){
+    if (dt && dt.range === 'day' && dt.dayDate){
+      if (dt.dayDate === todayDateStr()) return '今天';
+      const p = dt.dayDate.split('-');
+      return p.length === 3 ? (p[1] + '.' + p[2]) : dt.dayDate;
+    }
+    return '按天变化';
+  }
   function customBounds(){
     const max = todayDateStr();
     return {min: addDaysStr(max, -364), max: max};
+  }
+  function initDayDraft(dt){
+    const bounds = customBounds();
+    let ds = (dt && dt.dayDate) ? dt.dayDate : bounds.max;
+    if (ds < bounds.min || ds > bounds.max) ds = bounds.max;
+    const p = ds.split('-').map(Number);
+    return {y: p[0], m: p[1], date: ds};
+  }
+  function dayPopHtml(dt){
+    const draft = dt.dayDraft;
+    if (!draft) return '';
+    const bounds = customBounds();
+    const minP = bounds.min.split('-').map(Number), maxP = bounds.max.split('-').map(Number);
+    const curK = monthKey(draft.y, draft.m);
+    const minK = monthKey(minP[0], minP[1]), maxK = monthKey(maxP[0], maxP[1]);
+    const selected = draft.date || '';
+    const cal = calendarMonthHtml(draft.y, draft.m, {start: selected, end: selected}, bounds, '');
+    return '<div class="dp-backdrop" data-dp="cancel"></div>'+
+      '<div class="date-pop single" id="datePop" role="dialog" aria-label="选择日期">'+
+      '<div class="dp-nav"><button type="button" class="dp-arrow" data-dp="prev" aria-label="上个月"'+(curK > minK ? '' : ' disabled')+'>‹</button>'+
+      '<button type="button" class="dp-arrow" data-dp="next" aria-label="下个月"'+(curK < maxK ? '' : ' disabled')+'>›</button></div>'+
+      '<div class="dp-months single">'+cal+'</div>'+
+      '<div class="dp-foot"><button type="button" class="btn" data-dp="cancel">取消</button></div>'+
+      '</div>';
   }
   function initDateDraft(dt){
     const bounds = customBounds();
@@ -1199,21 +1231,27 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function renderDatePopHost(){
     const dt = state.detail, host = document.getElementById('datePopHost');
     if (!dt || !host) return;
-    host.innerHTML = dt.dateOpen ? datePopHtml(dt) : '';
+    host.innerHTML = dt.dateOpen ? datePopHtml(dt) : (dt.dayOpen ? dayPopHtml(dt) : '');
   }
   function syncRangeChips(){
     const dt = state.detail, box = document.getElementById('dRange');
     if (!dt || !box) return;
     box.querySelectorAll('.chip[data-range]').forEach(b=>{
       const r = b.dataset.range;
-      const on = r === 'custom' ? (dt.range === 'custom' || dt.dateOpen) : (dt.range === r && !dt.dateOpen);
+      let on;
+      if (r === 'custom') on = (dt.range === 'custom' || dt.dateOpen);
+      else if (r === 'day') on = (dt.range === 'day' && !dt.dateOpen) || dt.dayOpen;
+      else on = (dt.range === r && !dt.dateOpen && !dt.dayOpen);
       b.classList.toggle('on', on);
       if (r === 'custom') b.innerHTML = esc(rangeChipLabel(dt)) + '<span class="car">▾</span>';
+      if (r === 'day') b.innerHTML = esc(dayChipLabel(dt)) + '<span class="car">▾</span>';
     });
   }
   function openDatePop(){
     const dt = state.detail;
     if (!dt) return;
+    dt.dayOpen = false;
+    dt.dayDraft = null;
     dt.dateDraft = initDateDraft(dt);
     dt.dateOpen = true;
     dt.pickerOpen = false; dt.cmpQ = '';
@@ -1229,6 +1267,51 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     dt.dateDraft = null;
     renderDatePopHost();
     syncRangeChips();
+  }
+  function openDayPop(){
+    const dt = state.detail;
+    if (!dt) return;
+    dt.dateOpen = false;
+    dt.dateDraft = null;
+    dt.dayDraft = initDayDraft(dt);
+    dt.dayOpen = true;
+    dt.pickerOpen = false; dt.cmpQ = '';
+    const ph = document.getElementById('dPickerHost');
+    if (ph) ph.innerHTML = '';
+    renderDatePopHost();
+    syncRangeChips();
+  }
+  function closeDayPop(){
+    const dt = state.detail;
+    if (!dt || !dt.dayOpen) return;
+    dt.dayOpen = false;
+    dt.dayDraft = null;
+    renderDatePopHost();
+    syncRangeChips();
+  }
+  function handleDayPopAction(action, date){
+    const dt = state.detail;
+    if (!dt || !dt.dayOpen || !dt.dayDraft) return;
+    const draft = dt.dayDraft;
+    if (action === 'cancel'){ closeDayPop(); return; }
+    if (action === 'prev' || action === 'next'){
+      const bounds = customBounds();
+      const minP = bounds.min.split('-').map(Number), maxP = bounds.max.split('-').map(Number);
+      const shifted = shiftMonth(draft.y, draft.m, action === 'prev' ? -1 : 1);
+      const k = monthKey(shifted.y, shifted.m);
+      if (k < monthKey(minP[0], minP[1]) || k > monthKey(maxP[0], maxP[1])) return;
+      draft.y = shifted.y; draft.m = shifted.m;
+      renderDatePopHost();
+      return;
+    }
+    if (action === 'day' && date){
+      const bounds = customBounds();
+      if (date < bounds.min || date > bounds.max) return;
+      if (date === dt.dayDate){ closeDayPop(); return; }
+      dt.dayOpen = false;
+      dt.dayDraft = null;
+      setDetailDay(date);
+    }
   }
   function handleDatePopAction(action, date){
     const dt = state.detail;
@@ -1270,8 +1353,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (!dt) return;
     dt.range = rng;
     dt.custom = rng === 'custom' ? custom : null;
+    dt.dayDate = null;
     dt.dateOpen = false;
     dt.dateDraft = null;
+    dt.dayOpen = false;
+    dt.dayDraft = null;
     dt.pickerOpen = false;
     dt.cmpQ = '';
     dt.error = null;
@@ -1289,6 +1375,42 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       if (tc && tc.data){ dt.data = tc.data; dt.loading = false; }
       (dt.cmps || []).forEach(x=>{
         const cx = peekTrend(x.id, baseRng, ctry);
+        x.data = (cx && cx.data) ? cx.data : null;
+        x.loading = false;
+        x.error = null;
+      });
+    }
+    fetchTrend();
+  }
+  function setDetailDay(date){
+    const dt = state.detail;
+    if (!dt) return;
+    const bounds = customBounds();
+    let ds = date || bounds.max;
+    if (ds < bounds.min || ds > bounds.max) ds = bounds.max;
+    dt.range = 'day';
+    dt.custom = null;
+    dt.dayDate = ds;
+    dt.dateOpen = false;
+    dt.dateDraft = null;
+    dt.dayOpen = false;
+    dt.dayDraft = null;
+    dt.pickerOpen = false;
+    dt.cmpQ = '';
+    dt.error = null;
+    dt.hidden = new Set();
+    dt.data = null;
+    dt.loading = true;
+    const ctry = dt.country || curCountry();
+    if (ctry === 'all'){
+      const ta = peekAllTrends(dt.id, 'day', ds);
+      if (ta && ta.data){ dt.data = ta.data; dt.loading = false; }
+      (dt.cmps || []).forEach(x=>{ x.data = null; x.loading = false; x.error = null; });
+    } else {
+      const tc = peekTrend(dt.id, 'day', ctry, ds);
+      if (tc && tc.data){ dt.data = tc.data; dt.loading = false; }
+      (dt.cmps || []).forEach(x=>{
+        const cx = peekTrend(x.id, 'day', ctry, ds);
         x.data = (cx && cx.data) ? cx.data : null;
         x.loading = false;
         x.error = null;
@@ -1330,15 +1452,16 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       }
       cmpHtml += '</div><div class="cmp-host" id="dPickerHost">'+(dt.pickerOpen?cmpPickerHtml(dt):'')+'</div>';
     }
-    const rangeBtns = [['week','近一周'],['month','近一个月'],['3m','近三个月'],['year','近一年']].map(x=>
-      '<button type="button" class="chip'+((dt.range===x[0] && !dt.dateOpen)?' on':'')+'" data-range="'+x[0]+'">'+x[1]+'</button>').join('')+
+    const rangeBtns = '<button type="button" class="chip chip-day'+(((dt.range==='day' && !dt.dateOpen)||dt.dayOpen)?' on':'')+'" data-range="day">'+esc(dayChipLabel(dt))+'<span class="car">▾</span></button>'+
+      [['week','近一周'],['month','近一个月'],['3m','近三个月'],['year','近一年']].map(x=>
+      '<button type="button" class="chip'+((dt.range===x[0] && !dt.dateOpen && !dt.dayOpen)?' on':'')+'" data-range="'+x[0]+'">'+x[1]+'</button>').join('')+
       '<button type="button" class="chip chip-custom'+((dt.range==='custom'||dt.dateOpen)?' on':'')+'" data-range="custom">'+esc(rangeChipLabel(dt))+'<span class="car">▾</span></button>';
     let html = '<div class="detail"><div class="dtop"><a class="back" href="#/">← 返回榜单</a>'+countrySegHtml('dCountry', true, dt.country || curCountry())+'</div>'+
       '<div class="dcard"><div class="dhead">'+avatarHtml(g,'big')+
       '<div class="dinfo"><div class="dname">'+esc(g.name)+gameTag(g)+'</div>'+
       statsHtml+'</div></div>'+
       '<div class="dctl"><div class="range-wrap"><div class="chips" id="dRange">'+rangeBtns+
-      '</div><div class="date-pop-host" id="datePopHost">'+(dt.dateOpen ? datePopHtml(dt) : '')+'</div></div>'+cmpHtml+'</div>'+
+      '</div><div class="date-pop-host" id="datePopHost">'+(dt.dateOpen ? datePopHtml(dt) : (dt.dayOpen ? dayPopHtml(dt) : ''))+'</div></div>'+cmpHtml+'</div>'+
       '<div id="dBody">';
     if (dt.loading){
       html += renderChartSkeleton();
@@ -1429,6 +1552,262 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       if (cur == null || (vals[i] != null && (vals[cur] == null || vals[i] < vals[cur]))) best.set(k, i);
     });
     return new Set(best.values());
+  }
+  function bjParts(ts){
+    const d = new Date(ts + 8 * 3600000);
+    return {y: d.getUTCFullYear(), mo: d.getUTCMonth() + 1, d: d.getUTCDate(),
+      hh: d.getUTCHours(), mm: d.getUTCMinutes(), min: d.getUTCHours() * 60 + d.getUTCMinutes()};
+  }
+  function fmtBjDateHour(ts){
+    const p = bjParts(ts);
+    return p.y + '-' + pad2(p.mo) + '-' + pad2(p.d) + ' ' + pad2(p.hh) + ':' + pad2(p.mm);
+  }
+  function drawDayChart(box, dt, legendEl){
+    const d = dt.data || {};
+    const dCountry = dt.country || curCountry();
+    const dark = isDark();
+    const COLOR = dark ? '#ff6a3d' : '#f4511e';
+    const gNow = findGame(dt.id) || {};
+    const entries = [];
+    function addEntry(picked, meta){
+      if (!picked || !Array.isArray(picked.pts) || !picked.pts.length) return;
+      const map = new Map();
+      picked.pts.forEach(p=>{
+        if (!p || typeof p.ts !== 'number') return;
+        const bp = bjParts(p.ts);
+        map.set(bp.min, {min: bp.min, v: p.v, ts: p.ts});
+      });
+      const keys = Array.from(map.keys()).sort((a,b)=>a-b);
+      if (!keys.length || !keys.some(k=> map.get(k).v != null)) return;
+      const pts = keys.map(k=> map.get(k));
+      entries.push({
+        name: meta.name, label: meta.label || picked.label || '总榜', color: meta.color,
+        isMain: !!meta.isMain, map: map, pts: pts, keys: keys,
+      });
+    }
+    if (dCountry === 'all'){
+      const byCountry = d.by_country || d.byCountry || {};
+      const colors = dark
+        ? {cn:'#ff7a45', jp:'#5aa9ff', kr:'#c084fc', tw:'#34d399', us:'#f472b6'}
+        : {cn:'#f4511e', jp:'#2563eb', kr:'#7c3aed', tw:'#0b8f7b', us:'#db2777'};
+      COUNTRIES.forEach(c=>{
+        const code = c[0], label = c[1];
+        const cd = byCountry[code];
+        if (!cd || !cd.ok) return;
+        const picked = pickRankSeries(cd, code, dt);
+        if (picked) addEntry(picked, {name: label, label: picked.label, color: colors[code] || '#ff6a3d', isMain: false});
+      });
+    } else {
+      const picked = pickRankSeries(d, dCountry, dt);
+      if (picked) addEntry(picked, {name: gNow.name || '本游戏', label: picked.label, color: COLOR, isMain: true});
+      (dt.cmps || []).forEach(c=>{
+        const game = findGame(c.id);
+        if (!game || !c.data || !c.data.ok) return;
+        const cpObj = pickRankSeries(c.data, dCountry, dt);
+        if (cpObj) addEntry(cpObj, {name: game.name, label: cpObj.label, color: cmpLineColor(c.ci, dark), isMain: false});
+      });
+    }
+    if (!entries.length){
+      box.innerHTML = '<div class="chempty">所选日期暂无小时排名数据</div>';
+      if (legendEl) legendEl.innerHTML = '';
+      return;
+    }
+    const hasMain = entries.some(e=> e.isMain);
+    const mainEntry = entries.find(e=> e.isMain) || entries[0];
+    let keys;
+    if (hasMain){
+      keys = mainEntry.keys.slice();
+    } else {
+      const set = new Set();
+      entries.forEach(e=> e.keys.forEach(k=> set.add(k)));
+      keys = Array.from(set).sort((a,b)=>a-b);
+    }
+    const n = keys.length;
+    const keyTs = new Map();
+    entries.forEach(e=> e.keys.forEach(k=>{ if (!keyTs.has(k)) keyTs.set(k, e.map.get(k).ts); }));
+    entries.forEach(e=>{
+      e.vals = keys.map(k=>{
+        if (e.map.has(k)){
+          const v = e.map.get(k).v;
+          return (typeof v === 'number' && v > 0) ? v : null;
+        }
+        let bv = null, bd = 16;
+        e.keys.forEach(ek=>{
+          const diff = Math.abs(ek - k);
+          if (diff < bd){ bd = diff; const v = e.map.get(ek).v; bv = (typeof v === 'number' && v > 0) ? v : null; }
+        });
+        return bv;
+      });
+    });
+        const dotStroke = dark ? '#151b24' : '#fffdf9';
+    const gridStrong = dark ? 'rgba(255,255,255,.26)' : 'rgba(20,24,31,.22)';
+    const gridSoft = dark ? 'rgba(255,255,255,.11)' : 'rgba(20,24,31,.09)';
+    const focusStroke = dark ? 'rgba(255,255,255,.26)' : 'rgba(20,24,31,.24)';
+    const W = Math.max(220, Math.floor(box.clientWidth || 900));
+    const baseH = Math.max(360, Math.round(box.getBoundingClientRect().height || (W < 560 ? 500 : 680)));
+    const H = baseH;
+    const narrow = W < 320;
+    const ml = narrow ? 42 : 58, mr = narrow ? 18 : 30, mb = 42, mt = 26;
+    const iw = W - ml - mr, ih = H - mt - mb;
+    const firstMin = keys.length ? keys[0] : 0;
+    const lastMin = keys.length ? keys[keys.length - 1] : 60;
+    const maxMin = Math.max(lastMin, firstMin + 60);
+    const axisMaxMin = Math.max(60, Math.ceil(maxMin / 60) * 60);
+    const xAt = i => ml + iw * (keys[i] / axisMaxMin);
+    const xAtMin = m => ml + iw * (m / axisMaxMin);
+    let maxRank = 0;
+    entries.forEach(e=> e.vals.forEach(v=>{ if (v != null && v > maxRank) maxRank = v; }));
+    const yMax = niceRankMax(Math.max(maxRank, 10));
+    const yAt = r => mt + ih * (r - 1) / (yMax - 1);
+
+    let grid = '';
+    let ticks;
+    const tickSets = {'5':[1,3,5], '10':[1,5,10], '20':[1,5,10,15,20], '30':[1,10,20,30],
+      '50':[1,10,20,30,40,50], '100':[1,20,40,60,80,100]};
+    if (tickSets[yMax]) ticks = tickSets[yMax].slice();
+    else { ticks = []; for (let k=0;k<=5;k++) ticks.push(Math.round(1 + (yMax - 1) * k / 5)); }
+    ticks.forEach(v=>{
+      const y = yAt(v);
+      grid += '<line x1="'+ml+'" y1="'+y.toFixed(1)+'" x2="'+(W-mr)+'" y2="'+y.toFixed(1)+'" stroke="'+(v===1?gridStrong:gridSoft)+'"'+(v===1?'':' stroke-dasharray="4 5"')+'"></line>';
+      grid += '<text class="ax" x="'+(ml-10)+'" y="'+(y+4).toFixed(1)+'" text-anchor="end">'+v+'</text>';
+    });
+
+    let xlab = '';
+    const stepH = W < 420 ? 6 : (W < 700 ? 4 : 3);
+    const maxHour = Math.floor(maxMin / 60);
+    const tickHours = [];
+    for (let h=0; h<=maxHour; h+=stepH) tickHours.push(h);
+    if (maxHour > 0 && tickHours.length && maxHour - tickHours[tickHours.length - 1] >= stepH / 2) tickHours.push(maxHour);
+    tickHours.forEach(h=>{
+      const xx = xAtMin(h * 60);
+      const anchor = xx <= ml + 4 ? 'start' : (xx >= W - mr - 4 ? 'end' : 'middle');
+      xlab += '<text class="xl" x="'+xx.toFixed(1)+'" y="'+(H-14)+'" text-anchor="'+anchor+'">'+pad2(h)+':00</text>';
+    });
+
+    function pathFor(vals){
+      let out = '';
+      let pen = false;
+      vals.forEach((v, i)=>{
+        if (v == null){ pen = false; return; }
+        const x = xAt(i), y = yAt(v);
+        out += (pen ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1);
+        pen = true;
+      });
+      return out;
+    }
+
+    let paths = '';
+    let dots = '';
+    let labels = '';
+    const placed = [];
+    function hasCol(x, y){
+      for (let j=0;j<placed.length;j++){
+        if (Math.abs(placed[j][0] - x) < 30 && Math.abs(placed[j][1] - y) < 14) return true;
+      }
+      return false;
+    }
+    entries.forEach(e=>{
+      const pd = pathFor(e.vals);
+      if (pd){
+        paths += '<path d="'+pd+'" fill="none" stroke="'+e.color+'" stroke-width="'+(e.isMain || entries.length === 1 ? 2.4 : 2.1)+'" stroke-linejoin="round" stroke-linecap="round"></path>';
+      }
+      e.vals.forEach((v, i)=>{
+        if (v == null) return;
+        dots += '<circle cx="'+xAt(i).toFixed(1)+'" cy="'+yAt(v).toFixed(1)+'" r="'+(e.isMain ? 3.3 : 3)+'" fill="'+e.color+'" stroke="'+dotStroke+'" stroke-width="1.5"></circle>';
+      });
+      let cap;
+      if (e.isMain) cap = W < 480 ? 4 : Math.max(5, Math.min(10, Math.floor(iw / 85)));
+      else if (hasMain) cap = 0;
+      else cap = W < 480 ? 2 : 3;
+      if (!cap) return;
+      let set = new Set();
+      e.vals.forEach((v, i)=>{ if (v != null) set.add(i); });
+      if (set.size > cap) set = thinLabelIdx(set, e.vals, n, cap);
+      set.forEach(i=>{
+        const v = e.vals[i];
+        if (v == null) return;
+        const x = xAt(i);
+        const y0 = yAt(v);
+        const cands = [y0 - 9, y0 + 17, y0 - 24, y0 + 32];
+        let ly = null;
+        for (let k=0;k<cands.length;k++){
+          const cand = cands[k];
+          if (cand >= 10 && cand <= mt + ih + 2 && !hasCol(x, cand)){ ly = cand; break; }
+        }
+        if (ly == null) return;
+        placed.push([x, ly]);
+        const anchor = x <= ml + 16 ? 'start' : (x >= W - mr - 16 ? 'end' : 'middle');
+        labels += '<text class="ptlab'+(e.isMain ? '' : ' cmp')+'"'+(e.isMain ? '' : ' style="fill:'+e.color+'"')+' x="'+x.toFixed(1)+'" y="'+ly.toFixed(1)+'" text-anchor="'+anchor+'">'+v+'</text>';
+      });
+    });
+
+    const aria = hasMain ? (mainEntry.label + '当日排名变化折线图') : '各地区当日排名变化折线图';
+    const svg =
+      '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" role="img" aria-label="'+aria+'">'+
+      grid + xlab + paths + dots + labels +
+      '<g id="chFocus" style="display:none"><line id="chLine" y1="'+mt+'" y2="'+(mt+ih)+'" stroke="'+focusStroke+'" stroke-dasharray="3 3"></line><g id="chDots"></g></g>'+
+      '<rect id="chHit" x="'+ml+'" y="'+mt+'" width="'+iw+'" height="'+ih+'" fill="transparent"></rect>'+
+      '</svg><div class="chtip" id="chtip"></div>';
+    box.innerHTML = svg;
+    if (legendEl){
+      legendEl.innerHTML = entries.length > 1
+        ? entries.map(e=> '<span class="lg"><i style="background:'+e.color+'"></i>'+esc(e.name)+'</span>').join('')
+        : '';
+    }
+
+    const hit = document.getElementById('chHit');
+    const focus = document.getElementById('chFocus');
+    const fline = document.getElementById('chLine');
+    const fdots = document.getElementById('chDots');
+    const tip = document.getElementById('chtip');
+    if (!hit) return;
+    function showTipAt(clientX){
+      const svgEl = box.querySelector('svg');
+      const srect = svgEl.getBoundingClientRect();
+      const brect = box.getBoundingClientRect();
+      const x = clientX - srect.left;
+      let i = 0, bd = Infinity;
+      for (let k=0;k<n;k++){
+        const dd = Math.abs(xAt(k) - x);
+        if (dd < bd){ bd = dd; i = k; }
+      }
+      const px = xAt(i);
+      const min = keys[i];
+      const ts = keyTs.has(min) ? keyTs.get(min) : (Date.parse((dt.dayDate || d.date || '') + 'T00:00:00+08:00') + min * 60000);
+      focus.style.display = '';
+      fline.setAttribute('x1', px); fline.setAttribute('x2', px);
+      let fd = '';
+      let yTop = null;
+      entries.forEach(e=>{
+        const v = e.vals[i];
+        if (v == null) return;
+        const py = yAt(v);
+        if (yTop == null || py < yTop) yTop = py;
+        fd += '<circle cx="'+px.toFixed(1)+'" cy="'+py.toFixed(1)+'" r="5.2" fill="'+e.color+'" stroke="'+dotStroke+'" stroke-width="2.2"></circle>';
+      });
+      fdots.innerHTML = fd;
+      let tipHtml = '<b>'+fmtBjDateHour(ts)+'</b>';
+      entries.forEach(e=>{
+        const v = e.vals[i];
+        const nm = e.isMain && entries.length > 1 ? (gNow.name || '本游戏') : (e.isMain ? e.label : e.name);
+        tipHtml += '<div class="trow"><i style="background:'+e.color+'"></i><span class="tn">'+esc(nm)+'</span><span class="tv">'+(v != null ? '#' + v : '未上榜')+'</span></div>';
+      });
+      tip.innerHTML = tipHtml;
+      tip.style.display = 'block';
+      const tw = tip.offsetWidth || 130;
+      let left = px;
+      if (tw > W - 8) left = W / 2;
+      else {
+        if (left - tw / 2 < 4) left = tw / 2 + 4;
+        if (left + tw / 2 > W - 4) left = W - tw / 2 - 4;
+      }
+      tip.style.left = (left + (srect.left - brect.left)) + 'px';
+      tip.style.top = (Math.max(4, (yTop != null ? yTop - 24 - tip.offsetHeight : mt + 8)) + (srect.top - brect.top)) + 'px';
+    }
+    hit.addEventListener('pointermove', ev=> showTipAt(ev.clientX));
+    hit.addEventListener('pointerdown', ev=> showTipAt(ev.clientX));
+    hit.addEventListener('pointerleave', ev=>{ if (ev.pointerType !== 'touch') hideChartTip(); });
+    hit.addEventListener('pointercancel', hideChartTip);
   }
   function drawAllCountriesChart(box, dt, legendEl){
     const d = dt.data || {};
@@ -1679,6 +2058,10 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (!dt || !dt.data) return;
     const d = dt.data;
     const dCountry = dt.country || curCountry();
+    if (dt.range === 'day'){
+      drawDayChart(box, dt, document.getElementById('clegend'));
+      return;
+    }
     if (dCountry === 'all'){
       drawAllCountriesChart(box, dt, document.getElementById('clegend'));
       return;
@@ -2003,12 +2386,15 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   }, true);
   document.addEventListener('pointerdown', e=>{
     const dt = state.detail;
-    if (!dt || !dt.dateOpen) return;
-    if (e.target && e.target.closest && (e.target.closest('#datePop') || e.target.closest('[data-dp]') || e.target.closest('#dRange button[data-range="custom"]'))) return;
-    closeDatePop();
+    if (!dt || (!dt.dateOpen && !dt.dayOpen)) return;
+    if (e.target && e.target.closest && (e.target.closest('#datePop') || e.target.closest('[data-dp]') ||
+      e.target.closest('#dRange button[data-range="custom"]') || e.target.closest('#dRange button[data-range="day"]'))) return;
+    if (dt.dateOpen) closeDatePop();
+    if (dt.dayOpen) closeDayPop();
   }, true);
   document.addEventListener('keydown', e=>{
     if (e.key === 'Escape' && state.detail && state.detail.dateOpen) closeDatePop();
+    if (e.key === 'Escape' && state.detail && state.detail.dayOpen) closeDayPop();
   });
 
   /* ===== 渲染入口 ===== */
@@ -2108,7 +2494,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   const TREND_STORE_KEY = 'qimai-trends-v2';
   const TREND_STORE_MAX = 24;
   const trendCache = new Map(); // key -> {ts, data, promise}
-  function trendKey(id, range, country){ return id + '|' + (country || 'cn') + '|' + range; }
+  function trendKey(id, range, country, date){
+    return id + '|' + (country || 'cn') + '|' + range + ((range === 'day' && date) ? '|' + date : '');
+  }
   function readTrendStore(){
     try{
       const raw = localStorage.getItem(TREND_STORE_KEY);
@@ -2134,9 +2522,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       try{ put({entries:{[key]:{ts:Date.now(), data:data}}}); }catch(e2){}
     }
   }
-  function peekTrend(id, range, country){
+  function peekTrend(id, range, country, date){
     const ctry = country || 'cn';
-    const key = trendKey(id, range, ctry);
+    const key = trendKey(id, range, ctry, date);
     const c = trendCache.get(key);
     let best = (c && c.data) ? {ts: c.ts, data: c.data, promise: c.promise || null} : null;
     const stored = readStoredTrend(key);
@@ -2152,12 +2540,13 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const g = list.find(x=> String(x.id) === String(id));
     return g ? (g.appid || '') : '';
   }
-  function loadTrend(id, range, country, fresh){
+  function loadTrend(id, range, country, fresh, date){
     const ctry = country || 'cn';
-    const key = trendKey(id, range, ctry);
+    const dstr = range === 'day' ? (date || todayDateStr()) : '';
+    const key = trendKey(id, range, ctry, dstr);
     const now = Date.now();
     if (!fresh){
-      const c = peekTrend(id, range, ctry);
+      const c = peekTrend(id, range, ctry, dstr);
       if (c){
         if (c.data && now - c.ts < TREND_TTL_MS) return Promise.resolve(c.data);
         if (c.promise) return c.promise;
@@ -2166,14 +2555,12 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const prev = trendCache.get(key) || null;
     if (!gameCountryAppid(id, ctry)){
       const empty = {ok: true, game_id: String(id), country: ctry, range: range, series: [], empty_reason: '暂无排名趋势数据'};
+      if (range === 'day') empty.date = dstr;
       const ts = Date.now();
       trendCache.set(key, {ts: ts, data: empty, promise: null});
       saveStoredTrend(key, empty);
       return Promise.resolve(empty);
     }
-    const url = '/api/trend?id=' + encodeURIComponent(id) + '&range=' + encodeURIComponent(range) +
-      '&country=' + encodeURIComponent(ctry) + (fresh ? '&fresh=1' : '');
-    const pageFallback = 'https://anchorfly.github.io/gachaRank/trends/' + encodeURIComponent(id) + '_' + encodeURIComponent(ctry) + '_' + encodeURIComponent(range) + '.json?ts=' + Date.now();
     const fetchTrendJson = (u)=>{
       let ctl = null, timer = null;
       if (typeof AbortController !== 'undefined'){
@@ -2185,6 +2572,31 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         return res.json();
       }).finally(()=>{ if (timer) clearTimeout(timer); });
     };
+    if (range === 'day'){
+      const base = location.hostname === 'anchorfly.github.io' ? 'https://gacharank.onrender.com' : '';
+      const dayUrl = base + '/api/day?id=' + encodeURIComponent(id) + '&date=' + encodeURIComponent(dstr) +
+        '&country=' + encodeURIComponent(ctry) + (fresh ? '&fresh=1' : '');
+      const dayRetry = dayUrl + (dayUrl.indexOf('?') >= 0 ? '&' : '?') + 'r=' + Date.now();
+      const promise = fetchTrendJson(dayUrl)
+        .catch(()=> new Promise(r=>setTimeout(r, 500)).then(()=> fetchTrendJson(dayRetry)))
+        .then(j=>{
+          if (!j.ok) throw new Error(j.error || '按天排名接口返回异常');
+          const ts = Date.now();
+          trendCache.set(key, {ts: ts, data: j, promise: null});
+          saveStoredTrend(key, j);
+          return j;
+        }).catch(err=>{
+          if (prev && prev.data) trendCache.set(key, prev);
+          else trendCache.delete(key);
+          throw err;
+        });
+      if (prev && prev.data && !fresh) trendCache.set(key, {ts: prev.ts, data: prev.data, promise: promise});
+      else trendCache.set(key, {ts: now, data: null, promise: promise});
+      return promise;
+    }
+    const url = '/api/trend?id=' + encodeURIComponent(id) + '&range=' + encodeURIComponent(range) +
+      '&country=' + encodeURIComponent(ctry) + (fresh ? '&fresh=1' : '');
+    const pageFallback = 'https://anchorfly.github.io/gachaRank/trends/' + encodeURIComponent(id) + '_' + encodeURIComponent(ctry) + '_' + encodeURIComponent(range) + '.json?ts=' + Date.now();
     const retryUrl = url + (url.indexOf('?') >= 0 ? '&' : '?') + 'r=' + Date.now();
     const promise = fetchTrendJson(url)
       .catch(()=> new Promise(r=>setTimeout(r, 500)).then(()=> fetchTrendJson(retryUrl)))
@@ -2209,9 +2621,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function ensureCmpTrend(dt, item, fresh){
     if (!dt || !item) return Promise.resolve();
     const cid = item.id, rng = dt.range, baseRng = baseTrendRange(rng), ctry = dt.country || curCountry();
-    const alive = ()=> state.detail === dt && dt.country === ctry && (dt.cmps || []).indexOf(item) >= 0 && dt.range === rng;
+    const dstr = rng === 'day' ? (dt.dayDate || todayDateStr()) : '';
+    const alive = ()=> state.detail === dt && dt.country === ctry && (dt.cmps || []).indexOf(item) >= 0 && dt.range === rng &&
+      (rng !== 'day' || (dt.dayDate || todayDateStr()) === dstr);
     if (!fresh){
-      const c = peekTrend(cid, baseRng, ctry);
+      const c = peekTrend(cid, baseRng, ctry, dstr);
       if (c && c.data){
         if (alive()){
           const changed = item.data !== c.data || item.loading || !!item.error;
@@ -2221,7 +2635,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
           if (changed) render();
         }
         if (Date.now() - c.ts < TREND_TTL_MS) return Promise.resolve();
-        return loadTrend(cid, baseRng, ctry, false).then(j=>{
+        return loadTrend(cid, baseRng, ctry, false, dstr).then(j=>{
           if (!alive()) return;
           item.data = j;
           item.loading = false;
@@ -2238,7 +2652,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       if (!hadData) item.data = null;
       if (hadErr) render();
     }
-    return loadTrend(cid, baseRng, ctry, fresh).then(j=>{
+    return loadTrend(cid, baseRng, ctry, fresh, dstr).then(j=>{
       if (!alive()) return;
       item.data = j;
       item.loading = false;
@@ -2254,13 +2668,13 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function ensureAllCmps(dt, fresh){
     (dt && dt.cmps ? dt.cmps : []).forEach(item=>{ ensureCmpTrend(dt, item, fresh); });
   }
-  function peekAllTrends(id, range){
+  function peekAllTrends(id, range, date){
     const need = COUNTRIES.map(c=>c[0]).filter(c=> !!gameCountryAppid(id, c));
     if (!need.length) return {ts: Date.now(), data: {ok: true, by_country: {}}};
     const map = {};
     let have = 0, oldest = Infinity;
     need.forEach(c=>{
-      const item = peekTrend(id, range, c);
+      const item = peekTrend(id, range, c, date);
       if (item && item.data){
         map[c] = item.data;
         have++;
@@ -2270,15 +2684,15 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (have < need.length) return null;
     COUNTRIES.forEach(c=>{
       if (!(c[0] in map)){
-        const item = peekTrend(id, range, c[0]);
+        const item = peekTrend(id, range, c[0], date);
         if (item && item.data) map[c[0]] = item.data;
       }
     });
     return {ts: oldest === Infinity ? Date.now() : oldest, data: {ok: true, by_country: map}};
   }
-  function loadAllTrends(id, range, fresh){
+  function loadAllTrends(id, range, fresh, date){
     const cs = COUNTRIES.map(c=>c[0]);
-    return Promise.all(cs.map(c=> loadTrend(id, range, c, fresh).catch(err=> ({
+    return Promise.all(cs.map(c=> loadTrend(id, range, c, fresh, date).catch(err=> ({
       ok: false, error: (err && err.message) ? err.message : String(err)
     })))).then(arr=>{
       const by_country = {};
@@ -2295,9 +2709,12 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const dt = state.detail;
     if (!dt) return;
     const rng = dt.range, baseRng = baseTrendRange(rng), ctry = dt.country || curCountry();
+    const dstr = rng === 'day' ? (dt.dayDate || todayDateStr()) : '';
     const isAll = ctry === 'all';
+    const alive = ()=> state.detail === dt && dt.range === rng && dt.country === ctry &&
+      (rng !== 'day' || (dt.dayDate || todayDateStr()) === dstr);
     if (!fresh){
-      const c = isAll ? peekAllTrends(dt.id, baseRng) : peekTrend(dt.id, baseRng, ctry);
+      const c = isAll ? peekAllTrends(dt.id, baseRng, dstr) : peekTrend(dt.id, baseRng, ctry, dstr);
       if (c && c.data){
         dt.loading = false;
         dt.error = null;
@@ -2306,8 +2723,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         render();
         if (!isAll) ensureAllCmps(dt, false);
         if (Date.now() - c.ts >= TREND_TTL_MS){
-          (isAll ? loadAllTrends(dt.id, baseRng, false) : loadTrend(dt.id, baseRng, ctry, false)).then(j=>{
-            if (state.detail !== dt || dt.range !== rng || dt.country !== ctry) return;
+          (isAll ? loadAllTrends(dt.id, baseRng, false, dstr) : loadTrend(dt.id, baseRng, ctry, false, dstr)).then(j=>{
+            if (!alive()) return;
             dt.data = j;
             dt.error = null;
             render();
@@ -2320,14 +2737,14 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     dt.error = null;
     render();
     try {
-      const j = isAll ? await loadAllTrends(dt.id, baseRng, fresh) : await loadTrend(dt.id, baseRng, ctry, fresh);
-      if (state.detail !== dt || dt.range !== rng || dt.country !== ctry) return;
+      const j = isAll ? await loadAllTrends(dt.id, baseRng, fresh, dstr) : await loadTrend(dt.id, baseRng, ctry, fresh, dstr);
+      if (!alive()) return;
       dt.data = j;
       dt.hidden = new Set();
     } catch (e){
-      if (state.detail === dt && dt.range === rng && dt.country === ctry) dt.error = (e && e.message) ? e.message : String(e);
+      if (alive()) dt.error = (e && e.message) ? e.message : String(e);
     }
-    if (state.detail !== dt || dt.range !== rng || dt.country !== ctry) return;
+    if (!alive()) return;
     dt.loading = false;
     render();
     if (!dt.error && !isAll) ensureAllCmps(dt, fresh);
@@ -2343,8 +2760,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (m){
       const id = m[1];
       if (!state.detail || state.detail.id !== id){
-        state.detail = {id: id, platform: 'iphone', country: curCountry(), range: 'week', custom: null, data: null, loading: true, error: null, hidden: new Set(),
-          cmps: [], pickerOpen: false, cmpQ: '', dateOpen: false, dateDraft: null};
+        state.detail = {id: id, platform: 'iphone', country: curCountry(), range: 'week', custom: null, dayDate: null, data: null, loading: true, error: null, hidden: new Set(),
+          cmps: [], pickerOpen: false, cmpQ: '', dateOpen: false, dateDraft: null, dayOpen: false, dayDraft: null};
         state.view = 'detail';
         fetchTrend();
       } else {
@@ -2388,22 +2805,26 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     dt.cmpQ = '';
     dt.dateOpen = false;
     dt.dateDraft = null;
+    dt.dayOpen = false;
+    dt.dayDraft = null;
     dt.error = null;
     dt.hidden = new Set();
     dt.data = null;
     dt.loading = true;
     const baseRng = baseTrendRange(dt.range);
+    const dstr = dt.range === 'day' ? (dt.dayDate || todayDateStr()) : '';
     if (c !== 'all'){
-      const tc = peekTrend(dt.id, baseRng, c);
+      const tc = peekTrend(dt.id, baseRng, c, dstr);
       dt.data = (tc && tc.data) ? tc.data : null;
       dt.loading = !dt.data;
       (dt.cmps || []).forEach(x=>{
-        const cx = peekTrend(x.id, baseRng, c);
+        const cx = peekTrend(x.id, baseRng, c, dstr);
         x.data = (cx && cx.data) ? cx.data : null;
         x.loading = false;
         x.error = null;
       });
     }
+    if (dt.range === 'day') dt.dayDate = dstr;
     fetchTrend();
   }
   document.getElementById('listControls').addEventListener('click', e=>{
@@ -2425,6 +2846,10 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       return;
     }
     const dpBtn = e.target.closest('[data-dp]');
+    if (dpBtn && state.detail && state.detail.dayOpen){
+      handleDayPopAction(dpBtn.dataset.dp, dpBtn.dataset.date);
+      return;
+    }
     if (dpBtn && state.detail && state.detail.dateOpen){
       handleDatePopAction(dpBtn.dataset.dp, dpBtn.dataset.date);
       return;
@@ -2433,7 +2858,17 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (rbtn){
       const dt = state.detail;
       const rng = rbtn.dataset.range;
-      if (!dt || dt.loading) return;
+      if (!dt) return;
+      if (rng === 'day'){
+        if (dt.range === 'day'){
+          if (dt.dayOpen) closeDayPop(); else openDayPop();
+          return;
+        }
+        if (dt.loading) return;
+        setDetailDay(todayDateStr());
+        return;
+      }
+      if (dt.loading) return;
       if (rng === 'custom'){
         if (dt.dateOpen) closeDatePop(); else openDatePop();
         return;
