@@ -1410,6 +1410,23 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       fetch(u, {cache:'no-store'}).catch(()=>{});
     });
   }
+  const dayTodayWarmMap = new Map();
+  function preloadDetailDay(dt){
+    if (!dt || !state.cd) return;
+    const ctry = dt.country || curCountry();
+    const today = todayDateStr();
+    const list = ctry === 'all' ? COUNTRIES.map(x=>x[0]) : [ctry];
+    const now = Date.now();
+    list.forEach(c=>{
+      if (!gameCountryAppid(dt.id, c)) return;
+      const key = dt.id + '|' + c + '|' + today;
+      const prev = dayTodayWarmMap.get(key);
+      if (prev && now - prev < 60000) return;
+      dayTodayWarmMap.set(key, now);
+      // 打开详情时只预加载今天的小时级曲线，点击“按天变化”可直接命中缓存
+      loadTrend(dt.id, 'day', c, false, today).catch(()=>{});
+    });
+  }
   function setDetailDay(date){
     const dt = state.detail;
     if (!dt) return;
@@ -1752,11 +1769,10 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       e.vals.forEach((v, i)=>{ if (v != null) set.add(i); });
       if (set.size > cap) set = thinLabelIdx(set, e.vals, n, cap);
       let labelIdxs = Array.from(set);
-      if (e.isMain){
-        let lastI = -1;
-        for (let i = n - 1; i >= 0; i--){ if (e.vals[i] != null){ lastI = i; break; } }
-        if (lastI >= 0 && labelIdxs.indexOf(lastI) < 0) labelIdxs = [lastI].concat(labelIdxs);
-      }
+      let lastI = -1;
+      for (let i = n - 1; i >= 0; i--){ if (e.vals[i] != null){ lastI = i; break; } }
+      // 主线和对比线都要保证最右边最新点带数字
+      if (lastI >= 0 && labelIdxs.indexOf(lastI) < 0) labelIdxs = [lastI].concat(labelIdxs);
       labelIdxs.forEach(i=>{
         const v = e.vals[i];
         if (v == null) return;
@@ -2799,6 +2815,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
           cmps: [], pickerOpen: false, cmpQ: '', dateOpen: false, dateDraft: null, dayOpen: false, dayDraft: null};
         state.view = 'detail';
         fetchTrend();
+        preloadDetailDay(state.detail);
       } else {
         state.view = 'detail';
       }
