@@ -1723,7 +1723,13 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       let set = new Set();
       e.vals.forEach((v, i)=>{ if (v != null) set.add(i); });
       if (set.size > cap) set = thinLabelIdx(set, e.vals, n, cap);
-      set.forEach(i=>{
+      let labelIdxs = Array.from(set);
+      if (e.isMain){
+        let lastI = -1;
+        for (let i = n - 1; i >= 0; i--){ if (e.vals[i] != null){ lastI = i; break; } }
+        if (lastI >= 0 && labelIdxs.indexOf(lastI) < 0) labelIdxs = [lastI].concat(labelIdxs);
+      }
+      labelIdxs.forEach(i=>{
         const v = e.vals[i];
         if (v == null) return;
         const x = xAt(i);
