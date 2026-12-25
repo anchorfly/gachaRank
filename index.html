@@ -1024,41 +1024,13 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     return g ? {ios:g.ios, game:g.game} : {ios:null, game:null};
   }
   const MAX_CMPS = 4;
-  // 对比候选优先展示主流厂商的代表作，其余再按当前榜单排名排序
-  const CMP_MAIN_IDS = [
-    '1467190251','1523037824','1606359076','1143402987','737651307',
-    '6754126913','6467825646',
-    '895670960','1467163363','1442186050',
-    '6450693428','1461695441',
-    '1454663939','6753859465','958022253',
-    '6514281568','1522617722','6466264792',
-    '1108397779','1170457573',
-    '1611712418',
-    '1590274853','1539331414',
-    '6754017631',
-    '6447541184','1544031895','1423525213','1554443522','1606311056','1639079058','1507863649','1562260653','1596540193',
-    '6756641135','6762111285'
-  ];
-  const CMP_MAIN_RANK = new Map(CMP_MAIN_IDS.map((id, i)=>[id, i]));
   function cmpOptionsHtml(dt){
     if (!state.d) return '';
     const q = (dt.cmpQ || '').trim().toLowerCase();
-    let cmpChart = state.chart;
-    if (!rankList(cmpChart).length){
-      const other = cmpChart === 'game' ? 'ios' : 'game';
-      if (rankList(other).length) cmpChart = other;
-    }
-    const f = rankField(cmpChart);
     const added = new Set((dt.cmps || []).map(c=> String(c.id)));
-    const list = curDev().list.filter(g=> String(g.id) !== String(dt.id) && !added.has(String(g.id)) &&
+    const list = sortOffList(curDev().list.filter(g=> String(g.id) !== String(dt.id) && !added.has(String(g.id)) &&
       (!q || (g.name + ' ' + (g.appname || '')).toLowerCase().indexOf(q) >= 0)
-    ).sort((a,b)=>{
-      const pa = CMP_MAIN_RANK.has(String(a.id)) ? CMP_MAIN_RANK.get(String(a.id)) : 1e6;
-      const pb = CMP_MAIN_RANK.has(String(b.id)) ? CMP_MAIN_RANK.get(String(b.id)) : 1e6;
-      if (pa !== pb) return pa - pb;
-      const av = a[f] != null ? a[f] : 1e6, bv = b[f] != null ? b[f] : 1e6;
-      return av - bv || a.name.localeCompare(b.name,'zh-Hans-CN');
-    });
+    ));
     if (!list.length) return '<div class="cmp-empty">没有匹配的游戏</div>';
     return list.map(g=> '<button type="button" class="cmp-opt" data-cmp-id="'+esc(g.id)+'">'+
       avatarHtml(g)+'<span class="nm">'+esc(g.name)+'</span></button>').join('');
