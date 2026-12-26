@@ -1526,6 +1526,71 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const pts = s.points.map(p=> ({ts: p[0], v: (p && typeof p[1] === 'number' && p[1] > 0) ? p[1] : null}));
     return pts.some(p=> p.v != null) ? pts : null;
   }
+  function liveSnapshotPoint(){
+    const j = state.data;
+    if (!j) return null;
+    let ts = null;
+    if (typeof j.fetched_ts === 'number' && isFinite(j.fetched_ts) && j.fetched_ts > 0){
+      ts = Math.round(j.fetched_ts * 1000);
+    } else if (j.fetched_at){
+      const t = Date.parse(String(j.fetched_at).replace(' ', 'T') + '+08:00');
+      if (isFinite(t)) ts = t;
+    }
+    if (!ts) return null;
+    const p = bjParts(ts);
+    return {ts: ts, day: p.y + '-' + pad2(p.mo) + '-' + pad2(p.d)};
+  }
+  function liveRankValue(id, country, label){
+    const cd = state.cd && state.cd[country];
+    const arr = cd && cd.list;
+    if (!arr || !arr.length) return undefined;
+    for (let i = 0; i < arr.length; i++){
+      if (String(arr[i].id) === String(id)){
+        return label === '游戏榜' ? arr[i].game : arr[i].ios;
+      }
+    }
+    return undefined;
+  }
+  function applyLiveToPicked(picked, data, country, dt){
+    if (!picked || !picked.pts || !picked.pts.length || !dt) return picked;
+    const live = liveSnapshotPoint();
+    if (!live) return picked;
+    const id = (data && data.game_id) || '';
+    if (!id) return picked;
+    const lv = liveRankValue(id, country || 'cn', picked.label || '总榜');
+    if (typeof lv !== 'number' || lv <= 0) return picked;
+    const pts = picked.pts;
+    if (dt.range === 'hourly'){
+      const start = (data && data.start) || (dt.hourly && dt.hourly.start) || '';
+      const end = (data && data.end) || (dt.hourly && dt.hourly.end) || '';
+      if (!start || !end || live.day < start || live.day > end) return picked;
+      const lastTs = pts[pts.length - 1] ? pts[pts.length - 1].ts : 0;
+      if (live.ts < lastTs) return picked;
+      if (live.ts === lastTs) pts[pts.length - 1] = {ts: live.ts, v: lv};
+      else pts.push({ts: live.ts, v: lv});
+      return picked;
+    }
+    let start = '', end = '';
+    if (dt.range === 'custom' && dt.custom && dt.custom.start && dt.custom.end){
+      start = dt.custom.start;
+      end = dt.custom.end;
+    } else {
+      start = (data && data.sdate) || '';
+      end = (data && data.edate) || '';
+    }
+    if (!start || !end || live.day < start || live.day > end) return picked;
+    const dayTs = Date.parse(live.day + 'T00:00:00+08:00');
+    let idx = -1;
+    for (let i = 0; i < pts.length; i++){ if (pts[i].ts === dayTs){ idx = i; break; } }
+    if (idx >= 0){
+      const old = pts[idx].v;
+      pts[idx] = {ts: dayTs, v: (typeof old === 'number' && old > 0) ? Math.min(old, lv) : lv};
+    } else {
+      pts.push({ts: dayTs, v: lv});
+      pts.sort((a, b)=> a.ts - b.ts);
+    }
+    return picked;
+  }
   function pickRankSeries(data, country, dt){
     const list = ((data && data.series) || []).filter(Boolean);
     const total = list.find(s=> String(s.id) === '36' || /^总榜/.test(s.name || ''));
@@ -1535,16 +1600,16 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       tp = filterSeriesByRange(tp, dt.custom.start, dt.custom.end);
       gp = filterSeriesByRange(gp, dt.custom.start, dt.custom.end);
     }
+    let picked = null;
     if ((country || 'cn') === 'us'){
       const tc = tp ? tp.filter(p=> p.v != null).length : 0;
       const gc = gp ? gp.filter(p=> p.v != null).length : 0;
-      if (gp && gc >= tc) return {pts: gp, label: '游戏榜'};
-      if (tp) return {pts: tp, label: '总榜'};
-      return gp ? {pts: gp, label: '游戏榜'} : null;
-    }
-    if (tp) return {pts: tp, label: '总榜'};
-    if (gp) return {pts: gp, label: '游戏榜'};
-    return null;
+      if (gp && gc >= tc) picked = {pts: gp, label: '游戏榜'};
+      else if (tp) picked = {pts: tp, label: '总榜'};
+      else if (gp) picked = {pts: gp, label: '游戏榜'};
+    } else if (tp) picked = {pts: tp, label: '总榜'};
+    else if (gp) picked = {pts: gp, label: '游戏榜'};
+    return picked ? applyLiveToPicked(picked, data, country, dt) : null;
   }
   function computeLabelIdx(vals, updIdxs, onlyBest){
     const n = vals.length;
@@ -2517,7 +2582,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       state.loading = false;
       if (state.view === 'list'){
         if (!hadData || prevTs !== j.fetched_ts) render();
-      } else if (state.view === 'detail' && state.detail && (!hadData || !hadGame)){
+      } else if (state.view === 'detail' && state.detail && (!hadData || !hadGame || prevTs !== j.fetched_ts)){
         render();
       }
       // 服务端若正在后台补刷新，本轮先展示快照，完成后静默取一次最新
