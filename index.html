@@ -1538,7 +1538,17 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     }
     if (!ts) return null;
     const p = bjParts(ts);
-    return {ts: ts, day: p.y + '-' + pad2(p.mo) + '-' + pad2(p.d)};
+    const nowTs = Math.floor(Date.now() / 60000) * 60000;
+    const np = bjParts(nowTs);
+    const day = p.y + '-' + pad2(p.mo) + '-' + pad2(p.d);
+    const nowDay = np.y + '-' + pad2(np.mo) + '-' + pad2(np.d);
+    const sameDay = day === nowDay;
+    return {
+      ts: ts,
+      day: day,
+      pointTs: sameDay ? nowTs : ts,
+      pointDay: sameDay ? nowDay : day
+    };
   }
   function liveRankValue(id, country, label){
     const cd = state.cd && state.cd[country];
@@ -1563,12 +1573,20 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (dt.range === 'hourly'){
       const start = (data && data.start) || (dt.hourly && dt.hourly.start) || '';
       const end = (data && data.end) || (dt.hourly && dt.hourly.end) || '';
-      if (!start || !end || live.day < start || live.day > end) return picked;
-      // 当前快照名次直接补在当前进入时间点，保留分钟，方便看到最新状态
-      const lastTs = pts[pts.length - 1] ? pts[pts.length - 1].ts : 0;
-      if (live.ts < lastTs) return picked;
-      if (live.ts === lastTs) pts[pts.length - 1] = {ts: live.ts, v: lv};
-      else pts.push({ts: live.ts, v: lv});
+      const pointDay = live.pointDay || live.day;
+      if (!start || !end || pointDay < start || pointDay > end) return picked;
+      // 最新点直接按打开页面的当前时间落点，替换同一小时内的旧点
+      const liveTs = live.pointTs || live.ts;
+      const lp = bjParts(liveTs);
+      const liveHourKey = lp.y + '-' + lp.mo + '-' + lp.d + '-' + lp.hh;
+      for (let i = pts.length - 1; i >= 0; i--){
+        const q = bjParts(pts[i].ts);
+        if (q.y + '-' + q.mo + '-' + q.d + '-' + q.hh === liveHourKey){
+          pts.splice(i, 1);
+        }
+      }
+      pts.push({ts: liveTs, v: lv});
+      pts.sort((a, b)=> a.ts - b.ts);
       return picked;
     }
     let start = '', end = '';
@@ -1835,8 +1853,12 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       let labelIdxs = Array.from(set);
       let lastI = -1;
       for (let i = n - 1; i >= 0; i--){ if (e.vals[i] != null){ lastI = i; break; } }
-      // 主线和对比线都要保证最右边最新点带数字
-      if (lastI >= 0 && labelIdxs.indexOf(lastI) < 0) labelIdxs = [lastI].concat(labelIdxs);
+      // 主线和对比线都要保证最右边最新点带数字；去掉紧邻最新点的重复标签
+      if (lastI >= 0){
+        const lastX = xAt(lastI);
+        labelIdxs = labelIdxs.filter(i=> i === lastI || Math.abs(xAt(i) - lastX) >= 20);
+        labelIdxs = [lastI].concat(labelIdxs.filter(i=> i !== lastI));
+      }
       labelIdxs.forEach(i=>{
         const v = e.vals[i];
         if (v == null) return;
@@ -2587,7 +2609,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         render();
       }
       // 服务端若正在后台补刷新，本轮先展示快照，完成后静默取一次最新
-      if (!force && j.refreshing && (state.revalidateTries || 0) < 3){
+      if (!j.refreshing){
+        state.revalidateTries = 0;
+      } else if (!force && (state.revalidateTries || 0) < 12){
         state.revalidateTries = (state.revalidateTries || 0) + 1;
         setTimeout(()=>{ if (!state.loading) loadData(false); }, 1600);
       }
