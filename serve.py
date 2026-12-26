@@ -783,8 +783,6 @@ def build_hourly_payload(gid_en, appid, country, order, table, step):
         if not isinstance(ts, (int, float)):
             continue
         ts = int(ts)
-        # 七麦当前小时行带抓取分钟，统一归到整点，避免出现 09:22 这类零碎点位
-        ts = (ts // 3600000) * 3600000
         vals = {}
         any_valid = False
         for gid, _ in order:
