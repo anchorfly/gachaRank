@@ -14,11 +14,18 @@
 
 缓存写入 updates_cache.json，默认 12 小时内复用；过期后在后台刷新，不阻塞页面。
 """
-import json, os, re, time, threading, html
-from datetime import datetime, date, timedelta
+import copy, json, os, re, time, threading, html
+from datetime import datetime, date, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
+from requests.adapters import HTTPAdapter
+
+TZ8 = timezone(timedelta(hours=8))
+
+
+def now_bj():
+    return datetime.now(TZ8)
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 UPDATES_FILE = os.path.join(BASE, 'updates_cache.json')
@@ -50,13 +57,15 @@ _UP_TIMELINES = None
 
 def _read_up_timelines():
     global _UP_TIMELINES
-    if _UP_TIMELINES is None:
-        try:
-            raw = json.load(open(UP_TIMELINE_FILE, encoding='utf-8'))
-            _UP_TIMELINES = raw if isinstance(raw, dict) else {}
-        except Exception:
-            _UP_TIMELINES = {}
-    return _UP_TIMELINES
+    with _LOCK:
+        if _UP_TIMELINES is None:
+            try:
+                with open(UP_TIMELINE_FILE, encoding='utf-8') as f:
+                    raw = json.load(f)
+                _UP_TIMELINES = raw if isinstance(raw, dict) else {}
+            except Exception:
+                _UP_TIMELINES = {}
+        return _UP_TIMELINES
 
 
 def _timeline_array(raw, country='cn'):
@@ -97,7 +106,7 @@ def _filter_by_up_timeline(aid, info, country='cn'):
     arr.sort(key=lambda x: x.get('date') or '')
     out = dict(info)
     out['dates'] = arr
-    today = datetime.now().strftime('%Y-%m-%d')
+    today = now_bj().strftime('%Y-%m-%d')
     past = [x for x in arr if (x.get('date') or '') <= today]
     latest = past[-1] if past else (arr[-1] if arr else None)
     if latest:
@@ -115,7 +124,8 @@ def _filter_by_up_timeline(aid, info, country='cn'):
 def _load_cache():
     global _CACHE, _CACHE_TS
     try:
-        raw = json.load(open(UPDATES_FILE, encoding='utf-8'))
+        with open(UPDATES_FILE, encoding='utf-8') as f:
+            raw = json.load(f)
         if isinstance(raw, dict) and isinstance(raw.get('games'), dict):
             _CACHE = raw['games']
             _CACHE_TS = float(raw.get('ts') or 0)
@@ -125,7 +135,8 @@ def _load_cache():
 
 def _read_games():
     try:
-        return json.load(open(GAMES_FILE, encoding='utf-8'))
+        with open(GAMES_FILE, encoding='utf-8') as f:
+            return json.load(f)
     except Exception:
         return []
 
@@ -150,12 +161,13 @@ def _refresh_worker(games):
     try:
         cache = build_updates_cache(games)
         if cache.get('games'):
-            tmp = UPDATES_FILE + '.tmp'
+            tmp = '%s.%d.%d.tmp' % (UPDATES_FILE, os.getpid(), threading.get_ident())
             with open(tmp, 'w', encoding='utf-8') as f:
                 json.dump(cache, f, ensure_ascii=False, separators=(',', ':'))
             os.replace(tmp, UPDATES_FILE)
-            _CACHE = cache['games']
-            _CACHE_TS = float(cache.get('ts') or time.time())
+            with _LOCK:
+                _CACHE = cache['games']
+                _CACHE_TS = float(cache.get('ts') or time.time())
     except Exception:
         pass
     finally:
@@ -179,13 +191,30 @@ def get_update_dates(appid, country='cn'):
 FULL = r'(20\d{2})\s*[年/.\-]\s*(\d{1,2})\s*[月/.\-]\s*(\d{1,2})\s*日?'
 MD = r'(\d{1,2})\s*月\s*(\d{1,2})\s*日'
 DATE = r'(?:' + FULL + r'|' + MD + r')'
+RE_FULL = re.compile(FULL)
+RE_DATE = re.compile(DATE)
+RE_TIME_LABEL = re.compile(r'(?:更新维护时间|更新开始时间|维护时间|更新时间|维护更新开始时间|停服维护时间|维护更新时段|更新维护时段|实施时间|开启时间|开放时间)[^0-9]{0,14}' + DATE)
+RE_WILL_BE = re.compile(r'(?:将于|预计于|预计将于|将在|定于|即将于|会于|会在|计划于)[^，。；;\n]{0,12}' + DATE)
+RE_VERB_BEFORE = re.compile(r'(?:版本更新|更新维护|停服更新|维护更新|版本开启|版本上线|更新公告|维护公告|更新说明|更新完成|已更新)')
+RE_VERB_AFTER = re.compile(DATE + r'.{0,14}(?:更新|维护|开启|上线)')
+RE_TITLE_FALLBACK = re.compile(r'版本更新公告|更新公告|维护公告|更新说明|停服维护公告|停机维护公告|版本开启|版本上线|版本平衡性调整|更新完成公告')
+RE_TITLE_SKIP = re.compile(r'预告|前瞻|预下载|情报')
+RE_OFFICIAL_V = re.compile(r'官方|运营|制作组|团队|小助手|版主|GM|管理员|社区|客服|协会')
+RE_OFFICIAL_A = re.compile(r'官方|运营|制作组|团队|小助手|版主|院司|协会')
+RE_NOT_OFFICIAL_V = re.compile(r'视频作者|玩赏家|攻略|主播|UP主')
+RE_YYS_LINK = re.compile(r'<a href="//yys\.163\.com/gonggao/(\d{4})(\d{2})(\d{2})/[^"]+" title="([^"]*?(\d{1,2})月(\d{1,2})日维护更新公告)"')
+RE_HTML_TAG = re.compile(r'<[^>]+>')
+RE_FGO_STOP = re.compile(r'为止|截止|结束|关闭|删除|关闭时间')
+RE_FGO_START = re.compile(r'开始|开幕|开放|登场|出现|上线|举办|追加|实装|公开|维护后|实施|开启|更新')
+RE_FGO_MAINT = re.compile(r'维护|更新')
+RE_MAJOR_VER = re.compile(r'^\d+(\.\d+)?$')
 
 
 def _infer_date(y, m, d, ct):
     try:
         if y:
             return date(int(y), int(m), int(d))
-        cd = datetime.fromtimestamp(ct).date()
+        cd = datetime.fromtimestamp(ct, TZ8).date()
         best = None
         for yy in (cd.year - 1, cd.year, cd.year + 1):
             try:
@@ -205,7 +234,7 @@ def parse_update_date(p):
     ct = p.get('ct') or 0
     if not ct:
         return None
-    cdate = datetime.fromtimestamp(ct).date()
+    cdate = datetime.fromtimestamp(ct, TZ8).date()
     text = title + '\n' + summary
     cands = []
 
@@ -218,29 +247,29 @@ def parse_update_date(p):
 
     def dates_in(seg):
         out = []
-        for m in re.finditer(DATE, seg):
+        for m in RE_DATE.finditer(seg):
             g = m.groups()
             d = _infer_date(g[0], g[1], g[2], ct) if g[0] else _infer_date(None, g[3], g[4], ct)
             if d:
                 out.append(d)
         return out
 
-    for m in re.finditer(r'(?:更新维护时间|更新开始时间|维护时间|更新时间|维护更新开始时间|停服维护时间|维护更新时段|更新维护时段|实施时间|开启时间|开放时间)[^0-9]{0,14}' + DATE, text):
+    for m in RE_TIME_LABEL.finditer(text):
         g = m.groups()
         add(_infer_date(g[0], g[1], g[2], ct) if g[0] else _infer_date(None, g[3], g[4], ct), 10)
     for d in dates_in(title):
         add(d, 9)
-    for m in re.finditer(r'(?:将于|预计于|预计将于|将在|定于|即将于|会于|会在|计划于)[^，。；;\n]{0,12}' + DATE, text):
+    for m in RE_WILL_BE.finditer(text):
         g = m.groups()
         add(_infer_date(g[0], g[1], g[2], ct) if g[0] else _infer_date(None, g[3], g[4], ct), 8)
-    for m in re.finditer(r'(?:版本更新|更新维护|停服更新|维护更新|版本开启|版本上线|更新公告|维护公告|更新说明|更新完成|已更新)', text):
+    for m in RE_VERB_BEFORE.finditer(text):
         for d in dates_in(text[m.end():m.end() + 55]):
             add(d, 7)
-    for m in re.finditer(DATE + r'.{0,14}(?:更新|维护|开启|上线)', text):
+    for m in RE_VERB_AFTER.finditer(text):
         g = m.groups()
         add(_infer_date(g[0], g[1], g[2], ct) if g[0] else _infer_date(None, g[3], g[4], ct), 7)
     if not cands:
-        if re.search(r'版本更新公告|更新公告|维护公告|更新说明|停服维护公告|停机维护公告|版本开启|版本上线|版本平衡性调整|更新完成公告', title) and not re.search(r'预告|前瞻|预下载|情报', title):
+        if RE_TITLE_FALLBACK.search(title) and not RE_TITLE_SKIP.search(title):
             add(cdate, 5)
     if not cands:
         return None
@@ -257,11 +286,11 @@ STRONG = re.compile(r'版本更新|更新公告|维护公告|更新说明|更新
 def _officialish(p, name):
     v = p.get('vreason') or ''
     a = p.get('author') or ''
-    if re.search(r'官方|运营|制作组|团队|小助手|版主|GM|管理员|社区|客服|协会', v):
+    if RE_OFFICIAL_V.search(v):
         return True
-    if re.search(r'官方|运营|制作组|团队|小助手|版主|院司|协会', a):
+    if RE_OFFICIAL_A.search(a):
         return True
-    if v and name in v and not re.search(r'视频作者|玩赏家|攻略|主播|UP主', v):
+    if v and name in v and not RE_NOT_OFFICIAL_V.search(v):
         return True
     if a == name:
         return True
@@ -294,6 +323,9 @@ def _tt_session():
     s = getattr(_TT_LOCAL, 's', None)
     if s is None:
         s = requests.Session()
+        adapter = HTTPAdapter(pool_connections=8, pool_maxsize=8, max_retries=0)
+        s.mount('https://', adapter)
+        s.mount('http://', adapter)
         s.headers.update({'User-Agent': TT_UA, 'Accept': 'application/json'})
         _TT_LOCAL.s = s
     return s
@@ -335,7 +367,7 @@ def fetch_tt_posts(ttid):
 
 def fetch_appstore_date(appid, country='cn'):
     try:
-        r = requests.get('https://itunes.apple.com/lookup', params={'id': str(appid), 'country': country}, timeout=(3, 8))
+        r = _tt_session().get('https://itunes.apple.com/lookup', params={'id': str(appid), 'country': country}, timeout=(3, 8))
         res = r.json().get('results') or []
         if not res:
             return '', ''
@@ -350,34 +382,35 @@ def fetch_appstore_date(appid, country='cn'):
 def fetch_yys_updates(today):
     """阴阳师官网公告列表：抓取近一年每周的维护更新公告日期"""
     out = {}
-    s = requests.Session()
-    s.headers.update({'User-Agent': TT_UA})
-    for page in range(1, 16):
-        url = 'https://yys.163.com/m/gonggao/' if page == 1 else 'https://yys.163.com/m/gonggao/index_%d.html' % page
-        try:
-            r = s.get(url, timeout=(3, 8))
-            r.encoding = 'utf-8'
-            t = r.text
-        except Exception:
-            break
-        found = 0
-        pat = r'<a href="//yys\.163\.com/gonggao/(\d{4})(\d{2})(\d{2})/[^"]+" title="([^"]*?(\d{1,2})月(\d{1,2})日维护更新公告)"'
-        for m in re.finditer(pat, t):
+    with requests.Session() as s:
+        s.headers.update({'User-Agent': TT_UA})
+        for page in range(1, 16):
+            url = 'https://yys.163.com/m/gonggao/' if page == 1 else 'https://yys.163.com/m/gonggao/index_%d.html' % page
             try:
-                py, pm, pd, title, mm, dd = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4), int(m.group(5)), int(m.group(6))
-                pub = date(py, pm, pd)
-                d = date(pub.year, mm, dd)
-                if (pub - d).days > 20:
-                    d = date(pub.year + 1, mm, dd)
-                if d > today + timedelta(days=1) or (today - d).days > 400:
-                    continue
-                ds = d.strftime('%Y-%m-%d')
-                out[ds] = {'date': ds, 'title': title[:70], 'ct': 0, 'source': 'official'}
-                found += 1
+                r = s.get(url, timeout=(3, 8))
+                r.encoding = 'utf-8'
+                t = r.text
             except Exception:
-                continue
-        if page > 1 and found == 0:
-            break
+                break
+            found = 0
+            for m in RE_YYS_LINK.finditer(t):
+                try:
+                    py, pm, pd, title, mm, dd = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4), int(m.group(5)), int(m.group(6))
+                    pub = date(py, pm, pd)
+                    d = date(pub.year, mm, dd)
+                    if (pub - d).days > 20:
+                        d = date(pub.year + 1, mm, dd)
+                    elif (d - pub).days > 180:
+                        d = date(pub.year - 1, mm, dd)
+                    if d > today + timedelta(days=1) or (today - d).days > 400:
+                        continue
+                    ds = d.strftime('%Y-%m-%d')
+                    out[ds] = {'date': ds, 'title': title[:70], 'ct': 0, 'source': 'official'}
+                    found += 1
+                except Exception:
+                    continue
+            if page > 1 and found == 0:
+                break
     return list(out.values())
 
 
@@ -387,15 +420,16 @@ FGO_NEWS_DETAIL = 'https://api.biligame.com/news/%s.action'
 
 
 def _fgo_plain_text(raw):
-    t = re.sub(r'<[^>]+>', '\n', raw or '')
+    t = RE_HTML_TAG.sub('\n', raw or '')
     return html.unescape(t)
 
 
-def _fgo_detail_milestones(nid, pub, today, title):
+def _fgo_detail_milestones(nid, pub, today, title, session=None):
     """解析 FGO 官方公告里的内容开放节点（例如终章公告中的 12/23 团体战）。
     只取公告发布日之后、今天之前且带开始/开放等语义的日期，排除截止/结束日期。"""
     try:
-        r = requests.get(FGO_NEWS_DETAIL % str(nid), headers={'User-Agent': TT_UA, 'Accept': 'application/json'}, timeout=(3, 8))
+        client = session or _tt_session()
+        r = client.get(FGO_NEWS_DETAIL % str(nid), headers={'User-Agent': TT_UA, 'Accept': 'application/json'}, timeout=(3, 8))
         if r.status_code != 200:
             return []
         body = r.json()
@@ -405,17 +439,17 @@ def _fgo_detail_milestones(nid, pub, today, title):
     if not content:
         return []
     text = _fgo_plain_text(content)
-    ct = int(datetime.combine(pub, datetime.strptime('12:00', '%H:%M').time()).timestamp())
+    ct = int(datetime(pub.year, pub.month, pub.day, 12, 0, tzinfo=TZ8).timestamp())
     out = {}
-    for m in re.finditer(DATE, text):
+    for m in RE_DATE.finditer(text):
         g = m.groups()
         d = _infer_date(g[0], g[1], g[2], ct) if g[0] else _infer_date(None, g[3], g[4], ct)
         if not d or d < pub or d > today:
             continue
         ctx = text[max(0, m.start() - 36):m.end() + 50]
-        if re.search(r'为止|截止|结束|关闭|删除|关闭时间', ctx):
+        if RE_FGO_STOP.search(ctx):
             continue
-        if not re.search(r'开始|开幕|开放|登场|出现|上线|举办|追加|实装|公开|维护后|实施|开启|更新', ctx):
+        if not RE_FGO_START.search(ctx):
             continue
         ds = d.strftime('%Y-%m-%d')
         if ds not in out:
@@ -425,70 +459,70 @@ def _fgo_detail_milestones(nid, pub, today, title):
 
 def fetch_fgo_updates(today):
     """FGO 国服官网公告：维护公告标题直接给出维护日期，近期公告正文补充内容开放时间。"""
-    s = requests.Session()
-    s.headers.update({'User-Agent': TT_UA, 'Accept': 'application/json'})
     cutoff = today - timedelta(days=400)
     items, seen = [], set()
-    for page in range(1, 13):
-        try:
-            r = s.get(FGO_NEWS_LIST, params={
-                'gameExtensionId': '45', 'positionId': '2', 'pageNum': str(page),
-                'pageSize': '30', 'typeId': '',
-            }, timeout=(3, 8))
-            if r.status_code != 200:
-                break
-            j = r.json()
-        except Exception:
-            break
-        data = j.get('data') or []
-        if not data:
-            break
-        recent_in_page = 0
-        for it in data:
-            nid = str(it.get('id') or '')
-            created = str(it.get('createTime') or '')
-            title = (it.get('title') or '').strip()
-            if not nid:
-                continue
-            try:
-                pub = datetime.strptime(created[:10], '%Y-%m-%d').date()
-            except Exception:
-                continue
-            if pub < cutoff:
-                continue
-            recent_in_page += 1
-            if nid in seen:
-                continue
-            seen.add(nid)
-            items.append({'id': nid, 'title': title, 'pub': pub})
-        if page > 1 and recent_in_page == 0:
-            break
     out = {}
-    for it in items:
-        title, pub, nid = it['title'], it['pub'], it['id']
-        if not title or pub > today:
-            continue
-        if re.search(r'维护|更新', title) and not re.search(r'预告|前瞻|预下载|情报', title):
-            ds = None
-            m = re.search(FULL, title)
-            if m:
-                try:
-                    ds = date(int(m.group(1)), int(m.group(2)), int(m.group(3))).strftime('%Y-%m-%d')
-                except Exception:
-                    ds = None
-            if not ds:
-                ds = pub.strftime('%Y-%m-%d')
+    with requests.Session() as s:
+        s.headers.update({'User-Agent': TT_UA, 'Accept': 'application/json'})
+        for page in range(1, 13):
             try:
-                dd = date.fromisoformat(ds)
+                r = s.get(FGO_NEWS_LIST, params={
+                    'gameExtensionId': '45', 'positionId': '2', 'pageNum': str(page),
+                    'pageSize': '30', 'typeId': '',
+                }, timeout=(3, 8))
+                if r.status_code != 200:
+                    break
+                j = r.json()
             except Exception:
-                dd = None
-            if dd and dd <= today and (today - dd).days <= 400:
-                out[ds] = {'date': ds, 'title': title[:70], 'ct': 0, 'source': 'official'}
-        if (today - pub).days <= 21:
-            for x in _fgo_detail_milestones(nid, pub, today, title):
-                prev = out.get(x['date'])
-                if prev is None or len(x['title']) > len(prev.get('title') or ''):
-                    out[x['date']] = x
+                break
+            data = j.get('data') or []
+            if not data:
+                break
+            recent_in_page = 0
+            for it in data:
+                nid = str(it.get('id') or '')
+                created = str(it.get('createTime') or '')
+                title = (it.get('title') or '').strip()
+                if not nid:
+                    continue
+                try:
+                    pub = datetime.strptime(created[:10], '%Y-%m-%d').date()
+                except Exception:
+                    continue
+                if pub < cutoff:
+                    continue
+                recent_in_page += 1
+                if nid in seen:
+                    continue
+                seen.add(nid)
+                items.append({'id': nid, 'title': title, 'pub': pub})
+            if page > 1 and recent_in_page == 0:
+                break
+        for it in items:
+            title, pub, nid = it['title'], it['pub'], it['id']
+            if not title or pub > today:
+                continue
+            if RE_FGO_MAINT.search(title) and not RE_TITLE_SKIP.search(title):
+                ds = None
+                m = RE_FULL.search(title)
+                if m:
+                    try:
+                        ds = date(int(m.group(1)), int(m.group(2)), int(m.group(3))).strftime('%Y-%m-%d')
+                    except Exception:
+                        ds = None
+                if not ds:
+                    ds = pub.strftime('%Y-%m-%d')
+                try:
+                    dd = date.fromisoformat(ds)
+                except Exception:
+                    dd = None
+                if dd and dd <= today and (today - dd).days <= 400:
+                    out[ds] = {'date': ds, 'title': title[:70], 'ct': 0, 'source': 'official'}
+            if (today - pub).days <= 21:
+                for x in _fgo_detail_milestones(nid, pub, today, title, session=s):
+                    prev = out.get(x['date'])
+                    if prev is None or len(x['title']) > len(prev.get('title') or ''):
+                        out[x['date']] = x
     return sorted(out.values(), key=lambda x: x['date'])
 
 
@@ -531,7 +565,7 @@ def _build_one(g, today, taptap_map, versions_cache):
         ver = str(v.get('version') or '')
         if not ds:
             continue
-        if not (ver.endswith('.0') or re.match(r'^\d+(\.\d+)?$', ver)):
+        if not (ver.endswith('.0') or RE_MAJOR_VER.match(ver)):
             continue
         ds2 = _add_days(ds, 1)
         try:
@@ -577,13 +611,15 @@ def _build_one(g, today, taptap_map, versions_cache):
 
 def build_updates_cache(games=None):
     games = games or _read_games()
-    today = datetime.now().date()
+    today = now_bj().date()
     try:
-        taptap_map = json.load(open(MAP_FILE, encoding='utf-8'))
+        with open(MAP_FILE, encoding='utf-8') as f:
+            taptap_map = json.load(f)
     except Exception:
         taptap_map = {}
     try:
-        versions_cache = json.load(open(VERSIONS_FILE, encoding='utf-8'))
+        with open(VERSIONS_FILE, encoding='utf-8') as f:
+            versions_cache = json.load(f)
     except Exception:
         versions_cache = {}
     out = {}
@@ -597,10 +633,10 @@ def build_updates_cache(games=None):
                 continue
     for cid, baseid in ALIAS_APPID.items():
         if baseid in out:
-            out[cid] = json.loads(json.dumps(out[baseid]))
+            out[cid] = copy.deepcopy(out[baseid])
     return {
         'ts': time.time(),
-        'updated_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'updated_at': now_bj().strftime('%Y-%m-%d %H:%M:%S'),
         'games': out,
     }
 

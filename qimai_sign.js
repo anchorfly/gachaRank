@@ -60,7 +60,10 @@ const httpMod = __req(65165);
 const http = httpMod.Z || httpMod.default || httpMod;
 
 function qs(params) {
-  return Object.keys(params).map(k => encodeURIComponent(k) + '=' + encodeURIComponent(params[k])).join('&');
+  return Object.keys(params)
+    .filter(k => params[k] !== undefined && params[k] !== null)
+    .map(k => encodeURIComponent(k) + '=' + encodeURIComponent(params[k]))
+    .join('&');
 }
 
 (async () => {

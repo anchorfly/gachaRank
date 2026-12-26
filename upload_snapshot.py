@@ -5,6 +5,7 @@ import io
 import os
 import sys
 import tarfile
+import time
 
 import requests
 
@@ -17,7 +18,8 @@ def load_cookie():
     if env_cookie:
         return env_cookie
     try:
-        return open(os.path.join(BASE, 'cookie.txt'), encoding='utf-8').read().strip()
+        with open(os.path.join(BASE, 'cookie.txt'), encoding='utf-8') as f:
+            return f.read().strip()
     except Exception:
         return ''
 
@@ -61,7 +63,6 @@ def upload(dist_dir, retries=2, timeout=(5, 60)):
         except Exception as e:
             last_err = str(e)[:200]
         if attempt < retries:
-            import time
             time.sleep(2)
     raise RuntimeError('upload failed: ' + str(last_err))
 

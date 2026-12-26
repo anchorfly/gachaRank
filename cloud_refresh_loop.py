@@ -20,6 +20,8 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 import refresh_once
 
+HTTP = requests.Session()
+
 
 def env_int(name, default):
     try:
@@ -64,7 +66,7 @@ def ping_render():
     """顺手保活 Render 免费实例，避免长时间无请求休眠。"""
     base = (os.environ.get('RENDER_BASE_URL') or 'https://gacharank.onrender.com').rstrip('/')
     try:
-        requests.get(base + '/api/ping?ts=%d' % int(time.time()), timeout=(3, 10))
+        HTTP.get(base + '/api/ping?ts=%d' % int(time.time()), timeout=(3, 10))
     except Exception:
         pass
 
@@ -74,7 +76,7 @@ def fetch_current_signature():
     base = (os.environ.get('RENDER_BASE_URL') or 'https://gacharank.onrender.com').rstrip('/')
     cache = {}
     try:
-        r = requests.get(base + '/live/data.json?ts=%d' % int(time.time()), timeout=(5, 20))
+        r = HTTP.get(base + '/live/data.json?ts=%d' % int(time.time()), timeout=(5, 20))
         if r.status_code == 200:
             d = r.json()
             sig = data_rank_sig(d)
@@ -88,8 +90,24 @@ def fetch_current_signature():
     return '', cache
 
 
+def read_local_snapshot_sig():
+    """读取本轮刚构建完成的 data.json 指纹与缓存，避免因探测时个别超时回填旧值导致重复构建。"""
+    path = os.path.join(refresh_once.DIST_DIR, 'data.json')
+    cache = {}
+    try:
+        with open(path, encoding='utf-8') as f:
+            d = json.load(f)
+        sig = data_rank_sig(d)
+        for country, cobj in (d.get('countries') or {}).items():
+            for g in (cobj or {}).get('games') or []:
+                cache[(country, str(g.get('id')))] = g.get('rank') or []
+        return sig, cache
+    except Exception:
+        return '', cache
+
+
 def probe_rank_signature(cache):
-    """只抓 149 个轻量榜单请求并计算数值指纹，不抓趋势也不构建。"""
+    """只抓轻量榜单请求并计算数值指纹，不抓趋势也不构建。"""
     import serve
     items = []
     keys = []
@@ -115,6 +133,7 @@ def probe_rank_signature(cache):
     ok = 0
     bad = 0
     first_err = ''
+    rate_limited = False
     for country in serve.COUNTRIES:
         arr = []
         for g in serve.GAMES:
@@ -127,15 +146,19 @@ def probe_rank_signature(cache):
                 cols, vals = serve.parse_rank(r)
                 if cols is None:
                     bad += 1
-                    if not first_err:
-                        first_err = str((r or {}).get('msg') or ('code=%s' % (r or {}).get('code')))[:120]
+                    msg = str((r or {}).get('msg') or ('code=%s' % (r or {}).get('code')))[:120]
+                    if is_rate_limit(msg):
+                        rate_limited = True
+                        first_err = msg
+                    elif not first_err:
+                        first_err = msg
                     vals = cache.get((country, aid), [])
                 else:
                     ok += 1
                     cache[(country, aid)] = vals
             arr.append([aid, vals])
         countries[country] = arr
-    if is_rate_limit(first_err) or bad > max(1, len(items) // 10) or ok < max(1, int(len(items) * 0.9)):
+    if rate_limited or bad > max(1, len(items) // 10) or ok < max(1, int(len(items) * 0.9)):
         return '', 'rank incomplete ok=%d bad=%d need=%d err=%s' % (ok, bad, len(items), first_err)
     rows = [[country, countries[country]] for country in sorted(countries.keys())]
     sig = hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
@@ -220,9 +243,14 @@ def main():
         log('rank data changed last=%s new=%s; build' % (last_sig[:12] if last_sig else '-', sig[:12]))
         ok = run_cycle()
         if ok:
-            last_sig = sig
+            built_sig, built_cache = read_local_snapshot_sig()
+            if built_sig:
+                last_sig = built_sig
+                probe_cache.update(built_cache)
+            else:
+                last_sig = sig
             cycles += 1
-            log('snapshot refreshed sig=%s cycles=%s' % (sig[:12], cycles))
+            log('snapshot refreshed sig=%s cycles=%s' % (last_sig[:12], cycles))
         else:
             tail = last_refresh_log()
             log('refresh failed tail=%s' % tail)

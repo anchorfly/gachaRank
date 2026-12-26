@@ -9,7 +9,7 @@
     data.json（榜单快照）
     trends/<appid>_<range>.json（每款游戏 4 个时间范围的趋势）
 """
-import json, os, re, shutil, sys, time
+import json, os, shutil, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -31,9 +31,9 @@ def main():
     # 静态构建只使用已有更新缓存，不启动后台 TapTap 抓取线程
     serve.UPDATES.ensure_updates = lambda games=None: None
 
-    games = json.load(open(os.path.join(BASE, 'games.json'), encoding='utf-8'))
+    games = serve.GAMES
 
-    # 0) 版本历史缓存过期时同步刷新（供更新节点与更新时间使用）
+    # 0) 版本历史缓存过期时批量签名并并发刷新（避免逐个拉起 node 与重复落盘）
     now = time.time()
     stale_versions = []
     for g in games:
@@ -43,8 +43,17 @@ def main():
             stale_versions.append(aid)
     if stale_versions:
         tv = time.time()
+        v_in = []
+        for aid in stale_versions:
+            vc = serve.PRIMARY_COUNTRY.get(str(aid), 'cn')
+            v_in.append({'path': '/app/version', 'params': {'appid': serve.appid_for(aid, vc) or aid, 'country': vc}})
+        try:
+            v_urls = serve.sign(v_in)
+        except Exception:
+            v_urls = [None] * len(stale_versions)
         with ThreadPoolExecutor(max_workers=8) as ex:
-            list(ex.map(serve.fetch_versions, stale_versions))
+            list(ex.map(lambda pair: serve.fetch_versions(pair[0], pre_url=pair[1], save=False), zip(stale_versions, v_urls)))
+        serve.save_versions_cache()
         print('versions refreshed=%d in %.1fs' % (len(stale_versions), time.time() - tv), flush=True)
 
     # 更新日期缓存过期或新增游戏缺缓存时同步刷新
@@ -52,12 +61,13 @@ def main():
         tu = time.time()
         cache = serve.UPDATES.build_updates_cache(games)
         if cache.get('games'):
-            tmp = serve.UPDATES.UPDATES_FILE + '.tmp'
+            tmp = '%s.%d.%d.tmp' % (serve.UPDATES.UPDATES_FILE, os.getpid(), threading.get_ident())
             with open(tmp, 'w', encoding='utf-8') as f:
                 json.dump(cache, f, ensure_ascii=False, separators=(',', ':'))
             os.replace(tmp, serve.UPDATES.UPDATES_FILE)
-            serve.UPDATES._CACHE = cache['games']
-            serve.UPDATES._CACHE_TS = float(cache.get('ts') or time.time())
+            with serve.UPDATES._LOCK:
+                serve.UPDATES._CACHE = cache['games']
+                serve.UPDATES._CACHE_TS = float(cache.get('ts') or time.time())
             print('updates refreshed=%d in %.1fs' % (len(cache['games']), time.time() - tu), flush=True)
 
     # 1) 榜单数据
@@ -91,10 +101,11 @@ def main():
     year_daily_idx = {}
     for job in jobs:
         game_id, country, rng = job
+        tp = serve.trend_request_params(game_id, rng, country)
         job_idx[job] = len(signed_inputs)
-        signed_inputs.append({'path': '/app/rankMore', 'params': serve.trend_request_params(game_id, rng, country)})
+        signed_inputs.append({'path': '/app/rankMore', 'params': tp})
         if country == 'cn' and rng == 'year':
-            dp = dict(serve.trend_request_params(game_id, rng, country))
+            dp = dict(tp)
             dp['day'] = '1'
             dp['rankEchartType'] = '1'
             year_daily_idx[job] = len(signed_inputs)
@@ -153,15 +164,21 @@ def main():
         except Exception:
             rh_urls = {}
         still_h = []
-        for pair, _ in hourly_failed:
-            try:
-                payload = serve.fetch_hourly_window_payload(pair[0], pair[1], 6, pre_url=rh_urls.get(pair))
-            except Exception as e:
-                payload = {'ok': False, 'error': str(e)[:200]}
-            if payload and payload.get('ok'):
-                write_hourly(pair[0], pair[1], payload)
-            else:
-                still_h.append((pair, str((payload or {}).get('error') or 'hourly payload failed')))
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            rfuts = {
+                ex.submit(serve.fetch_hourly_window_payload, pair[0], pair[1], 6, rh_urls.get(pair)): pair
+                for pair, _ in hourly_failed
+            }
+            for fut in as_completed(rfuts):
+                pair = rfuts[fut]
+                try:
+                    payload = fut.result()
+                except Exception as e:
+                    payload = {'ok': False, 'error': str(e)[:200]}
+                if payload and payload.get('ok'):
+                    write_hourly(pair[0], pair[1], payload)
+                else:
+                    still_h.append((pair, str((payload or {}).get('error') or 'hourly payload failed')))
         if still_h:
             print('hourly still failed:', still_h[:10], flush=True)
             if len(still_h) > max(5, int(len(hourly_pairs) * 0.05)):
@@ -204,10 +221,11 @@ def main():
             retry_idx = {}
             retry_daily_idx = {}
             for j in failed:
+                tp = serve.trend_request_params(j[0], j[2], j[1])
                 retry_idx[j] = len(retry_in)
-                retry_in.append({'path': '/app/rankMore', 'params': serve.trend_request_params(j[0], j[2], j[1])})
+                retry_in.append({'path': '/app/rankMore', 'params': tp})
                 if j[1] == 'cn' and j[2] == 'year':
-                    dp = dict(serve.trend_request_params(j[0], j[2], j[1]))
+                    dp = dict(tp)
                     dp['day'] = '1'
                     dp['rankEchartType'] = '1'
                     retry_daily_idx[j] = len(retry_in)
@@ -219,12 +237,14 @@ def main():
             retry_urls = {}
             retry_daily = {}
         still = []
-        for job in failed:
-            game_id, country, rng, r = run_job(job, retry_urls.get(job), retry_daily.get(job))
-            if r.get('ok'):
-                write_trend(game_id, country, rng, r)
-            else:
-                still.append((game_id, country, rng, r.get('error')))
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            rfuts = [ex.submit(run_job, j, retry_urls.get(j), retry_daily.get(j)) for j in failed]
+            for fut in as_completed(rfuts):
+                game_id, country, rng, r = fut.result()
+                if r.get('ok'):
+                    write_trend(game_id, country, rng, r)
+                else:
+                    still.append((game_id, country, rng, r.get('error')))
         if still:
             print('still failed:', still[:10], flush=True)
             if len(still) > max(5, int(len(jobs) * 0.05)):
@@ -233,7 +253,8 @@ def main():
     print('trends total=%d failed=%d in %.1fs' % (len(jobs), len(failed), time.time() - t1), flush=True)
 
     # 3) 改写前端接口地址为静态相对路径
-    html = open(os.path.join(BASE, 'index.html'), encoding='utf-8').read()
+    with open(os.path.join(BASE, 'index.html'), encoding='utf-8') as f:
+        html = f.read()
     html2 = html.replace(
         "fetch('/api/data' + (force ? '?fresh=1' : ''), {cache:'no-store'})",
         "fetch('data.json?ts=' + Date.now(), {cache:'no-store'})",
@@ -242,10 +263,20 @@ def main():
         print('WARN: api path replacement incomplete', flush=True)
     with open(os.path.join(out_dir, 'index.html'), 'w', encoding='utf-8') as f:
         f.write(html2)
-    open(os.path.join(out_dir, '.nojekyll'), 'w').write('')
+    with open(os.path.join(out_dir, '.nojekyll'), 'w', encoding='utf-8'):
+        pass
     up_src = os.path.join(BASE, 'up')
     if os.path.isdir(up_src):
-        shutil.copytree(up_src, os.path.join(out_dir, 'up'), dirs_exist_ok=True)
+        def _copy_if_changed(src, dst):
+            try:
+                ss = os.stat(src)
+                ds = os.stat(dst)
+                if ds.st_size == ss.st_size and int(ds.st_mtime) == int(ss.st_mtime):
+                    return dst
+            except OSError:
+                pass
+            return shutil.copy2(src, dst)
+        shutil.copytree(up_src, os.path.join(out_dir, 'up'), dirs_exist_ok=True, copy_function=_copy_if_changed)
     print('done ->', out_dir, flush=True)
 
 
