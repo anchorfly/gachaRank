@@ -2679,9 +2679,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const staticRetryUrl = staticUrl + '&r=' + Date.now();
     const liveBase = location.hostname === 'anchorfly.github.io' ? 'https://gacharank.onrender.com' : '';
     const liveUrl = liveBase + '/live/trends/' + name + '?ts=' + Date.now();
-    const promise = fetchTrendJson(staticUrl)
+    const promise = fetchTrendJson(liveUrl)
+      .catch(()=> fetchTrendJson(staticUrl))
       .catch(()=> new Promise(r=>setTimeout(r, 300)).then(()=> fetchTrendJson(staticRetryUrl)))
-      .catch(()=> fetchTrendJson(liveUrl))
       .then(j=>{
         if (!j || !j.ok) throw new Error((j && j.error) || '小时排名数据异常');
         const ts = Date.now();
@@ -2778,14 +2778,17 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       else trendCache.set(key, {ts: now, data: null, promise: promise});
       return promise;
     }
-    // 周/月/三个月/一年属于按天聚合，直接读 GitHub Pages 预计算静态 JSON；
-    // 只有静态文件缺失或失败时，才回退到 Render 的预计算接口 /api/trend。
-    const staticUrl = 'https://anchorfly.github.io/gachaRank/trends/' + encodeURIComponent(id) + '_' + encodeURIComponent(ctry) + '_' + encodeURIComponent(range) + '.json?ts=' + Date.now();
+    // 周/月/三个月/一年属于按天聚合，优先读 Render 的 /live/trends 最新预计算 JSON；
+    // 缺失时再回退 GitHub Pages 静态文件与 /api/trend 接口。
+    const trendName = encodeURIComponent(id) + '_' + encodeURIComponent(ctry) + '_' + encodeURIComponent(range) + '.json';
+    const staticUrl = 'https://anchorfly.github.io/gachaRank/trends/' + trendName + '?ts=' + Date.now();
     const staticRetryUrl = staticUrl + '&r=' + Date.now();
     const liveBase = location.hostname === 'anchorfly.github.io' ? 'https://gacharank.onrender.com' : '';
+    const liveStaticUrl = liveBase + '/live/trends/' + trendName + '?ts=' + Date.now();
     const liveUrl = liveBase + '/api/trend?id=' + encodeURIComponent(id) + '&range=' + encodeURIComponent(range) +
       '&country=' + encodeURIComponent(ctry) + (fresh ? '&fresh=1' : '');
-    const promise = fetchTrendJson(staticUrl)
+    const promise = fetchTrendJson(liveStaticUrl)
+      .catch(()=> fetchTrendJson(staticUrl))
       .catch(()=> new Promise(r=>setTimeout(r, 300)).then(()=> fetchTrendJson(staticRetryUrl)))
       .catch(()=> fetchTrendJson(liveUrl))
       .then(j=>{
