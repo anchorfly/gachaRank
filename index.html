@@ -1564,10 +1564,15 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       const start = (data && data.start) || (dt.hourly && dt.hourly.start) || '';
       const end = (data && data.end) || (dt.hourly && dt.hourly.end) || '';
       if (!start || !end || live.day < start || live.day > end) return picked;
+      // 小时视图按整点归并：当前快照名次写在当前整点，不展示抓取时的分钟数
+      const hourTs = Math.floor(live.ts / 3600000) * 3600000;
       const lastTs = pts[pts.length - 1] ? pts[pts.length - 1].ts : 0;
-      if (live.ts < lastTs) return picked;
-      if (live.ts === lastTs) pts[pts.length - 1] = {ts: live.ts, v: lv};
-      else pts.push({ts: live.ts, v: lv});
+      if (hourTs + 3600000 <= lastTs) return picked;
+      for (let i = pts.length - 1; i >= 0; i--){
+        if (pts[i].ts >= hourTs && pts[i].ts < hourTs + 3600000) pts.splice(i, 1);
+      }
+      pts.push({ts: hourTs, v: lv});
+      pts.sort((a, b)=> a.ts - b.ts);
       return picked;
     }
     let start = '', end = '';
