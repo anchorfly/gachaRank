@@ -2654,7 +2654,15 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const b = Date.parse(end + 'T00:00:00+08:00') + 86400000 - 1;
     const series = [];
     ((raw && raw.series) || []).forEach(s=>{
-      const pts = ((s && s.points) || []).filter(p=> Array.isArray(p) && typeof p[0] === 'number' && p[0] >= a && p[0] <= b);
+      // 七麦当前小时行会带抓取分钟（如 09:22），统一归到整点并按小时去重
+      const byHour = new Map();
+      ((s && s.points) || []).forEach(p=>{
+        if (!Array.isArray(p) || typeof p[0] !== 'number') return;
+        const hts = Math.floor(p[0] / 3600000) * 3600000;
+        if (hts < a || hts > b) return;
+        byHour.set(hts, [hts, p[1]]);
+      });
+      const pts = Array.from(byHour.values()).sort((x, y)=> x[0] - y[0]);
       if (pts.some(p=> typeof p[1] === 'number' && p[1] > 0)) series.push({id: s.id, name: s.name, points: pts});
     });
     return Object.assign({}, raw || {}, {
