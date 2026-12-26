@@ -1442,17 +1442,24 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/data':
             q = parse_qs(p.query)
             force = q.get('fresh', ['0'])[0] == '1'
-            data = STORE.get(force=force)
-            # Render 直连七麦抓取失败时，回退到 GitHub Actions 上传的最新云端快照
-            if not _payload_has_ranks(data):
-                live = _live_snapshot_data()
-                if live is not None:
-                    live = dict(live)
-                    live['cached'] = True
-                    live['source'] = 'live_snapshot'
-                    live['refreshing'] = bool(data.get('refreshing')) if isinstance(data, dict) else False
-                    live['age_ms'] = data.get('age_ms', 0) if isinstance(data, dict) else 0
-                    data = live
+            # 云平台（Render 等设置了 PORT）不直连七麦，直接使用云端上传的最新快照
+            live = _live_snapshot_data() if os.environ.get('PORT') else None
+            if live is not None:
+                data = dict(live)
+                data['cached'] = True
+                data['source'] = 'live_snapshot'
+            else:
+                data = STORE.get(force=force)
+                # 直连七麦抓取失败时，回退到 GitHub Actions 上传的最新云端快照
+                if not _payload_has_ranks(data):
+                    live = _live_snapshot_data()
+                    if live is not None:
+                        old = data if isinstance(data, dict) else {}
+                        data = dict(live)
+                        data['cached'] = True
+                        data['source'] = 'live_snapshot'
+                        data['refreshing'] = bool(old.get('refreshing'))
+                        data['age_ms'] = old.get('age_ms', 0)
             self._send(200 if data.get('ok') else 500, json.dumps(data, ensure_ascii=False))
             return
         if path == '/api/trend':

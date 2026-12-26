@@ -201,7 +201,10 @@ def main():
         sig, err = probe_rank_signature(probe_cache)
         if not sig:
             log('probe failed err=%s' % err)
-            cool = 31 * 60 if is_rate_limit(err) else interval
+            if is_rate_limit(err):
+                log('rate limited; hand off to successor runner')
+                break
+            cool = interval
             remain = deadline - time.monotonic()
             if remain > 0:
                 time.sleep(min(cool, remain))
@@ -224,7 +227,8 @@ def main():
             tail = last_refresh_log()
             log('refresh failed tail=%s' % tail)
             if is_rate_limit(tail):
-                cool = 31 * 60
+                log('refresh rate limited; hand off to successor runner')
+                break
             elif 'BUILD_TIMEOUT' in tail:
                 cool = 5 * 60
             else:
