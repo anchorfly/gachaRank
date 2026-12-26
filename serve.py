@@ -1378,6 +1378,40 @@ def fetch_precomputed_trend(game_id, rng='week', country='cn', fresh=False):
     return dict(out)
 
 
+def _payload_has_ranks(data):
+    try:
+        games = ((data.get('devices') or {}).get('iphone') or {}).get('games') or []
+        for g in games:
+            r = g.get('rank') or []
+            if isinstance(r, list) and any(v is not None for v in r):
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _live_snapshot_data():
+    with LIVE_LOCK:
+        buf = LIVE_FILES.get('data.json')
+    j = None
+    if buf:
+        try:
+            j = json.loads(buf.decode('utf-8'))
+        except Exception:
+            j = None
+    if isinstance(j, dict) and j.get('ok') and _payload_has_ranks(j):
+        return j
+    try:
+        r = requests.get(STATIC_DATA_BASE + 'data.json', timeout=(2.5, 8), headers={'Cache-Control': 'no-cache'})
+        if r.status_code == 200:
+            j = r.json()
+            if isinstance(j, dict) and j.get('ok') and _payload_has_ranks(j):
+                return j
+    except Exception:
+        pass
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
@@ -1409,6 +1443,16 @@ class Handler(BaseHTTPRequestHandler):
             q = parse_qs(p.query)
             force = q.get('fresh', ['0'])[0] == '1'
             data = STORE.get(force=force)
+            # Render 直连七麦抓取失败时，回退到 GitHub Actions 上传的最新云端快照
+            if not _payload_has_ranks(data):
+                live = _live_snapshot_data()
+                if live is not None:
+                    live = dict(live)
+                    live['cached'] = True
+                    live['source'] = 'live_snapshot'
+                    live['refreshing'] = bool(data.get('refreshing')) if isinstance(data, dict) else False
+                    live['age_ms'] = data.get('age_ms', 0) if isinstance(data, dict) else 0
+                    data = live
             self._send(200 if data.get('ok') else 500, json.dumps(data, ensure_ascii=False))
             return
         if path == '/api/trend':
