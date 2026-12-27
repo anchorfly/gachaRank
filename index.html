@@ -631,6 +631,7 @@
   const COUNTRY_LABEL = Object.fromEntries(COUNTRIES);
   const STATIC_SITE = false;
   const STATIC_HOURLY = [];
+  const API_BASE = location.hostname === 'anchorfly.github.io' ? 'https://gacharank.onrender.com' : '';
   const UP_TIMELINES = {};
   const UP_ALIAS = {'1569029742':'1467190251','6475038985':'1523037824','6503421200':'1606359076','6478398975':'6450693428'};
   function upForDate(gid, ds, country){
@@ -1130,7 +1131,18 @@
   }
   function hourlyBounds(){
     const max = todayDateStr();
-    return {min: addDaysStr(max, -91), max: max};
+    let min = addDaysStr(max, -91);
+    const dt = state.detail;
+    if (historyManifest && historyManifest.keys && dt && dt.country){
+      const id = String(dt.id);
+      Object.keys(historyManifest.keys).forEach(k=>{
+        if ((dt.country === 'all' ? k.startsWith(id + '_') : k === id + '_' + dt.country)){
+          const info = historyManifest.keys[k];
+          if (info && typeof info.min === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(info.min) && info.min < min) min = info.min;
+        }
+      });
+    }
+    return {min, max};
   }
   function initHourlyDraft(dt){
     const bounds = hourlyBounds();
@@ -2596,6 +2608,8 @@
   const TREND_STORE_MAX = 24;
   const trendCache = new Map(); // key -> {ts, data, promise}
   const hourlyRawCache = new Map(); // id|country -> {ts, data, promise}
+  let historyManifest = null;
+  let historyManifestPromise = null;
   function hourlyRawKey(id, country){
     return id + '|' + (country || 'cn');
   }
@@ -2640,6 +2654,31 @@
       } catch (e){ error = e; }
     }
     throw error;
+  }
+  async function loadHistoryManifest(){
+    if (historyManifest) return historyManifest;
+    if (historyManifestPromise) return historyManifestPromise;
+    historyManifestPromise = fetchJson(API_BASE + '/api/history', 8000).then(j=>{
+      if (!j || j.ok !== true || !j.keys || typeof j.keys !== 'object') throw new Error('历史清单无效');
+      historyManifest = j;
+      if (state.view === 'detail' && state.detail && state.detail.dayOpen) renderDatePopHost();
+      return j;
+    }).catch(()=>{
+      historyManifestPromise = null;
+      return null;
+    });
+    return historyManifestPromise;
+  }
+  async function requestHourlyRange(id, country, start, end, fresh){
+    const api = API_BASE + '/api/hourly?' + new URLSearchParams({
+      id, country, start, end, fresh:fresh?'1':'0'
+    });
+    const j = await fetchJson(api, 20000);
+    if (String(j.game_id) !== String(id) || j.country !== country || j.range !== 'hourly' ||
+        !Array.isArray(j.series) || !j.series.every(s=>Array.isArray(s?.points))){
+      throw new Error('历史小时数据与所选游戏或地区不符');
+    }
+    return j;
   }
   // 正在加载的条目不参与淘汰，同一键始终共用一个请求。
   function cacheRequest(cache, key, limit, load, persist=false){
@@ -2753,8 +2792,14 @@
     return cacheRequest(trendCache, key, 64, async ()=>{
       if (range !== 'hourly') return requestTrend(id, ctry, range, fresh);
       const hr = parseHourlyRangeKey(dstr);
-      const raw = await loadHourlyRaw(id, ctry, fresh);
-      return filterHourlyRange(raw, hr.start, hr.end);
+      const max = todayDateStr();
+      const localFloor = addDaysStr(max, ctry === 'cn' ? -91 : -6);
+      if (hr.start >= localFloor){
+        const raw = await loadHourlyRaw(id, ctry, fresh);
+        return filterHourlyRange(raw, hr.start, hr.end);
+      }
+      const j = await requestHourlyRange(id, ctry, hr.start, hr.end, fresh);
+      return filterHourlyRange(j, hr.start, hr.end);
     }, true);
   }
   function ensureCmpTrend(dt, item, fresh){
@@ -3100,6 +3145,7 @@
   document.getElementById('themeToggle').setAttribute('aria-pressed', String(isDark()));
   restoreDataCache();
   route();
+  loadHistoryManifest();
   loadData(false);
   function refreshVisibleList(){
     if (!document.hidden && state.view === 'list' && !state.data?.offline) loadData(false);

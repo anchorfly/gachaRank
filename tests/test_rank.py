@@ -1,6 +1,6 @@
 """离线回归测试。所有外部请求及写入均隔离。"""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 from datetime import date, datetime, timedelta
 import gzip
 import http.client
@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import requests
+import archive_hourly
 import rank_io
 import refresh_once
 import static_build
@@ -65,6 +66,8 @@ class Isolated(unittest.TestCase):
             META_CACHE_FILE=self.temp/'meta.json', LIVE_SNAPSHOT_FILE=self.temp/'snapshot.gz',
             LIVE_FILES={}, LIVE_META={}, _LIVE_API_CACHE={}, _STATIC_API_CACHE={},
             DAY_CACHE={}, TODAY_HIGH_CACHE={}, TREND_CACHE={}, PRE_TREND_CACHE={},
+            HISTORY_LOCAL_DIR=self.temp/'history', HISTORY_DATA_BASE='https://history.invalid/',
+            HISTORY_MANIFEST_CACHE={'ts':0, 'data':None}, HISTORY_FILE_CACHE={},
             OFFLINE=False, COOKIE='fixture', INGEST_KEY='fixture',
             sign=Mock(side_effect=AssertionError("不允许调用实际数据源"))))
         self.stack.enter_context(patch.object(
@@ -370,6 +373,121 @@ class PublishingTests(Isolated):
         self.assertEqual(sig, cloud.data_rank_sig(snapshot()))
 
 
+def bj_ms(y, m, d, h=0, minute=0):
+    return int(datetime(y, m, d, h, minute, tzinfo=serve.TZ8).timestamp() * 1000)
+
+
+def archive_doc(gid, country, month, series):
+    return {'ok': True, 'game_id': gid, 'country': country, 'range': 'hourly',
+            'month': month, 'step': 3600, 'updated_ts': 1, 'series': series}
+
+
+class ArchiveTests(Isolated):
+    def test_archive_month_filter_merge_and_manifest(self):
+        out = self.temp / 'arc'
+        ts1 = bj_ms(2026, 1, 31, 23)
+        ts2 = bj_ms(2026, 2, 1, 0)
+        ts3 = bj_ms(2026, 2, 28, 10)
+        ts_today = bj_ms(2026, 3, 1, 0)
+        payload = {'ok': True, 'game_id': GAME, 'country': 'cn', 'range': 'hourly', 'step': 3600, 'series': [
+            {'id': '7002', 'name': '游戏-冒险(畅销)', 'points': [[ts1, 3], [ts2, 2]]},
+            {'id': '36', 'name': '总榜', 'points': [[ts1, 8], [ts2, None], [ts3, 7], [ts_today, 1]]},
+            {'id': '6014', 'name': '游戏(总榜)', 'points': [[ts1, 20], [ts2, 21], [ts3, None]]},
+        ]}
+        changed = archive_hourly.merge_hourly_payload(payload, (GAME, 'cn'), date(2026, 3, 1), out)
+        self.assertEqual(sorted(changed), [GAME + '_cn_2026-01.json', GAME + '_cn_2026-02.json'])
+        jan = json.loads((out / (GAME + '_cn_2026-01.json')).read_text('utf-8'))
+        feb = json.loads((out / (GAME + '_cn_2026-02.json')).read_text('utf-8'))
+        self.assertEqual([s['id'] for s in jan['series']], ['36', '6014'])
+        self.assertEqual([s['id'] for s in feb['series']], ['36', '6014'])
+        self.assertNotIn(ts_today, [p[0] for s in feb['series'] for p in s['points']])
+        fm = {s['id']: s['points'] for s in feb['series']}
+        self.assertEqual(fm['36'], [[ts2, None], [ts3, 7]])
+        self.assertEqual(fm['6014'], [[ts2, 21], [ts3, None]])
+        manifest, mchanged = archive_hourly.build_manifest(out)
+        self.assertTrue(mchanged)
+        info = manifest['keys'][GAME + '_cn']
+        self.assertEqual(info['months'], ['2026-01', '2026-02'])
+        self.assertEqual(info['min'], '2026-01-31')
+        self.assertEqual(manifest['min_date'], '2026-01-31')
+        self.assertEqual(archive_hourly.merge_hourly_payload(payload, (GAME, 'cn'), date(2026, 3, 1), out), [])
+        _, mchanged2 = archive_hourly.build_manifest(out)
+        self.assertFalse(mchanged2)
+        # 之后补到的同月旧时间点要并入原文件。
+        ts4 = bj_ms(2026, 2, 2, 9)
+        payload['series'][1]['points'].append([ts4, 9])
+        changed2 = archive_hourly.merge_hourly_payload(payload, (GAME, 'cn'), date(2026, 3, 1), out)
+        self.assertEqual(changed2, [GAME + '_cn_2026-02.json'])
+        feb2 = json.loads((out / (GAME + '_cn_2026-02.json')).read_text('utf-8'))
+        self.assertEqual(feb2['series'][0]['points'], [[ts2, None], [ts4, 9], [ts3, 7]])
+
+    def test_archive_refuses_corrupt_month_file(self):
+        out = self.temp / 'arc'
+        out.mkdir()
+        (out / (GAME + '_cn_2026-01.json')).write_text('{bad', 'utf-8')
+        payload = {'ok': True, 'game_id': GAME, 'country': 'cn', 'series': [
+            {'id': '36', 'name': '总榜', 'points': [[bj_ms(2026, 1, 5), 2]]}]}
+        with self.assertRaises(ValueError):
+            archive_hourly.merge_hourly_payload(payload, (GAME, 'cn'), date(2026, 3, 1), out)
+        self.assertEqual((out / (GAME + '_cn_2026-01.json')).read_text('utf-8'), '{bad')
+
+    def test_archive_run_local_source_tolerates_missing(self):
+        src = self.temp / 'site'
+        (src / 'trends').mkdir(parents=True)
+        data = {'countries': {
+            'cn': {'games': [{'id': GAME, 'appid': GAME}]},
+            'jp': {'games': [{'id': '999', 'appid': '999'}]},
+        }}
+        (src / 'data.json').write_text(json.dumps(data), 'utf-8')
+        hourly = {'ok': True, 'game_id': GAME, 'country': 'cn', 'range': 'hourly', 'series': [
+            {'id': '36', 'name': '总榜', 'points': [[bj_ms(2026, 2, 20, 5), 4]]}]}
+        (src / 'trends' / (GAME + '_cn_hourly.json')).write_text(json.dumps(hourly), 'utf-8')
+        out = self.temp / 'arc'
+        with redirect_stdout(io.StringIO()):
+            archive_hourly.run(str(src), out, date(2026, 3, 1), workers=1)
+        manifest = json.loads((out / 'index.json').read_text('utf-8'))
+        self.assertEqual(manifest['keys'][GAME + '_cn']['min'], '2026-02-20')
+
+    def test_resolve_hourly_range_merges_recent_and_archive(self):
+        hist = self.temp / 'history'
+        hist.mkdir()
+        ts_jan = bj_ms(2026, 1, 31, 23)
+        ts_feb = bj_ms(2026, 2, 28, 10)
+        ts_mar = bj_ms(2026, 3, 1, 1)
+        jan = archive_doc(GAME, 'cn', '2026-01', [
+            {'id': '36', 'name': '总榜', 'points': [[ts_jan, 8]]},
+            {'id': '6014', 'name': '游戏(总榜)', 'points': [[ts_jan, 20]]},
+        ])
+        (hist / (GAME + '_cn_2026-01.json')).write_text(json.dumps(jan), 'utf-8')
+        manifest = {'ok': True, 'min_date': '2026-01-31', 'updated_at': '2026-03-01 00:10:00',
+                    'keys': {GAME + '_cn': {'months': ['2026-01'], 'min': '2026-01-31'}}}
+        (hist / 'index.json').write_text(json.dumps(manifest), 'utf-8')
+        recent = {'ok': True, 'game_id': GAME, 'country': 'cn', 'range': 'hourly',
+                  'fetched_at': '2026-03-01 12:00:00', 'series': [
+                      {'id': '7002', 'name': '游戏-冒险(畅销)', 'points': [[ts_feb, 1], [ts_mar, 1]]},
+                      {'id': '36', 'name': '总榜', 'points': [[ts_feb, 7], [ts_mar, 6]]},
+                      {'id': '6014', 'name': '游戏(总榜)', 'points': [[ts_feb, 19], [ts_mar, 18]]},
+                  ]}
+        self.stack.enter_context(patch.multiple(
+            serve, now_bj=lambda: NOW, appid_for=lambda gid, country: GAME,
+            fetch_precomputed_trend=lambda gid, rng='week', country='cn', fresh=False: recent))
+        res = serve.resolve_hourly_range(GAME, 'cn', '2026-01-31', '2026-02-28')
+        self.assertTrue(res['ok'])
+        self.assertEqual((res['start'], res['end'], res['source']), ('2026-01-31', '2026-02-28', 'history'))
+        self.assertEqual(res['fetched_at'], '2026-03-01 12:00:00')
+        self.assertEqual([s['id'] for s in res['series']], ['36', '6014'])
+        fm = {s['id']: s['points'] for s in res['series']}
+        self.assertEqual(fm['36'], [[ts_jan, 8], [ts_feb, 7]])
+        self.assertEqual(fm['6014'], [[ts_jan, 20], [ts_feb, 19]])
+        m = dict(serve.HISTORY_MANIFEST_CACHE, ts=0, data=None)
+        serve.HISTORY_MANIFEST_CACHE.clear()
+        serve.HISTORY_MANIFEST_CACHE.update(m)
+        for bad in [('2026-02-02', '2026-02-01'), ('2026-02-01', '2026-03-02'),
+                    ('2026-2-1', '2026-02-05'), ('1999-12-31', '2000-01-02')]:
+            with self.assertRaises(ValueError, msg=str(bad)):
+                serve.resolve_hourly_range(GAME, 'cn', *bad)
+
+
 class HttpTests(Isolated):
     def setUp(self):
         super().setUp()
@@ -407,6 +525,29 @@ class HttpTests(Isolated):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)['series'], [])
         self.assertIn('未收录', json.loads(body)['empty_reason'])
+
+    def test_history_endpoints_offline(self):
+        status, _, body = self.call('/api/history')
+        self.assertEqual(status, 200)
+        j = json.loads(body)
+        self.assertEqual((j['ok'], j['available'], j['keys']), (True, False, {}))
+        hist = self.temp / 'history'
+        hist.mkdir()
+        manifest = {'ok': True, 'min_date': '2026-01-31', 'updated_at': '2026-03-01 00:10:00',
+                    'keys': {GAME + '_cn': {'months': ['2026-01'], 'min': '2026-01-31'}}}
+        (hist / 'index.json').write_text(json.dumps(manifest), 'utf-8')
+        serve.HISTORY_MANIFEST_CACHE.update(ts=0, data=None)
+        status, _, body = self.call('/api/history/bounds')
+        self.assertEqual(status, 200)
+        j = json.loads(body)
+        self.assertTrue(j['available'])
+        self.assertEqual(j['keys'][GAME + '_cn']['min'], '2026-01-31')
+        status, _, body = self.call('/api/hourly?id=%s&country=cn&start=2026-01-31&end=2026-02-28' % GAME)
+        self.assertEqual(status, 200)
+        j = json.loads(body)
+        self.assertEqual((j['ok'], j['source'], j['series']), (True, 'history', []))
+        self.assertEqual(self.call('/api/hourly?id=%s&start=2026-01-31' % GAME)[0], 400)
+        self.assertEqual(self.call('/api/hourly?id=%s&start=bad&end=2026-02-28' % GAME)[0], 400)
 
     def test_bad_parameters(self):
         for path in ['/api/day?id=1&date=2026-02-30','/api/trend?id=xyz','/api/trend?id=1&country=bad',

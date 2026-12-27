@@ -10,6 +10,7 @@ BASE = Path(__file__).resolve().parent
 STATIC_DIR = BASE / 'dist_static'
 MAX_UPLOAD = 12 * 1024 * 1024
 TREND_NAME = re.compile(r'([0-9]{1,12})_(cn|jp|kr|tw|us)_(week|month|3m|year|hourly)\.json')
+ARCHIVE_NAME = re.compile(r'([0-9]{1,12})_(cn|jp|kr|tw|us)_(\d{4}-(?:0[1-9]|1[0-2]))\.json')
 
 
 def load_cookie():

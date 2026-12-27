@@ -1,0 +1,61 @@
+name: Archive hourly history
+
+on:
+  schedule:
+    - cron: '40 17 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hourly-history-archive
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout site source
+        uses: actions/checkout@v4
+        with:
+          path: main
+
+      - name: Checkout history branch
+        uses: actions/checkout@v4
+        with:
+          ref: history
+          path: history
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r main/requirements.txt
+
+      - name: Merge completed hours into monthly archive
+        run: python main/archive_hourly.py --source https://anchorfly.github.io/gachaRank/ --output history/history/hourly
+
+      - name: Commit archive changes
+        working-directory: history
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add history/hourly
+          if git diff --cached --quiet; then
+            echo "history unchanged"
+            exit 0
+          fi
+          git commit -m "Update hourly history $(date +%F)"
+          for i in 1 2 3; do
+            if git pull --rebase origin history && git push origin HEAD:history; then
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1

@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, timezone, date
 import requests
 from requests.adapters import HTTPAdapter
 import updates_source as UPDATES
-from rank_io import (MAX_UPLOAD, STATIC_DIR, TREND_NAME, atomic_write_bytes, atomic_write_json, has_ranks,
+from rank_io import (ARCHIVE_NAME, MAX_UPLOAD, STATIC_DIR, TREND_NAME, atomic_write_bytes, atomic_write_json, has_ranks,
                      is_timestamp, json_bytes, load_cookie, render_index)
 
 TZ8 = timezone(timedelta(hours=8))
@@ -584,6 +584,246 @@ if os.environ.get('PORT') and not OFFLINE and os.path.isfile(LIVE_SNAPSHOT_FILE)
             _apply_live_bundle(_f.read(MAX_UPLOAD + 1), persist=False)
     except Exception as exc:
         LOG.warning('无法加载已存快照 (%s)', type(exc).__name__)
+
+
+# ---------------- 小时级历史归档（GitHub history 分支） ----------------
+HISTORY_DATA_BASE = (os.environ.get('HISTORY_DATA_BASE') or
+                     'https://raw.githubusercontent.com/anchorfly/gachaRank/history/history/hourly/').strip()
+if not HISTORY_DATA_BASE.endswith('/'):
+    HISTORY_DATA_BASE += '/'
+HISTORY_LOCAL_DIR = Path(BASE) / 'history' / 'hourly'
+HISTORY_MANIFEST_TTL = 300
+HISTORY_MONTH_TTL = 600
+HISTORY_MANIFEST_CACHE = {'ts': 0, 'data': None}
+HISTORY_FILE_CACHE = {}
+HISTORY_LOCK = threading.Lock()
+
+
+def _valid_archive_manifest(data):
+    if not isinstance(data, dict) or data.get('ok') is not True or not isinstance(data.get('keys'), dict):
+        return False
+    for key, info in data['keys'].items():
+        if not isinstance(info, dict) or not isinstance(info.get('months'), list) or not isinstance(info.get('min'), str):
+            return False
+        if not all(isinstance(m, str) and re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', m) for m in info['months']):
+            return False
+    return True
+
+
+def _month_ts_bounds(month):
+    y, m = map(int, month.split('-'))
+    start = datetime(y, m, 1, tzinfo=TZ8)
+    end = datetime(y + 1, 1, 1, tzinfo=TZ8) if m == 12 else datetime(y, m + 1, 1, tzinfo=TZ8)
+    return int(start.timestamp() * 1000), int(end.timestamp() * 1000)
+
+
+def _valid_history_month(data, name):
+    match = ARCHIVE_NAME.fullmatch(name)
+    if not match or not isinstance(data, dict) or data.get('ok') is not True:
+        return False
+    gid, country, month = match.groups()
+    if (str(data.get('game_id')), data.get('country'), data.get('month')) != (gid, country, month):
+        return False
+    series = data.get('series')
+    if not isinstance(series, list):
+        return False
+    lo, hi = _month_ts_bounds(month)
+    for s in series:
+        if not isinstance(s, dict) or not isinstance(s.get('points'), list):
+            return False
+        for point in s['points']:
+            if (not isinstance(point, list) or len(point) != 2 or type(point[0]) is not int
+                    or not lo <= point[0] < hi
+                    or (point[1] is not None and (type(point[1]) is not int or point[1] < 1))):
+                return False
+    return True
+
+
+def fetch_history_manifest(force=False):
+    now = time.time()
+    with HISTORY_LOCK:
+        c = HISTORY_MANIFEST_CACHE
+        ttl = HISTORY_MANIFEST_TTL if c.get('data') is not None else 60
+        if not force and now - c.get('ts', 0) < ttl:
+            return c.get('data')
+    data = None
+    try:
+        fp = Path(HISTORY_LOCAL_DIR) / 'index.json'
+        if fp.is_file():
+            data = json.loads(fp.read_bytes())
+    except (OSError, ValueError):
+        data = None
+    if data is None and not OFFLINE:
+        try:
+            r = PUBLIC_SESSION.get(HISTORY_DATA_BASE + 'index.json', timeout=(2.5, 8),
+                                   headers={'Cache-Control': 'no-cache'})
+            if r.status_code == 200:
+                data = r.json()
+        except (requests.RequestException, ValueError):
+            data = None
+    if not _valid_archive_manifest(data):
+        data = None
+    with HISTORY_LOCK:
+        HISTORY_MANIFEST_CACHE.update(ts=time.time(), data=data)
+    return data
+
+
+def history_public_manifest():
+    manifest = fetch_history_manifest()
+    if not manifest:
+        return {'ok': True, 'min_date': '', 'updated_at': '', 'keys': {}, 'available': False}
+    return {'ok': True, 'available': True, 'min_date': manifest.get('min_date') or '',
+            'updated_at': manifest.get('updated_at') or '', 'keys': manifest.get('keys') or {}}
+
+
+def fetch_history_month(name, force=False):
+    match = ARCHIVE_NAME.fullmatch(name)
+    if not match:
+        return None
+    now = time.time()
+    if not force:
+        with HISTORY_LOCK:
+            c = HISTORY_FILE_CACHE.get(name)
+            if c and now - c['ts'] < HISTORY_MONTH_TTL:
+                return c['data']
+    data = None
+    try:
+        fp = Path(HISTORY_LOCAL_DIR) / name
+        if fp.is_file():
+            data = json.loads(fp.read_bytes())
+    except (OSError, ValueError):
+        data = None
+    if data is None and not OFFLINE:
+        try:
+            r = PUBLIC_SESSION.get(HISTORY_DATA_BASE + name, timeout=(2.5, 8),
+                                   headers={'Cache-Control': 'no-cache'})
+            if r.status_code == 200:
+                data = r.json()
+        except (requests.RequestException, ValueError):
+            data = None
+    if not _valid_history_month(data, name):
+        return None
+    with HISTORY_LOCK:
+        HISTORY_FILE_CACHE[name] = {'ts': time.time(), 'data': data}
+        if len(HISTORY_FILE_CACHE) > 256:
+            keep = sorted(HISTORY_FILE_CACHE.items(), key=lambda kv: kv[1].get('ts', 0))[-192:]
+            HISTORY_FILE_CACHE.clear()
+            HISTORY_FILE_CACHE.update(keep)
+    return data
+
+
+def _iter_months(start_d, end_d):
+    cur = date(start_d.year, start_d.month, 1)
+    while cur <= end_d:
+        yield cur.strftime('%Y-%m')
+        cur = date(cur.year + 1, 1, 1) if cur.month == 12 else date(cur.year, cur.month + 1, 1)
+
+
+def _archived_months(gid, country, manifest):
+    info = ((manifest or {}).get('keys') or {}).get(gid + '_' + country)
+    if isinstance(info, dict) and isinstance(info.get('months'), list):
+        return set(info['months'])
+    # 本地开发或测试未生成清单时直接扫描本地归档目录。
+    try:
+        months = set()
+        for fp in Path(HISTORY_LOCAL_DIR).glob('%s_%s_*.json' % (gid, country)):
+            match = ARCHIVE_NAME.fullmatch(fp.name)
+            if match:
+                months.add(match.group(3))
+        return months
+    except OSError:
+        return set()
+
+
+def merge_hourly_payloads(gid, country, recent, archives, start_d, end_d):
+    names = {}
+    maps = {}
+    sources = list(archives)
+    if recent:
+        sources.append(recent)
+    for payload in sources:
+        if not isinstance(payload, dict) or payload.get('ok') is not True or not isinstance(payload.get('series'), list):
+            continue
+        for s in payload['series']:
+            if not isinstance(s, dict):
+                continue
+            sid = str(s.get('id') or '')
+            if sid not in ('36', '6014'):
+                continue
+            names[sid] = str(s.get('name') or names.get(sid) or sid)
+            target = maps.setdefault(sid, {})
+            for point in s.get('points') or []:
+                if (isinstance(point, list) and len(point) == 2 and type(point[0]) is int
+                        and 0 < point[0] < 253402214400000
+                        and (point[1] is None or (type(point[1]) is int and point[1] > 0))):
+                    target[point[0]] = point[1]
+    lo = int(datetime(start_d.year, start_d.month, start_d.day, tzinfo=TZ8).timestamp() * 1000)
+    hi = int((datetime(end_d.year, end_d.month, end_d.day, tzinfo=TZ8) + timedelta(days=1)).timestamp() * 1000) - 1
+    all_ts = sorted({ts for m in maps.values() for ts in m if lo <= ts <= hi})
+    series = []
+    for sid in ('36', '6014'):
+        if sid not in maps:
+            continue
+        m = maps[sid]
+        pts = [[ts, m.get(ts)] for ts in all_ts]
+        if any(p[1] is not None for p in pts):
+            series.append({'id': sid, 'name': names.get(sid) or sid, 'points': pts})
+    fetched_at = ''
+    if recent and recent.get('fetched_at'):
+        fetched_at = recent.get('fetched_at')
+    manifest = fetch_history_manifest()
+    if not fetched_at and manifest:
+        fetched_at = manifest.get('updated_at') or ''
+    return {
+        'ok': True, 'appid': appid_for(gid, country) or '', 'game_id': gid, 'country': country,
+        'range': 'hourly', 'start': start_d.isoformat(), 'end': end_d.isoformat(),
+        'fetched_at': fetched_at, 'step': 3600, 'series': series, 'source': 'history',
+        'empty_reason': '' if series else '所选时段暂无历史小时排名数据',
+    }
+
+
+def resolve_hourly_range(game_id, country, start_s, end_s, fresh=False):
+    gid = str(game_id)
+    if not re.fullmatch(r'[0-9]{1,12}', gid) or country not in COUNTRIES:
+        raise ValueError('游戏编号或地区无效')
+    try:
+        start_d = date.fromisoformat(start_s)
+        end_d = date.fromisoformat(end_s)
+    except ValueError:
+        raise ValueError('日期无效')
+    today = now_bj().date()
+    if start_d > end_d or end_d > today or start_d < date(2000, 1, 1) or (end_d - start_d).days > 3660:
+        raise ValueError('日期范围无效或超出范围')
+    if not appid_for(gid, country):
+        return {
+            'ok': True, 'appid': '', 'game_id': gid, 'country': country, 'range': 'hourly',
+            'start': start_d.isoformat(), 'end': end_d.isoformat(), 'series': [],
+            'empty_reason': '暂无排名趋势数据', 'source': 'history',
+        }
+    recent = None
+    try:
+        recent = fetch_precomputed_trend(gid, 'hourly', country, fresh=fresh)
+    except Exception:
+        recent = None
+    if not isinstance(recent, dict) or recent.get('ok') is not True:
+        recent = None
+    manifest = fetch_history_manifest(force=fresh)
+    available = _archived_months(gid, country, manifest)
+    archives = []
+    for month in _iter_months(start_d, end_d):
+        if month not in available:
+            continue
+        payload = fetch_history_month('%s_%s_%s.json' % (gid, country, month), force=fresh)
+        if payload:
+            archives.append(payload)
+    if recent is None and not archives and not OFFLINE and COOKIE:
+        recent = fetch_hourly_window_payload(gid, country, days=91)
+        if not isinstance(recent, dict) or recent.get('ok') is not True:
+            recent = None
+    out = merge_hourly_payloads(gid, country, recent, archives, start_d, end_d)
+    if not out['series'] and OFFLINE:
+        out['empty_reason'] = '本地快照未收录该时段的数据'
+    return out
 
 
 # ---------------- 收入预估（流水折线图） ----------------
@@ -1602,6 +1842,9 @@ class Handler(BaseHTTPRequestHandler):
                 data.update(stale=True, source='local_snapshot')
             self._send(200 if data.get('ok') else 503, json_bytes(data))
             return
+        if path in ('/api/history', '/api/history/bounds'):
+            self._send(200, json_bytes(history_public_manifest()))
+            return
         if path in ('/api/trend', '/api/day', '/api/hourly'):
             appid = (q.get('id') or q.get('appid') or [''])[0].strip()
             country = (q.get('country') or ['cn'])[0].strip().lower()
@@ -1618,6 +1861,17 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(400, json_bytes({'ok': False, 'error': '日期无效或超出范围'}))
                     return
                 data = fetch_day_trend(appid, date_s, country=country, fresh=force)
+            elif path == '/api/hourly' and (q.get('start') or q.get('end')):
+                start_s = (q.get('start') or [''])[0].strip()
+                end_s = (q.get('end') or [''])[0].strip()
+                if not start_s or not end_s:
+                    self._send(400, json_bytes({'ok': False, 'error': '日期范围无效'}))
+                    return
+                try:
+                    data = resolve_hourly_range(appid, country, start_s, end_s, fresh=force)
+                except ValueError as exc:
+                    self._send(400, json_bytes({'ok': False, 'error': str(exc)}))
+                    return
             else:
                 rng = 'hourly' if path == '/api/hourly' else q.get('range', ['week'])[0].strip()
                 if rng not in (*TREND_RANGES, 'hourly'):
