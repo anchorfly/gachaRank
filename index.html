@@ -1135,12 +1135,17 @@
     const dt = state.detail;
     if (historyManifest && historyManifest.keys && dt && dt.country){
       const id = String(dt.id);
+      const mins = [];
       Object.keys(historyManifest.keys).forEach(k=>{
         if ((dt.country === 'all' ? k.startsWith(id + '_') : k === id + '_' + dt.country)){
           const info = historyManifest.keys[k];
-          if (info && typeof info.min === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(info.min) && info.min < min) min = info.min;
+          if (info && typeof info.min === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(info.min)) mins.push(info.min);
         }
       });
+      if (mins.length){
+        mins.sort();
+        min = mins[0] <= max ? mins[0] : max;
+      }
     }
     return {min, max};
   }
