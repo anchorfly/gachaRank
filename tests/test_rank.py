@@ -27,6 +27,7 @@ import upload_snapshot
 with patch.dict(os.environ, {'GACHARANK_OFFLINE': '1', 'PORT': ''}):
     import serve
     import cloud_refresh_loop as cloud
+    import rank_list
 
 
 GAME = '1467190251'
@@ -64,6 +65,7 @@ class Isolated(unittest.TestCase):
         self.stack.enter_context(patch.multiple(
             serve, VERSION_CACHE_FILE=self.temp/'versions.json', DATA_CACHE_FILE=self.temp/'cache.json', STATIC_DIR=self.temp,
             META_CACHE_FILE=self.temp/'meta.json', LIVE_SNAPSHOT_FILE=self.temp/'snapshot.gz',
+            LIVE_RANK_FILE=self.temp/'live_rank.json', LIVE_TREND_OVERRIDE_DIR=self.temp/'trend_overrides',
             LIVE_FILES={}, LIVE_META={}, _LIVE_API_CACHE={}, _STATIC_API_CACHE={},
             DAY_CACHE={}, TODAY_HIGH_CACHE={}, TREND_CACHE={}, PRE_TREND_CACHE={},
             HISTORY_LOCAL_DIR=self.temp/'history', HISTORY_DATA_BASE='https://history.invalid/',
@@ -365,11 +367,12 @@ class PublishingTests(Isolated):
             log.assert_called_once_with('BUILD_TIMEOUT after 2s')
 
     def test_probe_and_snapshot_agree(self):
-        fake = {'code':10000, 'realTimeRank':[['', '游戏'], ['畅销', {'ranking':'5'}]]}
-        with patch.multiple(serve, GAMES=[{'id':GAME}], COUNTRIES=('cn',),
-                            sign=lambda items:['test'], http_get_json=lambda url:fake):
-            sig, err = cloud.probe_rank_signature({})
+        maps = {'cn': {'total': {}, 'game': {GAME: 5}}}
+        with patch.multiple(serve, GAMES=[{'id': GAME}], COUNTRIES=('cn',)), \
+                patch.object(rank_list, 'fetch_rank_maps', return_value=(maps, '')):
+            sig, got_maps, err = cloud.probe_rank_signature()
         self.assertFalse(err)
+        self.assertEqual(got_maps, maps)
         self.assertEqual(sig, cloud.data_rank_sig(snapshot()))
 
 
@@ -562,6 +565,20 @@ class HttpTests(Isolated):
         self.assertEqual(self.call(path,'POST',key,b'xx')[0], 400)
         self.assertEqual(self.call(path,'POST',key,bundle(snapshot()))[0], 200)
         self.assertEqual(self.call('/live/data.json')[0], 200)
+
+    def test_ingest_rank_data(self):
+        path, key = '/api/ingest-data', {'X-Ingest-Key':'fixture',
+                                        'Content-Type': 'application/json'}
+        self.assertEqual(self.call(path, 'POST', {}, b'{}')[0], 403)
+        self.assertEqual(self.call('/api/ingest', 'POST',
+                                   {'X-Ingest-Key': 'fixture'},
+                                   bundle(snapshot()))[0], 200)
+        newer = snapshot(stamp=time.time() + 5, rank=3)
+        body = json.dumps(newer).encode('utf-8')
+        self.assertEqual(self.call(path, 'POST', key, body)[0], 200)
+        live = json.loads(self.call('/live/data.json')[2])
+        self.assertEqual(live['fetched_ts'], newer['fetched_ts'])
+        self.assertEqual(live['countries']['cn']['games'][0]['rank'], [3])
 
 
 if __name__ == '__main__':

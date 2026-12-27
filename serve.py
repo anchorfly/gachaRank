@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -506,6 +507,8 @@ _STATIC_LOCK = threading.Lock()
 STATIC_DATA_FALLBACK_TTL = 15
 INGEST_KEY = hashlib.sha256(COOKIE.encode('utf-8')).hexdigest() if COOKIE else ''
 LIVE_SNAPSHOT_FILE = os.path.join(tempfile.gettempdir(), 'gacharank_live_snapshot.tar.gz')
+LIVE_RANK_FILE = os.path.join(tempfile.gettempdir(), 'gacharank_live_rank.json')
+LIVE_TREND_OVERRIDE_DIR = os.path.join(tempfile.gettempdir(), 'gacharank_live_trend_overrides')
 MAX_UNPACKED = 48 * 1024 * 1024
 
 
@@ -558,6 +561,195 @@ def _extract_live_bundle(body):
     return files, data
 
 
+def _clear_live_rank_overrides():
+    try:
+        os.remove(LIVE_RANK_FILE)
+    except OSError:
+        pass
+    try:
+        shutil.rmtree(LIVE_TREND_OVERRIDE_DIR)
+    except OSError:
+        pass
+
+
+def _rank_state_by_country_id(data):
+    state = {}
+    for country, cobj in ((data or {}).get('countries') or {}).items():
+        for g in (cobj or {}).get('games') or []:
+            if not isinstance(g, dict):
+                continue
+            gid = str(g.get('id') or '')
+            if not gid:
+                continue
+            cols, vals = g.get('cols') or [], g.get('rank') or []
+            total, game = None, None
+            for i, col in enumerate(cols):
+                val = vals[i] if i < len(vals) else None
+                if col == '游戏':
+                    game = val
+                elif isinstance(col, str) and col.startswith('总榜'):
+                    total = val
+            rid = str(g.get('appid') or gid)
+            state[(str(country), gid)] = (rid, total, game)
+    return state
+
+
+def _changed_rank_keys(old_data, new_data):
+    old_state = _rank_state_by_country_id(old_data) if old_data else {}
+    new_state = _rank_state_by_country_id(new_data)
+    return {k for k in set(old_state) | set(new_state) if old_state.get(k) != new_state.get(k)}
+
+
+def _update_live_trends(data, changed_keys):
+    """给本次排名有变化的游戏在已有小时/日趋势里补上当前点，不请求七麦。"""
+    if not changed_keys:
+        return {}
+    state = _rank_state_by_country_id(data)
+    ts = float(data.get('fetched_ts') or time.time())
+    now_ms = int(ts * 1000)
+    dt = datetime.fromtimestamp(ts, TZ8)
+    today_start_ms = int(datetime(dt.year, dt.month, dt.day, tzinfo=TZ8).timestamp() * 1000)
+    updates = {}
+    for key in list(LIVE_FILES.keys()):
+        if not key.startswith('trends/'):
+            continue
+        name = key[7:]
+        match = TREND_NAME.fullmatch(name)
+        if not match:
+            continue
+        gid, country, rng = match.groups()
+        if (country, gid) not in changed_keys:
+            continue
+        pair_state = state.get((country, gid))
+        if not pair_state:
+            continue
+        _, total, game = pair_state
+        values = {'36': total, '6014': game}
+        buf = LIVE_FILES.get(key)
+        if not buf:
+            continue
+        try:
+            obj = json.loads(buf)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(obj, dict) or obj.get('ok') is not True:
+            continue
+        touched = False
+        for series in obj.get('series') or []:
+            if not isinstance(series, dict):
+                continue
+            sid = str(series.get('id') or '')
+            if sid not in values:
+                continue
+            val = values[sid]
+            points = series.get('points')
+            if not isinstance(points, list):
+                continue
+            if rng == 'hourly':
+                if points and isinstance(points[-1], list) and len(points[-1]) == 2 and points[-1][0] == now_ms:
+                    if points[-1][1] != val:
+                        points[-1][1] = val
+                        touched = True
+                elif not points or (isinstance(points[-1], list) and len(points[-1]) == 2
+                                    and isinstance(points[-1][0], int) and points[-1][0] < now_ms):
+                    points.append([now_ms, val])
+                    touched = True
+            else:
+                today_idx = None
+                for i, point in enumerate(points):
+                    if not isinstance(point, list) or len(point) != 2 or not isinstance(point[0], int):
+                        continue
+                    pdt = datetime.fromtimestamp(point[0] / 1000.0, TZ8)
+                    if (pdt.year, pdt.month, pdt.day) == (dt.year, dt.month, dt.day):
+                        today_idx = i
+                if today_idx is not None:
+                    old_val = points[today_idx][1]
+                    if val is not None and (old_val is None or val < old_val):
+                        points[today_idx][1] = val
+                        touched = True
+                elif val is not None:
+                    points.append([today_start_ms, val])
+                    touched = True
+        if not touched:
+            continue
+        if not _valid_trend(obj, name):
+            continue
+        updates[key] = json_bytes(obj)
+    return updates
+
+
+def _apply_live_rank_data(data, persist=True):
+    """接收整榜增量更新：替换 data.json 并给变化游戏的趋势补点，保留原趋势文件。"""
+    if (not isinstance(data, dict) or not has_ranks(data)
+            or not is_timestamp(data.get('fetched_ts'))):
+        raise ValueError('invalid rank data')
+    packed = dict(data, cached=True, source='live_snapshot')
+    encoded = json_bytes(packed)
+    with LIVE_LOCK:
+        if data['fetched_ts'] < LIVE_META.get('fetched_ts', 0):
+            raise ValueError('拒绝覆盖较新的快照')
+        old_data = None
+        old_buf = LIVE_FILES.get('data.json')
+        if old_buf:
+            try:
+                old_data = json.loads(old_buf)
+            except (ValueError, TypeError):
+                old_data = None
+        changed = (_changed_rank_keys(old_data, data) if old_data is not None
+                   else set(_rank_state_by_country_id(data)))
+        trend_updates = _update_live_trends(data, changed)
+        if persist:
+            atomic_write_bytes(LIVE_RANK_FILE, encoded)
+            os.makedirs(LIVE_TREND_OVERRIDE_DIR, exist_ok=True)
+            for rel, buf in trend_updates.items():
+                fn = rel.split('/', 1)[1]
+                atomic_write_bytes(os.path.join(LIVE_TREND_OVERRIDE_DIR, fn), buf)
+        LIVE_FILES['data.json'] = encoded
+        LIVE_FILES.update(trend_updates)
+        LIVE_META.update(ts=time.time(), data_fetched_at=data.get('fetched_at', ''),
+                         count=len(LIVE_FILES), fetched_ts=data['fetched_ts'])
+        _LIVE_API_CACHE.update(data=packed, body=encoded)
+        return dict(LIVE_META)
+
+
+def _load_live_rank_overrides():
+    try:
+        with open(LIVE_RANK_FILE, 'rb') as f:
+            buf = f.read(MAX_UPLOAD + 1)
+        data = json.loads(buf)
+        if (len(buf) > MAX_UPLOAD or not isinstance(data, dict)
+                or not has_ranks(data) or not is_timestamp(data.get('fetched_ts'))):
+            raise ValueError('invalid persisted rank')
+    except Exception:
+        return
+    with LIVE_LOCK:
+        if data['fetched_ts'] <= LIVE_META.get('fetched_ts', 0):
+            return
+        packed = dict(data, cached=True, source='live_snapshot')
+        encoded = json_bytes(packed)
+        LIVE_FILES['data.json'] = encoded
+        LIVE_META.update(ts=time.time(), data_fetched_at=data.get('fetched_at', ''),
+                         count=len(LIVE_FILES), fetched_ts=data['fetched_ts'])
+        _LIVE_API_CACHE.update(data=packed, body=encoded)
+        try:
+            names = sorted(os.listdir(LIVE_TREND_OVERRIDE_DIR))
+        except OSError:
+            names = []
+        for fn in names:
+            if not TREND_NAME.fullmatch(fn):
+                continue
+            fp = os.path.join(LIVE_TREND_OVERRIDE_DIR, fn)
+            try:
+                with open(fp, 'rb') as f:
+                    tbuf = f.read()
+                tobj = json.loads(tbuf)
+                if not _valid_trend(tobj, fn):
+                    continue
+                LIVE_FILES['trends/' + fn] = tbuf
+            except (OSError, ValueError, TypeError):
+                continue
+
+
 def _apply_live_bundle(body, persist=True):
     if not body or len(body) > MAX_UPLOAD:
         raise ValueError('invalid upload size')
@@ -570,6 +762,7 @@ def _apply_live_bundle(body, persist=True):
         if persist:
             # 文件和内存按相同顺序提交，防止并发上传导致重启后回退。
             atomic_write_bytes(LIVE_SNAPSHOT_FILE, body)
+            _clear_live_rank_overrides()
         LIVE_FILES.clear()
         LIVE_FILES.update(files)
         LIVE_META.update(ts=time.time(), data_fetched_at=data.get('fetched_at', ''),
@@ -584,6 +777,8 @@ if os.environ.get('PORT') and not OFFLINE and os.path.isfile(LIVE_SNAPSHOT_FILE)
             _apply_live_bundle(_f.read(MAX_UPLOAD + 1), persist=False)
     except Exception as exc:
         LOG.warning('无法加载已存快照 (%s)', type(exc).__name__)
+if os.environ.get('PORT') and not OFFLINE:
+    _load_live_rank_overrides()
 
 
 # ---------------- 小时级历史归档（GitHub history 分支） ----------------
@@ -1942,7 +2137,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         # 拒绝上传时请求体可能尚未消费，不能复用该连接。
         self.close_connection = True
-        if self.path.partition('?')[0] != '/api/ingest':
+        path = self.path.partition('?')[0]
+        if path not in ('/api/ingest', '/api/ingest-data'):
             self._send(404, json.dumps({'ok': False, 'error': 'not found'}))
             return
         key = (self.headers.get('X-Ingest-Key') or '').strip()
@@ -1961,8 +2157,11 @@ class Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(length)
             if len(body) != length:
                 raise ValueError('incomplete upload')
-            meta = _apply_live_bundle(body)
-        except (ValueError, EOFError, gzip.BadGzipFile, zlib.error, tarfile.TarError, RecursionError):
+            if path == '/api/ingest-data':
+                meta = _apply_live_rank_data(json.loads(body))
+            else:
+                meta = _apply_live_bundle(body)
+        except (ValueError, EOFError, gzip.BadGzipFile, zlib.error, tarfile.TarError, RecursionError, UnicodeDecodeError):
             self._send(400, json_bytes({'ok': False, 'error': '快照无效、过旧或不完整'}))
             return
         except OSError:

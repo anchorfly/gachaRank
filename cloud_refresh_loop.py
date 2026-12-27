@@ -1,17 +1,22 @@
 # -*- coding: utf-8 -*-
 """GitHub Actions 云端监视刷新循环。
 
-不再高频全量抓取：每分钟探测一次所有跟踪游戏的榜单数值指纹，
-只有榜单数值真的发生变化时才执行一轮全量构建（含趋势）并上传 Render。
+按七麦小时榜的更新规律探测：北京时间每天 01/04/07/10/13/16/19/22 点后的
+40 分钟内每 10 分钟探测一次，其余时段每 30 分钟一次。探测改用整榜接口
+/rank/index：每个国家总榜+游戏总榜各最多 4 页，所有地区一轮约 40 次请求，
+替代逐个游戏请求 /app/rank 的 138 次探测。
+
+榜单数值变化并稳定后，优先把已拿到的整榜结果增量上传到 Render，只更新
+data.json（并给主站已有趋势补当前点），不再每次变化都全量重抓几百个趋势；
+只有增量上传失败时才回退到全量构建。每日 01:10 的 Pages 构建负责全量刷新趋势。
+遇到限流时指数退避，不再立即结束交接到下一轮而产生连环探测。
 """
-import hashlib
 import json
 import os
 import signal
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
 import requests
@@ -20,8 +25,10 @@ from rank_io import has_ranks
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 import refresh_once
+import rank_list
 
 HTTP = requests.Session()
+UPDATE_HOURS = (1, 4, 7, 10, 13, 16, 19, 22)
 
 
 def env_int(name, default):
@@ -39,6 +46,25 @@ def log(msg):
     print('[cloud] %s' % msg, flush=True)
 
 
+def probe_delay_seconds(dt, active_interval, quiet_interval, window_minutes=40):
+    """返回下一次榜单探测前应等待的秒数，dt 为北京时间。
+
+    七麦小时榜的主要变化集中在每天 01/04/07/10/13/16/19/22 点。更新时段
+    （每小时前 window_minutes 分钟）用较短间隔，其余时段降频；如果下一个
+    更新时段比常规间隔更早到来，则提前到更新时段开始附近探测。
+    """
+    if dt.hour in UPDATE_HOURS and dt.minute < window_minutes:
+        return max(1, active_interval)
+    minute_of_day = dt.hour * 60 + dt.minute + dt.second / 60.0
+    waits = []
+    for hour in UPDATE_HOURS:
+        delta = (hour * 60 - minute_of_day) % 1440
+        if delta <= 0:
+            delta += 1440
+        waits.append(delta * 60)
+    return max(1, min(quiet_interval, min(waits)))
+
+
 def last_refresh_log():
     try:
         with open(refresh_once.LOG_PATH, encoding='utf-8', errors='replace') as f:
@@ -53,16 +79,7 @@ def last_refresh_log():
 
 
 def data_rank_sig(data):
-    if not has_ranks(data):
-        return ''
-    cs = data.get('countries')
-    if not isinstance(cs, dict) or not cs:
-        return ''
-    rows = []
-    for country in sorted(cs.keys()):
-        games = (cs.get(country) or {}).get('games') or []
-        rows.append([country, [[str(g.get('id')), g.get('rank')] for g in games]])
-    return hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
+    return rank_list.data_rank_sig(data)
 
 
 def ping_render():
@@ -75,100 +92,41 @@ def ping_render():
 
 
 def fetch_current_signature():
-    """读取 Render 当前线上快照的榜单指纹和数值缓存，作为本次任务的初始基准。"""
+    """读取 Render 当前线上快照的榜单指纹，作为本次任务的初始基准。"""
     base = (os.environ.get('RENDER_BASE_URL') or 'https://gacharank.onrender.com').rstrip('/')
-    cache = {}
     try:
         r = HTTP.get(base + '/live/data.json?ts=%d' % int(time.time()), timeout=(5, 20))
         if r.status_code == 200:
-            d = r.json()
-            sig = data_rank_sig(d)
-            for country, cobj in (d.get('countries') or {}).items():
-                for g in (cobj or {}).get('games') or []:
-                    cache[(country, str(g.get('id')))] = g.get('rank') or []
+            sig = data_rank_sig(r.json())
             if sig:
-                return sig, cache
+                return sig
     except Exception:
         pass
-    return '', cache
+    return ''
 
 
 def read_local_snapshot_sig():
-    """读取本轮刚构建完成的 data.json 指纹与缓存，避免因探测时个别超时回填旧值导致重复构建。"""
+    """读取本轮刚构建完成的 data.json 指纹，避免因探测时个别超时回填旧值导致重复构建。"""
     path = os.path.join(refresh_once.DIST_DIR, 'data.json')
-    cache = {}
     try:
         with open(path, encoding='utf-8') as f:
-            d = json.load(f)
-        sig = data_rank_sig(d)
-        for country, cobj in (d.get('countries') or {}).items():
-            for g in (cobj or {}).get('games') or []:
-                cache[(country, str(g.get('id')))] = g.get('rank') or []
-        return sig, cache
+            return data_rank_sig(json.load(f))
     except Exception:
-        return '', cache
+        return ''
 
 
-def probe_rank_signature(cache):
-    """只抓轻量榜单请求并计算数值指纹，不抓趋势也不构建。"""
-    import serve
-    items = []
-    keys = []
-    for g in serve.GAMES:
-        aid = str(g['id'])
-        for country in serve.COUNTRIES:
-            rid = serve.appid_for(aid, country)
-            if not rid:
-                continue
-            items.append({'path': '/app/rank', 'params': {'appid': rid, 'country': country, 'device': 'iphone'}})
-            keys.append((aid, country))
+def probe_rank_signature():
+    """用七麦整榜接口探测榜单指纹，同时返回排名映射供增量上传复用。"""
     try:
-        urls = serve.sign(items)
-    except Exception as e:
-        return '', 'sign fail: ' + str(e)[:160]
-    results = {}
-    with ThreadPoolExecutor(max_workers=serve.WORKERS) as ex:
-        fmap = {ex.submit(serve.http_get_json, u): k for u, k in zip(urls, keys)}
-        for fut in as_completed(fmap):
-            results[fmap[fut]] = fut.result()
-
-    countries = {}
-    ok = 0
-    bad = 0
-    first_err = ''
-    rate_limited = False
-    new_cache = {}
-    for country in serve.COUNTRIES:
-        arr = []
-        for g in serve.GAMES:
-            aid = str(g['id'])
-            rid = serve.appid_for(aid, country) or ''
-            if not rid:
-                vals = []
-            else:
-                r = results.get((aid, country))
-                cols, vals = serve.parse_rank(r)
-                if cols is None:
-                    bad += 1
-                    r = r if isinstance(r, dict) else {}
-                    msg = str(r.get('msg') or ('code=%s' % r.get('code')))[:120]
-                    if is_rate_limit(msg):
-                        rate_limited = True
-                        first_err = msg
-                    elif not first_err:
-                        first_err = msg
-                    vals = cache.get((country, aid), [])
-                else:
-                    ok += 1
-                    new_cache[(country, aid)] = vals
-            arr.append([aid, vals])
-        countries[country] = arr
-    if rate_limited or bad > max(1, len(items) // 10) or ok < max(1, int(len(items) * 0.9)):
-        return '', 'rank incomplete ok=%d bad=%d need=%d err=%s' % (ok, bad, len(items), first_err)
-    cache.update(new_cache)
-    rows = [[country, countries[country]] for country in sorted(countries.keys())]
-    sig = hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
-    return sig, ''
+        maps, err = rank_list.fetch_rank_maps(workers=env_int('PROBE_WORKERS', 8))
+    except Exception as exc:
+        return '', None, 'probe error (%s)' % type(exc).__name__
+    if not maps:
+        return '', None, err or 'rank list failed'
+    pairs = rank_list.pairs_from_maps(maps)
+    if not pairs:
+        return '', None, 'empty tracked pairs'
+    return rank_list.pairs_signature(pairs), maps, ''
 
 
 def run_cycle():
@@ -216,69 +174,107 @@ def is_rate_limit(text):
 
 def main():
     minutes = env_int('MAX_LOOP_MINUTES', 330)
-    max_cycles = env_int('MAX_CYCLES_PER_JOB', 30)
-    interval = env_int('PROBE_INTERVAL_SECONDS', 60)
+    max_cycles = env_int('MAX_CYCLES_PER_JOB', 12)
+    active_interval = env_int('ACTIVE_PROBE_INTERVAL_SECONDS', 600)
+    quiet_interval = env_int('QUIET_PROBE_INTERVAL_SECONDS', 1800)
+    active_window = env_int('ACTIVE_WINDOW_MINUTES', 40)
+    min_build = env_int('MIN_BUILD_INTERVAL_SECONDS', 1800)
+    base_backoff = env_int('RATE_LIMIT_BACKOFF_SECONDS', 1800)
+    rate_backoff = base_backoff
     start = time.monotonic()
     deadline = start + minutes * 60
     cycles = 0
-    last_sig, probe_cache = fetch_current_signature()
-    log('watch start max_minutes=%s probe_seconds=%s max_cycles=%s base_sig=%s now=%s' % (
-        minutes, interval, max_cycles, (last_sig[:12] if last_sig else '-'), now_bj().strftime('%Y-%m-%d %H:%M:%S')))
+    pending_sig = ''
+    last_full_build = None
+    last_sig = fetch_current_signature()
+    log('watch start max_minutes=%s active_probe=%ss quiet_probe=%ss window=%smin min_build=%ss max_cycles=%s base_sig=%s now=%s' % (
+        minutes, active_interval, quiet_interval, active_window, min_build, max_cycles,
+        (last_sig[:12] if last_sig else '-'), now_bj().strftime('%Y-%m-%d %H:%M:%S')))
+
+    def sleep_until_deadline(seconds):
+        remain = deadline - time.monotonic()
+        wait = min(seconds, remain)
+        if wait > 0:
+            time.sleep(wait)
+
+    def next_probe_wait():
+        return probe_delay_seconds(now_bj(), active_interval, quiet_interval, active_window)
 
     while time.monotonic() < deadline and cycles < max_cycles:
         ping_render()
-        probe_start = time.monotonic()
         try:
-            sig, err = probe_rank_signature(probe_cache)
+            sig, maps, err = probe_rank_signature()
         except Exception as exc:
-            sig, err = '', 'probe error (%s)' % type(exc).__name__
+            sig, maps, err = '', None, 'probe error (%s)' % type(exc).__name__
         if not sig:
+            pending_sig = ''
             log('probe failed err=%s' % err)
             if is_rate_limit(err):
-                log('rate limited; hand off to successor runner')
-                break
-            cool = interval
-            remain = deadline - time.monotonic()
-            if remain > 0:
-                time.sleep(min(cool, remain))
+                wait = max(1, min(rate_backoff, int(deadline - time.monotonic())))
+                log('rate limited; backoff %ss' % wait)
+                sleep_until_deadline(wait)
+                rate_backoff = min(rate_backoff * 2, 7200)
+            else:
+                sleep_until_deadline(next_probe_wait())
             continue
+        rate_backoff = base_backoff
+
         if last_sig and sig == last_sig:
+            pending_sig = ''
             log('probe unchanged sig=%s' % sig[:12])
-            remain = deadline - time.monotonic()
-            wait_s = probe_start + interval - time.monotonic()
-            if wait_s > 0 and remain > 0:
-                time.sleep(min(wait_s, remain))
+            sleep_until_deadline(next_probe_wait())
             continue
 
-        log('rank data changed last=%s new=%s; build' % (last_sig[:12] if last_sig else '-', sig[:12]))
+        if pending_sig != sig:
+            pending_sig = sig
+            log('rank data changed last=%s new=%s; settle wait' % (
+                last_sig[:12] if last_sig else '-', sig[:12]))
+            sleep_until_deadline(next_probe_wait())
+            continue
+
+        log('rank data stable last=%s new=%s; update' % (
+            last_sig[:12] if last_sig else '-', sig[:12]))
+        pending_sig = ''
+        try:
+            updated, res = rank_list.refresh_render_data(maps)
+            last_sig = data_rank_sig(updated) or sig
+            cycles += 1
+            log('rank list increment ok sig=%s cycles=%s fetched_at=%s' % (
+                last_sig[:12], cycles, res.get('data_fetched_at')))
+            sleep_until_deadline(next_probe_wait())
+            continue
+        except Exception as exc:
+            log('increment update failed err=%s; try full build' % str(exc)[:160])
+
+        if last_full_build is not None:
+            cooldown_left = min_build - (time.monotonic() - last_full_build)
+            if cooldown_left > 0:
+                log('full build cooldown=%.0fs; wait' % cooldown_left)
+                sleep_until_deadline(min(cooldown_left, next_probe_wait()))
+                continue
+
         ok = run_cycle()
         if ok:
-            built_sig, built_cache = read_local_snapshot_sig()
-            if built_sig:
-                last_sig = built_sig
-                probe_cache.update(built_cache)
-            else:
-                last_sig = sig
+            last_full_build = time.monotonic()
+            built_sig = read_local_snapshot_sig()
+            last_sig = built_sig or sig
             cycles += 1
-            log('snapshot refreshed sig=%s cycles=%s' % (last_sig[:12], cycles))
+            log('snapshot full rebuilt sig=%s cycles=%s' % (last_sig[:12], cycles))
         else:
             tail = last_refresh_log()
             log('refresh failed tail=%s' % tail)
             if is_rate_limit(tail):
-                log('refresh rate limited; hand off to successor runner')
-                break
+                wait = max(1, min(rate_backoff, int(deadline - time.monotonic())))
+                log('refresh rate limited; backoff %ss' % wait)
+                sleep_until_deadline(wait)
+                rate_backoff = min(rate_backoff * 2, 7200)
             elif 'BUILD_TIMEOUT' in tail:
-                cool = 5 * 60
+                sleep_until_deadline(5 * 60)
             else:
-                cool = interval
-            remain = deadline - time.monotonic()
-            if remain > 0 and cool > 0:
-                time.sleep(min(cool, remain))
+                sleep_until_deadline(next_probe_wait())
+            continue
 
-        remain = deadline - time.monotonic()
-        wait_s = probe_start + interval - time.monotonic()
-        if wait_s > 0 and remain > 0:
-            time.sleep(min(wait_s, remain))
+        sleep_until_deadline(next_probe_wait())
 
     log('watch end cycles=%s last_sig=%s' % (cycles, last_sig[:12] if last_sig else '-'))
     try:

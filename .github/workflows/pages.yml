@@ -4,7 +4,8 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '*/15 * * * *'
+    # 北京时间每天 01:10 刷新 GitHub Pages 备用站，供 01:40 的小时归档读取；其余时间由实时刷新链上传 Render。
+    - cron: '10 17 * * *'
   workflow_dispatch:
 
 permissions:
