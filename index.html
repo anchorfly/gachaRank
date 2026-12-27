@@ -1006,10 +1006,14 @@
     if (!all.length){
       return '<div class="table"><div class="empty"><b>没有匹配的游戏</b>试试其他关键词或地区</div></div>';
     }
-    const list = all.filter(g=> g[f] != null).sort((a,b)=> a[f] - b[f] || cmpZh(a.name, b.name));
-    const offList = sortOffList(all.filter(g=> g[f] == null && g.rank_status !== 'unavailable'));
+    // 旧快照不一定带 appid。只有明确为空才表示该地区没有对应版本。
+    const available = all.filter(g=>g.appid !== '' && g.rank_status !== 'unavailable');
+    const list = available.filter(g=> g[f] != null).sort((a,b)=> a[f] - b[f] || cmpZh(a.name, b.name));
+    const offList = sortOffList(available.filter(g=> g[f] == null));
     const unavailable = all.filter(g=> g.rank_status === 'unavailable');
-    return rankTable(list, f) + rankTable(offList, f, '未上榜') + rankTable(unavailable, f, '本次未取得排名');
+    const noVersion = sortOffList(all.filter(g=>g.appid === '' && g.rank_status !== 'unavailable'));
+    return rankTable(list, f) + rankTable(offList, f, '未上榜') +
+      rankTable(unavailable, f, '本次未取得排名') + rankTable(noVersion, f, '该地区暂无版本');
   }
   function renderListSkeleton(){
     let rows = '';
@@ -1295,6 +1299,7 @@
     if (!dt) return;
     dt.dateOpen = false;
     dt.dateDraft = null;
+    loadHistoryManifest();
     dt.dayDraft = initHourlyDraft(dt);
     dt.dayOpen = true;
     dt.pickerOpen = false; dt.cmpQ = '';
@@ -2506,7 +2511,7 @@
 
   /* ===== 实时榜单（本地快照秒开，后台静默更新） ===== */
   const DATA_STORE_KEY = 'qimai-data-v2:' + location.pathname;
-  function applyData(j){
+  function validateRankData(j){
     if (!j?.ok || !Array.isArray(j.devices?.iphone?.games) || !j.devices.iphone.games.length ||
         !Number.isFinite(j.fetched_ts) || j.fetched_ts <= 0) throw new Error('榜单快照无效');
     const snapDayStr = todayDateStr();
@@ -2520,6 +2525,10 @@
     if (!Object.values(cd).some(group=> group.list.some(g=> g.rank.some(v=>Number.isSafeInteger(v) && v > 0)))){
       throw new Error('快照中没有有效排名');
     }
+    return cd;
+  }
+  function applyData(j){
+    const cd = validateRankData(j);
     state.data = j;
     state.cd = cd;
     state.d = {iphone: cd[curCountry()] || cd.cn};
@@ -2544,7 +2553,7 @@
     const old = state.error || j.stale || Date.now() - j.fetched_ts * 1000 > 3600000;
     const missing = j.need_rank - j.ok_rank;
     const label = j.offline ? '离线快照' : state.loading || j.refreshing ? '更新中' :
-      old ? '上次快照' : missing > 0 ? missing + ' 条排名未更新' : '榜单更新于';
+      missing > 0 ? missing + ' 条排名未更新' : old ? '上次快照' : '榜单更新于';
     const game = state.detail && state.detail.country !== 'all' ? findGame(state.detail.id) : null;
     const status = game?.rank_status === 'cached' ? ' · 该游戏沿用上次排名' :
       (game?.rank_status === 'unavailable' ? ' · 该游戏本次未取得排名' : '');
@@ -2558,18 +2567,48 @@
     }
     document.getElementById('refreshData').disabled = state.loading;
   }
+  let preferStaticTrends = false;
+  async function requestRankData(force, prev){
+    if (!STATIC_SITE) return fetchJson('/api/data' + (force ? '?fresh=1' : ''), 20000);
+    if (!API_BASE) return fetchJson('data.json', 20000);
+    // Pages 只做每日构建。榜单与趋势优先用同一个实时站，失败时仍可读静态文件。
+    const live = fetchJson(API_BASE + '/api/data', 4000).then(j=>{
+      validateRankData(j);
+      return j;
+    });
+    if (prev && !force){
+      try {
+        const j = await live;
+        if (j.fetched_ts >= prev.fetched_ts && !j.stale){
+          preferStaticTrends = false;
+          return j;
+        }
+      } catch(e){}
+      const fallback = await fetchJson('data.json', 15000);
+      validateRankData(fallback);
+      if (fallback.fetched_ts >= prev.fetched_ts) preferStaticTrends = true;
+      return fallback;
+    }
+    const local = fetchJson('data.json', 5000).then(j=>{
+      validateRankData(j);
+      return j;
+    });
+    const [a, b] = await Promise.allSettled([live, local]);
+    if (!a.value && !b.value) throw new Error('实时站与备用快照均不可用');
+    const newest = !a.value || b.value?.fetched_ts > a.value.fetched_ts ? b.value : a.value;
+    if (!prev || newest.fetched_ts >= prev.fetched_ts) preferStaticTrends = newest === b.value;
+    return newest;
+  }
   let revalidateTimer;
   async function loadData(force){
     if (state.loading) return;
     clearTimeout(revalidateTimer);
     const prev = state.data;
-    const missingGame = state.detail && !findGame(state.detail.id);
     state.loading = true;
     state.error = null;
     if (!prev) render(); else syncStatus();
     try {
-      const url = STATIC_SITE ? 'data.json' : '/api/data' + (force ? '?fresh=1' : '');
-      const j = await fetchJson(url, 20000);
+      const j = await requestRankData(force, prev);
       if (prev && j.fetched_ts < prev.fetched_ts){
         prev.refreshing = false;
         state.error = '保留较新的缓存';
@@ -2584,11 +2623,11 @@
       }
       state.error = j.error || null;
       if (changed){
-        if (state.detail && (!prev || missingGame)){
-          fetchTrend();
-          preloadDetailHourly(state.detail);
-        } else if (!state.detail?.pickerOpen && !state.detail?.dateOpen && !state.detail?.dayOpen){
+        if (!state.detail){
           render();
+        } else if (!state.detail.pickerOpen && !state.detail.dateOpen && !state.detail.dayOpen){
+          fetchTrend(!!prev);
+          preloadDetailHourly(state.detail);
         }
       }
       if (!j.refreshing) state.revalidateTries = 0;
@@ -2642,15 +2681,16 @@
       new URLSearchParams({id, country, range, fresh:fresh?'1':'0'});
     const bundled = range !== 'hourly' || STATIC_HOURLY.includes(name);
     const sources = STATIC_SITE ? (bundled ? ['trends/' + name] : []) : [api];
-    if (STATIC_SITE && location.hostname === 'anchorfly.github.io'){
-      sources.unshift('https://gacharank.onrender.com/live/trends/' + name);
+    if (STATIC_SITE && API_BASE){
+      const live = API_BASE + '/live/trends/' + name;
+      if (preferStaticTrends) sources.push(live); else sources.unshift(live);
     }
     if (!sources.length) return {ok:true, game_id:String(id), country, range, series:[],
       empty_reason:'当前静态快照未收录小时排名', source:'offline'};
     let error;
     for (const url of sources){
       try {
-        const j = await fetchJson(url);
+        const j = await fetchJson(url, sources.length > 1 && url === sources[0] ? 4500 : 15000);
         if (String(j.game_id) !== String(id) || j.country !== country || j.range !== range ||
             !Array.isArray(j.series) || !j.series.every(s=>Array.isArray(s?.points))){
           throw new Error('趋势文件与所选游戏或地区不符');
@@ -2661,6 +2701,7 @@
     throw error;
   }
   async function loadHistoryManifest(){
+    if (STATIC_SITE && !API_BASE) return null;
     if (historyManifest) return historyManifest;
     if (historyManifestPromise) return historyManifestPromise;
     historyManifestPromise = fetchJson(API_BASE + '/api/history', 8000).then(j=>{
@@ -2798,7 +2839,7 @@
       if (range !== 'hourly') return requestTrend(id, ctry, range, fresh);
       const hr = parseHourlyRangeKey(dstr);
       const max = todayDateStr();
-      const localFloor = addDaysStr(max, ctry === 'cn' ? -91 : -6);
+      const localFloor = addDaysStr(max, (STATIC_SITE && !API_BASE) || ctry === 'cn' ? -91 : -6);
       if (hr.start >= localFloor){
         const raw = await loadHourlyRaw(id, ctry, fresh);
         return filterHourlyRange(raw, hr.start, hr.end);
@@ -3150,13 +3191,14 @@
   document.getElementById('themeToggle').setAttribute('aria-pressed', String(isDark()));
   restoreDataCache();
   route();
-  loadHistoryManifest();
   loadData(false);
-  function refreshVisibleList(){
-    if (!document.hidden && state.view === 'list' && !state.data?.offline) loadData(false);
+  function refreshVisibleView(){
+    const dt = state.detail;
+    if (document.hidden || state.data?.offline || dt?.loading || dt?.pickerOpen || dt?.dayOpen || dt?.dateOpen) return;
+    loadData(false);
   }
-  setInterval(refreshVisibleList, 60000);
-  document.addEventListener('visibilitychange', refreshVisibleList);
+  setInterval(refreshVisibleView, 60000);
+  document.addEventListener('visibilitychange', refreshVisibleView);
 })();
 </script>
 </body>

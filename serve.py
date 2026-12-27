@@ -498,6 +498,8 @@ def public_index_html():
 
 
 # ---------------- 云端实时快照（由 GitHub Actions / 本地刷新进程上传） ----------------
+TREND_DAYS_AGO = {'week': 6, 'month': 29, '3m': 91, 'year': 364}
+TREND_RANGES = tuple(TREND_DAYS_AGO)
 LIVE_FILES = {}
 LIVE_META = {'ts': 0, 'data_fetched_at': '', 'count': 0}
 LIVE_LOCK = threading.Lock()
@@ -589,92 +591,96 @@ def _rank_state_by_country_id(data):
                     game = val
                 elif isinstance(col, str) and col.startswith('总榜'):
                     total = val
-            rid = str(g.get('appid') or gid)
+            rid = str(g.get('appid') or '')
+            if not rid:
+                continue
             state[(str(country), gid)] = (rid, total, game)
     return state
 
 
-def _changed_rank_keys(old_data, new_data):
-    old_state = _rank_state_by_country_id(old_data) if old_data else {}
-    new_state = _rank_state_by_country_id(new_data)
-    return {k for k in set(old_state) | set(new_state) if old_state.get(k) != new_state.get(k)}
+def _save_live_snapshot(files):
+    """把榜单和所有趋势一次性落盘，进程中断后不会混用两次上传的数据。"""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode='w:gz', compresslevel=1) as archive:
+        for name, raw in files.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(raw)
+            if archive.offset + 512 + ((member.size + 511) // 512) * 512 + 10240 > MAX_UNPACKED:
+                raise ValueError('快照解压后过大')
+            archive.addfile(member, io.BytesIO(raw))
+    if buffer.tell() > MAX_UPLOAD:
+        raise ValueError('快照压缩后过大')
+    atomic_write_bytes(LIVE_SNAPSHOT_FILE, buffer.getvalue())
 
 
-def _update_live_trends(data, changed_keys):
-    """给本次排名有变化的游戏在已有小时/日趋势里补上当前点，不请求七麦。"""
+def _patch_trend(obj, rng, values, dt):
+    """按北京时间合并一条观测。同小时取最新，日榜保留当日最高名次。"""
+    now_ms = int(dt.timestamp() * 1000)
+    midnight = dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    today_ms = int(midnight.timestamp() * 1000)
+    hourly = rng == 'hourly'
+    floor = midnight - timedelta(days=91 if hourly else TREND_DAYS_AGO[rng])
+    floor_ms = int(floor.timestamp() * 1000)
+    series = {str(s.get('id')): s for s in obj['series']}
+    touched = False
+    for sid, name in (('36', '总榜'), ('6014', '游戏(总榜)')):
+        val = values[sid]
+        if sid not in series:
+            if val is None:
+                continue
+            series[sid] = {'id': sid, 'name': name, 'points': []}
+            obj['series'].append(series[sid])
+        pts = series[sid]['points']
+        if hourly:
+            if pts and pts[-1][0] > now_ms:
+                continue
+            while pts and pts[-1][0] // 3600000 == now_ms // 3600000:
+                pts.pop()
+            pts.append([now_ms, val])
+        elif pts and pts[-1][0] >= today_ms:
+            if pts[-1][0] >= today_ms + 86400000:
+                continue
+            old = pts[-1][1]
+            if val is None or (old is not None and old <= val):
+                continue
+            pts[-1][1] = val
+        else:
+            pts.append([today_ms, val])
+        touched = True
+    if not touched:
+        return False
+    for item in obj['series']:
+        item['points'] = [pt for pt in item['points'] if pt[0] >= floor_ms]
+    if hourly:
+        obj['end'] = dt.date().isoformat()
+        obj['start'] = max(obj.get('start') or obj['end'], floor.date().isoformat())
+    else:
+        obj.update(sdate=floor.date().isoformat(), edate=dt.date().isoformat())
+    obj.update(fetched_at=dt.strftime('%Y-%m-%d %H:%M:%S'), empty_reason='')
+    return True
+
+
+def _update_live_trends(dt, state, changed_keys):
+    """只处理变化游戏已有的趋势文件，不额外请求数据源。"""
     if not changed_keys:
         return {}
-    state = _rank_state_by_country_id(data)
-    ts = float(data.get('fetched_ts') or time.time())
-    now_ms = int(ts * 1000)
-    dt = datetime.fromtimestamp(ts, TZ8)
-    today_start_ms = int(datetime(dt.year, dt.month, dt.day, tzinfo=TZ8).timestamp() * 1000)
     updates = {}
-    for key in list(LIVE_FILES.keys()):
-        if not key.startswith('trends/'):
+    for country, gid in changed_keys:
+        pair = state.get((country, gid))
+        if not pair:
             continue
-        name = key[7:]
-        match = TREND_NAME.fullmatch(name)
-        if not match:
-            continue
-        gid, country, rng = match.groups()
-        if (country, gid) not in changed_keys:
-            continue
-        pair_state = state.get((country, gid))
-        if not pair_state:
-            continue
-        _, total, game = pair_state
-        values = {'36': total, '6014': game}
-        buf = LIVE_FILES.get(key)
-        if not buf:
-            continue
-        try:
+        rid, total, game = pair
+        for rng in (*TREND_RANGES, 'hourly'):
+            name = '%s_%s_%s.json' % (gid, country, rng)
+            key = 'trends/' + name
+            buf = LIVE_FILES.get(key)
+            if not buf:
+                continue
             obj = json.loads(buf)
-        except (ValueError, TypeError):
-            continue
-        if not isinstance(obj, dict) or obj.get('ok') is not True:
-            continue
-        touched = False
-        for series in obj.get('series') or []:
-            if not isinstance(series, dict):
+            if obj.get('appid') and str(obj['appid']) != rid:
                 continue
-            sid = str(series.get('id') or '')
-            if sid not in values:
-                continue
-            val = values[sid]
-            points = series.get('points')
-            if not isinstance(points, list):
-                continue
-            if rng == 'hourly':
-                if points and isinstance(points[-1], list) and len(points[-1]) == 2 and points[-1][0] == now_ms:
-                    if points[-1][1] != val:
-                        points[-1][1] = val
-                        touched = True
-                elif not points or (isinstance(points[-1], list) and len(points[-1]) == 2
-                                    and isinstance(points[-1][0], int) and points[-1][0] < now_ms):
-                    points.append([now_ms, val])
-                    touched = True
-            else:
-                today_idx = None
-                for i, point in enumerate(points):
-                    if not isinstance(point, list) or len(point) != 2 or not isinstance(point[0], int):
-                        continue
-                    pdt = datetime.fromtimestamp(point[0] / 1000.0, TZ8)
-                    if (pdt.year, pdt.month, pdt.day) == (dt.year, dt.month, dt.day):
-                        today_idx = i
-                if today_idx is not None:
-                    old_val = points[today_idx][1]
-                    if val is not None and (old_val is None or val < old_val):
-                        points[today_idx][1] = val
-                        touched = True
-                elif val is not None:
-                    points.append([today_start_ms, val])
-                    touched = True
-        if not touched:
-            continue
-        if not _valid_trend(obj, name):
-            continue
-        updates[key] = json_bytes(obj)
+            if _patch_trend(obj, rng, {'36': total, '6014': game}, dt) and _valid_trend(obj, name):
+                updates[key] = json_bytes(obj)
     return updates
 
 
@@ -686,24 +692,23 @@ def _apply_live_rank_data(data, persist=True):
     packed = dict(data, cached=True, source='live_snapshot')
     encoded = json_bytes(packed)
     with LIVE_LOCK:
-        if data['fetched_ts'] < LIVE_META.get('fetched_ts', 0):
+        if data['fetched_ts'] <= LIVE_META.get('fetched_ts', 0):
             raise ValueError('拒绝覆盖较新的快照')
-        old_data = None
-        old_buf = LIVE_FILES.get('data.json')
-        if old_buf:
-            try:
-                old_data = json.loads(old_buf)
-            except (ValueError, TypeError):
-                old_data = None
-        changed = (_changed_rank_keys(old_data, data) if old_data is not None
-                   else set(_rank_state_by_country_id(data)))
-        trend_updates = _update_live_trends(data, changed)
+        old_data = json.loads(LIVE_FILES['data.json']) if 'data.json' in LIVE_FILES else None
+        current = _rank_state_by_country_id(data)
+        if not current:
+            raise ValueError('缺少地区榜单')
+        dt = datetime.fromtimestamp(data['fetched_ts'], TZ8)
+        changed = set(current)
+        if old_data:
+            prev = _rank_state_by_country_id(old_data)
+            if prev.keys() != current.keys() or any(prev[k][0] != current[k][0] for k in prev):
+                raise ValueError('增量快照不能改变游戏或地区配置')
+            if datetime.fromtimestamp(old_data['fetched_ts'], TZ8).date() == dt.date():
+                changed = {k for k in current if current[k] != prev[k]}
+        trend_updates = _update_live_trends(dt, current, changed)
         if persist:
-            atomic_write_bytes(LIVE_RANK_FILE, encoded)
-            os.makedirs(LIVE_TREND_OVERRIDE_DIR, exist_ok=True)
-            for rel, buf in trend_updates.items():
-                fn = rel.split('/', 1)[1]
-                atomic_write_bytes(os.path.join(LIVE_TREND_OVERRIDE_DIR, fn), buf)
+            _save_live_snapshot({**LIVE_FILES, **trend_updates, 'data.json': encoded})
         LIVE_FILES['data.json'] = encoded
         LIVE_FILES.update(trend_updates)
         LIVE_META.update(ts=time.time(), data_fetched_at=data.get('fetched_at', ''),
@@ -713,6 +718,7 @@ def _apply_live_rank_data(data, persist=True):
 
 
 def _load_live_rank_overrides():
+    """兼容旧版本分开落盘的增量。新版本统一写入 LIVE_SNAPSHOT_FILE。"""
     try:
         with open(LIVE_RANK_FILE, 'rb') as f:
             buf = f.read(MAX_UPLOAD + 1)
@@ -748,6 +754,7 @@ def _load_live_rank_overrides():
                 LIVE_FILES['trends/' + fn] = tbuf
             except (OSError, ValueError, TypeError):
                 continue
+        LIVE_META['count'] = len(LIVE_FILES)
 
 
 def _apply_live_bundle(body, persist=True):
@@ -1105,8 +1112,6 @@ TREND_LOCK = threading.Lock()
 PRE_TREND_TTL = 60
 PRE_TREND_CACHE = {}
 PRE_TREND_LOCK = threading.Lock()
-TREND_DAYS_AGO = {'week': 6, 'month': 29, '3m': 91, 'year': 364}
-TREND_RANGES = tuple(TREND_DAYS_AGO)
 VERSION_TTL = 6 * 3600
 VERSION_LOCK = threading.Lock()
 _VERSION_SAVE_LOCK = threading.Lock()

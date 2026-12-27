@@ -56,6 +56,9 @@ async function verify(browser, width) {
   await page.waitForSelector('#chtip:visible');
   await page.click('#themeToggle');
   assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
+  const marks = page.locator('#chart text.ptlab,#chart circle[fill]:not([fill="none"])');
+  assert.ok(await marks.count() > 0);
+  assert.ok(await marks.evaluateAll(nodes=>nodes.every(n=>getComputedStyle(n).stroke === 'none')));
   await page.click('#cmpBtn');
   await page.fill('#cmpSearch','星穹');
   await page.click('.cmp-opt[data-cmp-id="1523037824"]');
@@ -106,6 +109,7 @@ async function verify(browser, width) {
     {id:'2',name:'缓存排名',cols:['总榜','游戏'],rank:[4,3],rank_status:'cached'},
     {id:'3',name:'数据暂缺',cols:[],rank:[],rank_status:'unavailable'},
     {id:'4',name:'真实未上榜',cols:['总榜','游戏'],rank:[null,null]},
+    {id:'5',name:'无海外版本',appid:'',cols:[],rank:[]},
   ]};
   await page.route(/\/(?:api\/data|data\.json)(?:\?|$)/, route=>route.fulfill({json:{
     ok:true, fetched_ts:Date.now()/1000+1, need_rank:4, ok_rank:2,
@@ -113,13 +117,53 @@ async function verify(browser, width) {
   }}));
   await page.click('#refreshData');
   await page.waitForSelector('#syncStatus:text("2 条排名未更新")');
-  assert.deepEqual(await page.locator('.sub-title').allTextContents(), ['未上榜','本次未取得排名']);
+  assert.deepEqual(await page.locator('.sub-title').allTextContents(), ['未上榜','本次未取得排名','该地区暂无版本']);
   assert.equal(await page.locator('[data-id="2"] .rkno').getAttribute('title'), '沿用上次排名');
   assert.equal(await page.locator('[data-id="3"] .rkno').getAttribute('title'), '本次未取得排名');
   await checkLayout('partial');
+  await page.route(/\/(?:api\/data|data\.json)(?:\?|$)/, route=>route.fulfill({json:{
+    ok:true, fetched_ts:Date.now()/1000-3600, devices:{iphone:{games:[group.games[0]]}}
+  }}));
+  await page.click('#refreshData');
+  await page.waitForSelector('#refreshData:enabled');
+  assert.equal(await page.locator('.row[data-id]').count(),5);
   assert.deepEqual(errors, []);
   console.log(width+'px OK, '+total+' games');
   await page.close();
+}
+
+// 用本地生成的页面模拟 Pages 域名，拦截全部请求，不访问线上服务。
+async function verifyPages(browser) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  const response = await page.request.get(url);
+  const html = await response.text();
+  if (!html.includes('const STATIC_SITE = true;')) return page.close();
+  const stamp = Date.now()/1000;
+  let live = 3, backup = 1;
+  await page.route('**/*', route=>{
+    const u = new URL(route.request().url());
+    if (route.request().isNavigationRequest()) return route.fulfill({contentType:'text/html', body:html});
+    if (u.pathname.endsWith('data.json') || u.pathname === '/api/data'){
+      const n = u.pathname === '/api/data' ? live : backup;
+      if (!n) return route.fulfill({json:{ok:true, fetched_ts:stamp+100}});
+      const group = {games:[{id:'1',name:'模拟排名',cols:['总榜','游戏'],rank:[n,n]}]};
+      return route.fulfill({json:{ok:true, fetched_ts:stamp+n, devices:{iphone:group}, countries:{cn:group}}});
+    }
+    return route.fulfill({status:204});
+  });
+  await page.goto('https://anchorfly.github.io/gachaRank/');
+  const check = n=>page.waitForFunction(rank=>document.querySelector('.rkno')?.textContent === String(rank), n);
+  await check(3);
+  backup = 6;
+  await page.click('#refreshData');
+  await check(6);
+  live = 0;
+  backup = 9;
+  await page.click('#refreshData');
+  await check(9);
+  await page.close();
+  console.log('Pages live/backup OK');
 }
 
 (async()=>{
@@ -131,5 +175,6 @@ async function verify(browser, width) {
   const browser = await chromium.launch({executablePath:paths.find(p=>p && existsSync(p))});
   try {
     for (const width of [1280,390,320]) await verify(browser,width);
+    await verifyPages(browser);
   } finally { await browser.close(); }
 })().catch(error=>{console.error(error);process.exitCode=1;});

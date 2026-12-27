@@ -385,7 +385,131 @@ def archive_doc(gid, country, month, series):
             'month': month, 'step': 3600, 'updated_ts': 1, 'series': series}
 
 
+class IncrementTests(Isolated):
+    def setUp(self):
+        super().setUp()
+        self.stack.enter_context(patch.multiple(serve, GAMES=[{'id': GAME}], COUNTRIES=('cn',)))
+        self.stack.enter_context(patch.multiple(rank_list, PAGE_SIZE=2, MAX_PAGES=2))
+        self.pages = {}
+        for genre, field in [('36', 'rank_a'), ('6014', 'rank_b')]:
+            for page in (1, 2):
+                rows = [{'app_id': str(i + int(genre)), field: {'ranking': i}}
+                        for i in (page * 2 - 1, page * 2)]
+                self.pages['cn', genre, page] = {'code':10000, 'maxPage':2, 'rankInfo':rows}
+        self.pages['cn', '36', 1]['rankInfo'][0]['rank_b'] = {'ranking': 1, 'genre':'应用'}
+        self.pages['cn', '6014', 1]['rankInfo'][1]['app_id'] = GAME
+        self.fetch = self.stack.enter_context(patch.object(rank_list, '_fetch_pages',
+            side_effect=lambda keys, *_: ({k:self.pages[k] for k in keys}, '')))
+
+    def test_game_rank_uses_only_game_list_and_clears_status(self):
+        maps, err = rank_list.fetch_rank_maps()
+        self.assertFalse(err)
+        self.assertNotIn('37', maps['cn']['game'])
+        old = snapshot(90, rank=2)
+        old['countries']['cn']['games'][0]['rank_status'] = 'cached'
+        new = rank_list.apply_rank_maps(old, maps, now_ts=100)
+        self.assertNotEqual(rank_list.data_rank_sig(old), rank_list.data_rank_sig(new))
+        self.assertEqual(rank_list.pairs_from_maps(maps), rank_list.pairs_from_data(new))
+        self.assertEqual(new['need_rank'], 1)
+        self.assertNotIn('rank_status', new['devices']['iphone']['games'][0])
+        self.assertEqual(old['countries']['cn']['games'][0]['rank_status'], 'cached')
+        del maps['cn']['total']['37']
+        with self.assertRaises(ValueError):
+            rank_list.apply_rank_maps(old, maps)
+
+    def test_bad_pages_are_not_off_list(self):
+        page = self.pages['cn', '6014', 2]
+        a, b = page['rankInfo']
+        for rows in ([], [a], [b,a], [a,dict(b, app_id=GAME)], [a,dict(b,rank_b='9'*5000)]):
+            page['rankInfo'] = rows
+            self.assertIsNone(rank_list.fetch_rank_maps()[0])
+        self.pages['cn', '36', 1]['code'] = 429
+        self.fetch.reset_mock()
+        self.assertEqual(rank_list.fetch_rank_maps(), (None, 'rate limited'))
+        self.assertEqual(self.fetch.call_count, 1)
+
+    def test_increment_uses_observation_time_and_configured_host(self):
+        maps, _ = rank_list.fetch_rank_maps()
+        with patch.dict(os.environ, {'RENDER_BASE_URL':'https://fixture.invalid/'}), patch.object(
+                requests, 'get') as get, patch.object(requests, 'post') as post:
+            get.return_value.json.return_value = snapshot(120)
+            with self.assertRaises(rank_list.StaleProbe):
+                rank_list.refresh_render_data(maps, observed_at=100)
+            post.assert_not_called()
+            post.return_value.status_code = 200
+            post.return_value.json.return_value = {'ok': True}
+            new, _ = rank_list.refresh_render_data(maps, observed_at=130)
+            self.assertEqual(new['fetched_ts'], 130)
+            self.assertEqual(post.call_args.args[0], 'https://fixture.invalid/api/ingest-data')
+            self.assertFalse(post.call_args.kwargs['allow_redirects'])
+
+    def test_reject_partial_increment(self):
+        serve._apply_live_bundle(bundle(snapshot(100)))
+        data = snapshot(200)
+        data['countries']['cn']['games'][0]['appid'] = '123'
+        with self.assertRaises(ValueError):
+            serve._apply_live_rank_data(data)
+        self.assertEqual(serve.LIVE_META['fetched_ts'], 100)
+
+    def test_new_series_same_hour_and_new_day(self):
+        first = bj_ms(2026, 2, 28, 23, 50) // 1000
+        files = [('trends/' + GAME + '_cn_' + rng + '.json', {
+            'ok':True, 'game_id':GAME, 'country':'cn', 'range':rng, 'series':[], 'empty_reason':'空'})
+            for rng in ['hourly', 'week']]
+        serve._apply_live_bundle(bundle(snapshot(first), files))
+        for minute, rank in [(1,5), (5,2), (20,7)]:
+            stamp = bj_ms(2026, 3, 1, 0, minute) // 1000
+            serve._apply_live_rank_data(snapshot(stamp, rank))
+        hourly, week = [json.loads(serve.LIVE_FILES[k]) for k, _ in files]
+        self.assertEqual(hourly['series'][0]['points'], [[stamp * 1000, 7]])
+        self.assertEqual(week['series'][0]['points'], [[bj_ms(2026, 3, 1), 2]])
+        self.assertEqual((week['sdate'], week['edate']), ('2026-02-23', '2026-03-01'))
+        self.assertEqual(hourly['empty_reason'], '')
+
+    def test_increment_restart_and_failed_save(self):
+        stamp = NOW.timestamp()
+        name = 'trends/' + GAME + '_cn_week.json'
+        raw = {'ok':True, 'game_id':GAME, 'country':'cn', 'range':'week', 'series':[]}
+        serve._apply_live_bundle(bundle(snapshot(stamp), [(name, raw)]))
+        serve._apply_live_rank_data(snapshot(stamp + 30, 4))
+        with patch.object(serve, 'atomic_write_bytes', side_effect=OSError), self.assertRaises(OSError):
+            serve._apply_live_rank_data(snapshot(stamp + 60, 2))
+        self.assertEqual(serve.LIVE_META['fetched_ts'], stamp + 30)
+        saved, data = serve._extract_live_bundle(serve.LIVE_SNAPSHOT_FILE.read_bytes())
+        self.assertEqual(data['fetched_ts'], stamp + 30)
+        self.assertEqual(saved, serve.LIVE_FILES)
+        self.assertEqual(json.loads(saved[name])['series'][0]['points'][-1][1], 4)
+
+    def test_cloud_recovers_if_render_reverts(self):
+        clock = [0]
+        with patch.dict(os.environ, {'MAX_LOOP_MINUTES':'3', 'ACTIVE_PROBE_INTERVAL_SECONDS':'60',
+                                     'QUIET_PROBE_INTERVAL_SECONDS':'60'}), patch.multiple(
+                cloud, fetch_current_signature=Mock(side_effect=['same','old','old']),
+                probe_rank_signature=lambda: ('same', {}, ''), log=Mock(), now_bj=lambda: NOW), patch.multiple(
+                cloud.time, monotonic=lambda:clock[0], sleep=lambda n:clock.__setitem__(0,clock[0]+n)), patch.object(
+                rank_list, 'refresh_render_data', side_effect=rank_list.StaleProbe) as publish, patch.object(
+                cloud, 'run_cycle') as build, patch.object(refresh_once, 'LOG_PATH', self.temp/'unused'):
+            cloud.main()
+        publish.assert_called_once()
+        build.assert_not_called()
+
+
 class ArchiveTests(Isolated):
+    def test_missing_source_or_corrupt_archive_cannot_erase_index(self):
+        src = self.temp/'src'
+        src.mkdir()
+        (src/'data.json').write_bytes(rank_io.json_bytes(snapshot()))
+        out = self.temp/'arc'
+        archive_hourly.build_manifest(out)
+        index = out/'index.json'
+        before = index.read_bytes()
+        with self.assertRaises(SystemExit):
+            archive_hourly.run(str(src), out, date(2026,3,1))
+        (out/(GAME + '_cn_2026-01.json')).write_text('{bad', 'utf-8')
+        with self.assertRaises(ValueError):
+            archive_hourly.build_manifest(out)
+        self.assertEqual(index.read_bytes(), before)
+
     def test_archive_month_filter_merge_and_manifest(self):
         out = self.temp / 'arc'
         ts1 = bj_ms(2026, 1, 31, 23)

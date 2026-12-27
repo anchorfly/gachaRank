@@ -20,7 +20,6 @@ import time
 from datetime import datetime
 
 import requests
-from rank_io import has_ranks
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
@@ -82,17 +81,8 @@ def data_rank_sig(data):
     return rank_list.data_rank_sig(data)
 
 
-def ping_render():
-    """顺手保活 Render 免费实例，避免长时间无请求休眠。"""
-    base = (os.environ.get('RENDER_BASE_URL') or 'https://gacharank.onrender.com').rstrip('/')
-    try:
-        HTTP.get(base + '/api/ping?ts=%d' % int(time.time()), timeout=(3, 10))
-    except Exception:
-        pass
-
-
 def fetch_current_signature():
-    """读取 Render 当前线上快照的榜单指纹，作为本次任务的初始基准。"""
+    """读取 Render 当前线上快照的榜单指纹，防止服务重启或每日构建后仍使用进程内旧基准。"""
     base = (os.environ.get('RENDER_BASE_URL') or 'https://gacharank.onrender.com').rstrip('/')
     try:
         r = HTTP.get(base + '/live/data.json?ts=%d' % int(time.time()), timeout=(5, 20))
@@ -186,10 +176,10 @@ def main():
     cycles = 0
     pending_sig = ''
     last_full_build = None
-    last_sig = fetch_current_signature()
-    log('watch start max_minutes=%s active_probe=%ss quiet_probe=%ss window=%smin min_build=%ss max_cycles=%s base_sig=%s now=%s' % (
+    last_sig = ''
+    log('watch start max_minutes=%s active_probe=%ss quiet_probe=%ss window=%smin min_build=%ss max_cycles=%s now=%s' % (
         minutes, active_interval, quiet_interval, active_window, min_build, max_cycles,
-        (last_sig[:12] if last_sig else '-'), now_bj().strftime('%Y-%m-%d %H:%M:%S')))
+        now_bj().strftime('%Y-%m-%d %H:%M:%S')))
 
     def sleep_until_deadline(seconds):
         remain = deadline - time.monotonic()
@@ -201,7 +191,9 @@ def main():
         return probe_delay_seconds(now_bj(), active_interval, quiet_interval, active_window)
 
     while time.monotonic() < deadline and cycles < max_cycles:
-        ping_render()
+        # 每轮重新核对线上版本，仍只做一次 Render 读取。
+        last_sig = fetch_current_signature() or last_sig
+        observed_at = time.time()
         try:
             sig, maps, err = probe_rank_signature()
         except Exception as exc:
@@ -229,18 +221,22 @@ def main():
             pending_sig = sig
             log('rank data changed last=%s new=%s; settle wait' % (
                 last_sig[:12] if last_sig else '-', sig[:12]))
-            sleep_until_deadline(next_probe_wait())
+            sleep_until_deadline(min(active_interval, next_probe_wait()))
             continue
 
         log('rank data stable last=%s new=%s; update' % (
             last_sig[:12] if last_sig else '-', sig[:12]))
         pending_sig = ''
         try:
-            updated, res = rank_list.refresh_render_data(maps)
+            updated, res = rank_list.refresh_render_data(maps, observed_at=observed_at)
             last_sig = data_rank_sig(updated) or sig
             cycles += 1
             log('rank list increment ok sig=%s cycles=%s fetched_at=%s' % (
                 last_sig[:12], cycles, res.get('data_fetched_at')))
+            sleep_until_deadline(next_probe_wait())
+            continue
+        except rank_list.StaleProbe:
+            log('newer snapshot already published; skip this probe')
             sleep_until_deadline(next_probe_wait())
             continue
         except Exception as exc:
@@ -254,8 +250,9 @@ def main():
                 continue
 
         ok = run_cycle()
+        # 失败同样计入冷却，避免上传异常时反复全量请求。
+        last_full_build = time.monotonic()
         if ok:
-            last_full_build = time.monotonic()
             built_sig = read_local_snapshot_sig()
             last_sig = built_sig or sig
             cycles += 1

@@ -184,6 +184,7 @@ def _series_signature(merged, names):
 def build_manifest(out_dir):
     """扫描归档目录生成清单；返回 (manifest, changed)。"""
     out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
     keys = {}
     global_min = ''
     if out_dir.is_dir():
@@ -193,10 +194,10 @@ def build_manifest(out_dir):
                 continue
             try:
                 doc = json.loads(path.read_bytes())
-            except (OSError, ValueError):
-                continue
+            except (OSError, ValueError) as exc:
+                raise ValueError('无法读取归档 ' + path.name) from exc
             if not _valid_month_archive(doc, path.name):
-                continue
+                raise ValueError('归档格式无效 ' + path.name)
             gid, country, month = match.groups()
             key = gid + '_' + country
             info = keys.setdefault(key, {'months': [], 'min': ''})
@@ -305,14 +306,14 @@ def run(source_url, out_dir, today, workers=8):
                 changed.update(files)
             except Exception as exc:
                 failed.append((pair, str(exc)[:160]))
+    if len(missing) + len(failed) == len(pairs) or len(missing) + len(failed) > max(3, int(len(pairs) * 0.05)):
+        raise SystemExit('小时文件不完整 failed=%d missing=%d total=%d' % (len(failed), len(missing), len(pairs)))
     manifest, manifest_changed = build_manifest(out_dir)
     print('pairs=%d changed=%d manifest_changed=%s min_date=%s failed=%d missing=%d' % (
         len(pairs), len(changed), manifest_changed, manifest.get('min_date') or '-',
         len(failed), len(missing)), flush=True)
     if failed:
         print('failed sample:', failed[:5], flush=True)
-        if len(failed) > max(3, int(len(pairs) * 0.05)):
-            raise SystemExit('归档失败比例过高 %d/%d' % (len(failed), len(pairs)))
 
 
 def main():
