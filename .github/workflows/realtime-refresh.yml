@@ -1,6 +1,11 @@
 name: Realtime snapshot refresh
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/realtime-refresh.yml'
+      - 'cloud_refresh_loop.py'
   schedule:
     - cron: '0 * * * *'
   workflow_dispatch:
@@ -36,7 +41,8 @@ env:
 
 concurrency:
   group: gacharank-realtime-refresh
-  cancel-in-progress: false
+  # 只有监测配置或循环代码发布时才替换运行中的旧任务。定时和自动接续仍排队。
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   refresh:
