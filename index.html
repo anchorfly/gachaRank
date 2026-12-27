@@ -5,7 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>二次元手游畅销榜 · 七麦数据</title>
 <script>
-try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.dataset.theme='dark'; }catch(e){}
+(function(){
+  let theme;
+  try{ theme = localStorage.getItem('qimai-theme'); }catch(e){}
+  const mobileDark = matchMedia('(max-width:900px) and (prefers-color-scheme:dark), (hover:none) and (pointer:coarse) and (prefers-color-scheme:dark)').matches;
+  if (theme === 'dark' || (!theme && mobileDark)) document.documentElement.dataset.theme = 'dark';
+})();
 </script>
 <style>
 :root{
@@ -494,6 +499,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   }
   .chart{touch-action:pan-y}
   @media (max-width:900px), (hover:none) and (pointer:coarse){
+    html:not([data-theme]){color-scheme:only light}
     /* 手机浏览器强制深色时会把 SVG 描边提亮。保留空心的更新标记。 */
     #chart text.ptlab,#chart text.updlab,
     #chart circle[fill]:not([fill="none"]){stroke:none;stroke-width:0}
