@@ -494,6 +494,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   }
   .chart{touch-action:pan-y}
   @media (max-width:900px), (hover:none) and (pointer:coarse){
+    /* 手机浏览器强制深色时会把 SVG 描边提亮。保留空心的更新标记。 */
+    #chart text.ptlab,#chart text.updlab,
+    #chart circle[fill]:not([fill="none"]){stroke:none;stroke-width:0}
     html,body{scrollbar-width:none;-ms-overflow-style:none}
     html::-webkit-scrollbar,body::-webkit-scrollbar{display:none;width:0;height:0}
     .cmp-list{scrollbar-width:none;-ms-overflow-style:none}
