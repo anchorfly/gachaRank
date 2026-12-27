@@ -1,31 +1,43 @@
 # -*- coding: utf-8 -*-
-"""
-二游畅销榜 · 实时聚合服务
-------------------------------------------------
-本地 HTTP 服务：
-  GET /              实时聚合榜页面（index.html）
-  GET /api/data      实时抓取七麦数据并返回 JSON
-                      ?fresh=1 强制刷新（默认 15 秒内复用上次结果）
-
-每次打开页面，页面 JS 都会调用 /api/data，由本服务端实时向七麦
-api.qimai.cn 发起签名请求（/app/rank 畅销榜 × iPhone/iPad + /app/appinfo），
-现场聚合后返回。页面每 60 秒自动刷新一次。
-"""
-import json, os, sys, time, threading, subprocess, webbrowser, re, hashlib, hmac, io, tarfile
+"""二游畅销榜。普通请求优先读快照，过期时后台刷新。可用 --offline 仅查看本地数据。"""
+import gzip
+import http.client
+import hashlib
+import hmac
+import io
+import json
+import logging
+import os
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import webbrowser
+import zlib
+from functools import lru_cache, wraps
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone, date
 
+import requests
+from requests.adapters import HTTPAdapter
+import updates_source as UPDATES
+from rank_io import (MAX_UPLOAD, STATIC_DIR, TREND_NAME, atomic_write_bytes, atomic_write_json, has_ranks,
+                     is_timestamp, json_bytes, load_cookie, render_index)
+
 TZ8 = timezone(timedelta(hours=8))
+LOG = logging.getLogger(__name__)
+OFFLINE = '--offline' in sys.argv or os.environ.get('GACHARANK_OFFLINE') == '1'
 
 
 def now_bj():
     return datetime.now(TZ8)
 
-import requests
-from requests.adapters import HTTPAdapter
-import updates_source as UPDATES
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(BASE, 'games.json'), encoding='utf-8') as _f:
@@ -37,20 +49,6 @@ try:
         COUNTRY_APPIDS = json.load(_f)
 except Exception:
     COUNTRY_APPIDS = {}
-
-
-def _atomic_write_json(path, obj):
-    tmp = '%s.%d.%d.tmp' % (path, os.getpid(), threading.get_ident())
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(obj, f, ensure_ascii=False, separators=(',', ':'))
-    os.replace(tmp, path)
-
-
-def _atomic_write_bytes(path, data):
-    tmp = '%s.%d.%d.tmp' % (path, os.getpid(), threading.get_ident())
-    with open(tmp, 'wb') as f:
-        f.write(data)
-    os.replace(tmp, path)
 
 
 def appid_for(game_id, country):
@@ -65,13 +63,7 @@ def appid_for(game_id, country):
     return None
 
 
-def _load_cookie():
-    env_cookie = (os.environ.get('QIMAI_COOKIE') or '').strip()
-    if env_cookie:
-        return env_cookie
-    with open(os.path.join(BASE, 'cookie.txt'), encoding='utf-8') as f:
-        return f.read().strip()
-COOKIE = _load_cookie()
+COOKIE = '' if OFFLINE else load_cookie()
 UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36'
 HEADERS = {
     'Accept': 'application/json, text/plain, */*',
@@ -107,6 +99,8 @@ PUBLIC_SESSION.mount('http://', _pub_adapter)
 
 def sign(items):
     """调 Node 签名器生成带 analysis 的完整七麦 API URL 列表"""
+    if not COOKIE:
+        raise RuntimeError('未配置数据源凭据')
     inp = json.dumps(items, ensure_ascii=False)
     p = subprocess.run(
         ['node', os.path.join(BASE, 'qimai_sign.js'), BASE],
@@ -114,16 +108,26 @@ def sign(items):
         creationflags=(getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0),
     )
     if p.returncode != 0:
-        raise RuntimeError('sign fail: ' + (p.stderr or '')[:400])
-    return json.loads(p.stdout)['urls']
+        raise RuntimeError('数据源请求准备失败，请检查 Node.js 和本地配置')
+    urls = json.loads(p.stdout)['urls']
+    if not isinstance(urls, list) or len(urls) != len(items):
+        raise RuntimeError('数据源请求数量不符')
+    return urls
 
 
 def http_get_json(url, timeout=None):
     try:
-        r = SESSION.get(url, timeout=timeout or REQ_TIMEOUT)
-        return r.json()
-    except Exception as e:
-        return {'code': -1, 'msg': str(e)[:120]}
+        r = SESSION.get(url, timeout=timeout or REQ_TIMEOUT, allow_redirects=False)
+        if r.status_code == 429:
+            return {'code': 429, 'msg': 'rate limited'}
+        if r.status_code != 200:
+            return {'code': -1, 'msg': 'HTTP %s' % r.status_code}
+        data = r.json()
+        if isinstance(data, dict):
+            return data
+    except (requests.RequestException, ValueError):
+        pass
+    return {'code': -1, 'msg': '数据源无响应或返回格式错误'}
 
 
 def parse_rank(resp):
@@ -131,9 +135,11 @@ def parse_rank(resp):
     if not isinstance(resp, dict) or resp.get('code') != 10000:
         return None, None
     rt = resp.get('realTimeRank') or []
-    if len(rt) < 2 or not isinstance(rt[0], list):
+    if not isinstance(rt, list) or len(rt) < 2 or not isinstance(rt[0], list) or len(rt[0]) < 2:
         return None, None
     cols = rt[0][1:]
+    if not all(isinstance(col, str) for col in cols):
+        return None, None
     row = None
     for r in rt[1:]:
         if isinstance(r, list) and r and r[0] == '畅销':
@@ -151,7 +157,7 @@ def parse_appinfo(resp):
     if not isinstance(resp, dict) or resp.get('code') != 10000:
         return None
     ai = resp.get('appInfo') or {}
-    if not ai:
+    if not isinstance(ai, dict) or not ai:
         return None
     snap = ''
     art = ai.get('appRealTimeRanks') or {}
@@ -163,12 +169,12 @@ def parse_appinfo(resp):
         'appname': ai.get('appname') or '',
         'publisher': ai.get('publisher') or '',
         'subtitle': ai.get('subtitle') or '',
-        'genre': (ai.get('genre') or {}).get('name') or '',
+        'genre': (ai['genre'].get('name') or '') if isinstance(ai.get('genre'), dict) else '',
         'version': ai.get('version') or '',
         'release': ai.get('releaseTime') or '',
         'url': ai.get('appstore_url') or '',
         'icon': ai.get('icon') or '',
-        'snap': snap,
+        'snap': str(snap),
     }
 
 
@@ -180,45 +186,47 @@ class Store:
         self.meta_ts = 0
         self.snapshot = ''
         self.refreshing = False
+        self.retry_after = 0
+        self.failures = 0
+        self.error = ''
         self._done = threading.Event()
         self._done.set()
-        valid_ids = {g['id'] for g in GAMES}
+        valid_ids = set(PRIMARY_COUNTRY)
         try:
             with open(META_CACHE_FILE, encoding='utf-8') as f:
                 raw = json.load(f)
             cache_meta = raw.get('meta') if isinstance(raw, dict) else None
             if isinstance(cache_meta, dict):
                 self.meta = {k: v for k, v in cache_meta.items() if k in valid_ids and isinstance(v, dict)}
-                self.meta_ts = float(raw.get('ts') or 0)
+                self.meta_ts = raw['ts'] if is_timestamp(raw.get('ts')) else 0
         except Exception:
             pass
-        # 上一次成功抓取的完整快照：服务重启后也能第一秒返回数据
-        try:
-            with open(DATA_CACHE_FILE, encoding='utf-8') as f:
-                raw = json.load(f)
-            if isinstance(raw, dict) and raw.get('ok') and isinstance(raw.get('devices'), dict):
-                games = (raw['devices'].get('iphone') or {}).get('games') or []
-                if games:
+        # 无本地缓存时仍能从静态发布目录启动。保留原抓取时间。
+        for path in (Path(DATA_CACHE_FILE), STATIC_DIR / 'data.json'):
+            try:
+                raw = json.loads(path.read_bytes())
+                if (has_ranks(raw) and is_timestamp(raw.get('fetched_ts'))
+                        and (self.data is None or raw['fetched_ts'] > self.data['fetched_ts'])):
                     self.data = raw
                     self.snapshot = raw.get('snapshot') or ''
-        except Exception:
-            pass
+            except (OSError, ValueError):
+                continue
 
     def save_meta(self):
         try:
-            _atomic_write_json(META_CACHE_FILE, {'ts': self.meta_ts, 'meta': self.meta})
-        except Exception:
-            pass
+            atomic_write_json(META_CACHE_FILE, {'ts': self.meta_ts, 'meta': self.meta})
+        except (OSError, ValueError) as exc:
+            LOG.warning('无法保存应用信息 (%s)', type(exc).__name__)
 
     def save_data(self, data):
         try:
-            _atomic_write_json(DATA_CACHE_FILE, data)
-        except Exception:
-            pass
+            atomic_write_json(DATA_CACHE_FILE, data)
+        except (OSError, ValueError) as exc:
+            LOG.warning('无法保存榜单缓存 (%s)', type(exc).__name__)
 
     # ---------- 实时抓取 ----------
-    def refresh(self):
-        t0 = time.time()
+    def refresh(self, *, update_dates=True):
+        t0 = time.monotonic()
         now = time.time()
         with self.lock:
             cur_meta = dict(self.meta)
@@ -252,21 +260,12 @@ class Store:
 
             # 失败的并发快速补抓一轮（短超时；仍失败则沿用上次数据）
             bad = [k for k, v in results.items() if not isinstance(v, dict) or v.get('code') != 10000]
-            if bad and time.time() - t0 < 3.5:
-                retry_items = []
-                retry_keys = []
-                for kind, aid in bad:
-                    if kind == 'info':
-                        mcountry = PRIMARY_COUNTRY.get(str(aid), 'cn')
-                        retry_items.append({'path': '/app/appinfo', 'params': {'appid': appid_for(aid, mcountry) or aid, 'country': mcountry}})
-                        retry_keys.append((kind, aid))
-                    else:
-                        _, country, dev = kind.split(':', 2)
-                        rid = appid_for(aid, country)
-                        if not rid:
-                            continue
-                        retry_items.append({'path': '/app/rank', 'params': {'appid': rid, 'country': country, 'device': dev}})
-                        retry_keys.append((kind, aid))
+            limited = any(isinstance(v, dict) and (v.get('code') == 429 or '账号异常' in str(v.get('msg'))
+                          or '半小时后重试' in str(v.get('msg'))) for v in results.values())
+            if bad and not limited and time.monotonic() - t0 < 3.5:
+                requests_by_key = dict(zip(keys, items))
+                retry_keys = bad
+                retry_items = [requests_by_key[k] for k in retry_keys]
                 if retry_items:
                     try:
                         retry_urls = sign(retry_items)
@@ -302,15 +301,10 @@ class Store:
                 meta = cur_meta
         else:
             meta = cur_meta
-        try:
+        if update_dates:
             UPDATES.ensure_updates(GAMES)
-        except Exception:
-            pass
 
-        snap = ''
-        for m in meta.values():
-            if m.get('snap') and m['snap'] > snap:
-                snap = m['snap']
+        snap = max((str(m.get('snap') or '') for m in meta.values()), default='')
         if snap:
             self.snapshot = snap
 
@@ -335,6 +329,7 @@ class Store:
                 upd = UPDATES.get_update(aid, country) or {}
                 rid = appid_for(aid, country) or ''
                 cols, vals = None, None
+                rank_status = ''
                 for dev in DEVICES:
                     if not rid:
                         cols, vals = [], []
@@ -345,11 +340,13 @@ class Store:
                         ok_count += 1
                     else:
                         prev = prev_map.get((country, str(aid)))
-                        if prev and rid and prev.get('cols'):
+                        if prev and prev.get('appid') == rid and prev.get('cols'):
                             cols = prev.get('cols')
                             vals = prev.get('rank')
+                            rank_status = 'cached'
                         else:
                             cols, vals = [], []
+                            rank_status = 'unavailable'
                 arr.append({
                     'id': aid,
                     'appid': rid,
@@ -361,10 +358,11 @@ class Store:
                     'version': m.get('version') or '',
                     'update_date': upd.get('latest') or m.get('version') or '',
                     'release': m.get('release') or '',
-                    'url': m.get('url') or ('https://apps.apple.com/cn/app/id' + aid),
+                    'url': ('https://apps.apple.com/%s/app/id%s' % (country, rid)) if rid else '',
                     'icon': m.get('icon') or '',
                     'cols': cols,
                     'rank': vals,
+                    **({'rank_status': rank_status} if rank_status else {}),
                 })
             countries[country] = {'games': arr}
         devices = {'iphone': {'games': countries['cn']['games']}}
@@ -374,7 +372,7 @@ class Store:
             'ok': True,
             'fetched_at': datetime.fromtimestamp(finished, TZ8).strftime('%Y-%m-%d %H:%M:%S'),
             'fetched_ts': finished,
-            'duration_ms': int((finished - t0) * 1000),
+            'duration_ms': int((time.monotonic() - t0) * 1000),
             'snapshot': self.snapshot,
             'total': len(GAMES),
             'ok_rank': ok_count,
@@ -387,110 +385,86 @@ class Store:
         return data
 
     # ---------- 快照读取与后台预热 ----------
-    def _claim_refresh(self):
+    def _claim_refresh(self, previous):
         with self.lock:
-            if self.refreshing:
+            if self.refreshing or previous is not self.data or time.monotonic() < self.retry_after:
                 return False
             self.refreshing = True
-            self._done.clear()
+            # 每轮独立的事件，避免上一轮的通知唤醒下一轮的等待者。
+            self._done = threading.Event()
             return True
 
-    def _finish_refresh(self):
+    def _finish_refresh(self, error=''):
         with self.lock:
             self.refreshing = False
-        self._done.set()
+            self.error = error
+            self.failures = min(self.failures + 1, 6) if error else 0
+            self.retry_after = time.monotonic() + min(120, 3 * 2 ** (self.failures - 1)) if error else 0
+            self._done.set()
 
-    def _bg_refresh(self):
+    def _refresh_once(self):
+        error = ''
         try:
             newdata = self.refresh()
-            if newdata.get('need_rank', 0) > 0 and newdata.get('ok_rank', 0) == 0:
-                return
+            if not newdata.get('ok_rank') or not has_ranks(newdata):
+                error = '本次没有取得有效排名'
+                return False
             with self.lock:
                 self.data = newdata
             self.save_data(newdata)
-        except Exception:
-            pass
+            return True
+        except Exception as exc:
+            LOG.warning('刷新榜单失败 (%s)', type(exc).__name__)
+            error = '暂时无法刷新榜单'
+            return False
         finally:
-            self._finish_refresh()
+            self._finish_refresh(error)
 
     def kick_refresh(self):
-        if self._claim_refresh():
-            threading.Thread(target=self._bg_refresh, daemon=True).start()
-            return True
-        return False
+        if not COOKIE or not self._claim_refresh(self.data):
+            return False
+        try:
+            threading.Thread(target=self._refresh_once, daemon=True).start()
+        except RuntimeError:
+            self._finish_refresh('无法启动刷新任务')
+            return False
+        return True
 
-    def _pack(self, data, cached, age_ms, refreshing):
-        out = dict(data)
-        out['cached'] = bool(cached)
-        out['age_ms'] = max(0, int(age_ms))
-        out['refreshing'] = bool(refreshing)
+    def _result(self, cached=True):
+        with self.lock:
+            data, refreshing, error = self.data, self.refreshing, self.error
+        if not data:
+            return {'ok': False, 'error': error or ('刷新超时，请稍后重试' if refreshing else '暂无可用快照')}
+        age = max(0, int((time.time() - data['fetched_ts']) * 1000))
+        out = dict(data, cached=cached, age_ms=age, refreshing=refreshing)
+        if OFFLINE:
+            out['offline'] = True
+        if error or OFFLINE or not COOKIE:
+            out.update(stale=True, error=error or '当前使用本地快照')
         return out
 
     def get(self, force=False):
-        """普通请求永远立即返回内存/磁盘快照，绝不等实时抓取；
-        快照太旧时只触发后台线程更新，下一次请求即拿到新快照。
-        仅无任何快照的首启或用户手动 fresh=1 重试才同步等待抓取完成。"""
-        now = time.time()
+        """有快照则立即返回，首启或手动刷新时共享同一轮抓取。"""
         with self.lock:
-            data = self.data
-            refreshing = self.refreshing
-        age = (now - data['fetched_ts']) if data is not None else None
-
-        if data is not None and not force:
-            if age >= CACHE_TTL and not refreshing:
-                self.kick_refresh()
+            data, refreshing, done = self.data, self.refreshing, self._done
+        if not COOKIE:
+            return self._result()
+        if data is not None:
+            age = time.time() - data['fetched_ts']
+            if not force:
+                if age >= CACHE_TTL and not refreshing:
+                    self.kick_refresh()
+                return self._result()
+            if age < MIN_FORCE_INTERVAL:
+                return self._result()
+        if not refreshing:
+            if self._claim_refresh(data):
+                refreshed = self._refresh_once()
+                return self._result(cached=not refreshed)
             with self.lock:
-                data = self.data
-                refreshing = self.refreshing
-            return self._pack(data, True, (time.time() - data['fetched_ts']) * 1000, refreshing)
-
-        if data is not None and force and age < MIN_FORCE_INTERVAL:
-            return self._pack(data, True, age * 1000, refreshing)
-
-        # 需要真正同步刷新：没有任何缓存的首启，或用户手动强制刷新
-        if refreshing:
-            self._done.wait(timeout=10)
-            with self.lock:
-                data = self.data
-                refreshing = self.refreshing
-            if data is None:
-                return {'ok': False, 'error': '数据刷新超时，请稍后重试'}
-            return self._pack(data, True, (time.time() - data['fetched_ts']) * 1000, refreshing)
-
-        if not self._claim_refresh():
-            self._done.wait(timeout=10)
-            with self.lock:
-                data = self.data
-            if data is None:
-                return {'ok': False, 'error': '数据刷新超时，请稍后重试'}
-            return self._pack(data, True, (time.time() - data['fetched_ts']) * 1000, False)
-
-        try:
-            newdata = self.refresh()
-            if newdata.get('need_rank', 0) > 0 and newdata.get('ok_rank', 0) == 0:
-                with self.lock:
-                    old = self.data
-                if old is not None:
-                    out = self._pack(old, True, (time.time() - old['fetched_ts']) * 1000, False)
-                    out['stale'] = True
-                    out['error'] = '抓取失败（全部榜单请求异常），已保留上次数据'
-                    return out
-                return self._pack(newdata, False, 0, False)
-            with self.lock:
-                self.data = newdata
-            self.save_data(newdata)
-            return self._pack(newdata, False, 0, False)
-        except Exception as e:
-            with self.lock:
-                data = self.data
-            if data is not None:
-                out = self._pack(data, True, (time.time() - data['fetched_ts']) * 1000, False)
-                out['stale'] = True
-                out['error'] = str(e)[:300]
-                return out
-            return {'ok': False, 'error': str(e)[:500]}
-        finally:
-            self._finish_refresh()
+                done = self._done
+        done.wait(timeout=10)
+        return self._result()
 
 
 def warm_loop(store):
@@ -514,80 +488,102 @@ STORE = Store()
 STATIC_DATA_BASE = (os.environ.get('STATIC_DATA_BASE') or 'https://anchorfly.github.io/gachaRank/').strip()
 if not STATIC_DATA_BASE.endswith('/'):
     STATIC_DATA_BASE += '/'
-_INDEX_CACHE = None
 
 
+@lru_cache(maxsize=1)
 def public_index_html():
-    global _INDEX_CACHE
-    if _INDEX_CACHE is not None:
-        return _INDEX_CACHE
-    with open(os.path.join(BASE, 'index.html'), encoding='utf-8') as f:
-        html = f.read()
-    _INDEX_CACHE = html
-    return html
+    return render_index().encode('utf-8')
 
 
 # ---------------- 云端实时快照（由 GitHub Actions / 本地刷新进程上传） ----------------
 LIVE_FILES = {}
 LIVE_META = {'ts': 0, 'data_fetched_at': '', 'count': 0}
 LIVE_LOCK = threading.Lock()
-_LIVE_API_CACHE = {'live_ts': -1, 'fetched_at': 0.0, 'data': None, 'bytes': None, 'source': ''}
-_LIVE_API_LOCK = threading.Lock()
+_LIVE_API_CACHE = {}
+_STATIC_API_CACHE = {}
+_STATIC_LOCK = threading.Lock()
 STATIC_DATA_FALLBACK_TTL = 15
 INGEST_KEY = hashlib.sha256(COOKIE.encode('utf-8')).hexdigest() if COOKIE else ''
-LIVE_SNAPSHOT_FILE = os.path.join('/tmp', 'gacharank_live_snapshot.tar.gz')
+LIVE_SNAPSHOT_FILE = os.path.join(tempfile.gettempdir(), 'gacharank_live_snapshot.tar.gz')
+MAX_UNPACKED = 48 * 1024 * 1024
+
+
+def _valid_trend(data, name):
+    match = TREND_NAME.fullmatch(name)
+    if (not match or not isinstance(data, dict) or data.get('ok') is not True
+            or not isinstance(data.get('series'), list)
+            or (str(data.get('game_id')), data.get('country'), data.get('range')) != match.groups()):
+        return False
+    for series in data['series']:
+        if not isinstance(series, dict) or not isinstance(series.get('points'), list):
+            return False
+        for point in series['points']:
+            if (not isinstance(point, list) or len(point) != 2 or type(point[0]) is not int
+                    or not 0 < point[0] < 253402214400000
+                    or (point[1] is not None and (type(point[1]) is not int or point[1] < 1))):
+                return False
+    return True
 
 
 def _extract_live_bundle(body):
+    # 先限制整个解压流，连同跳过的成员和 tar 元数据一起计入限额。
+    with gzip.GzipFile(fileobj=io.BytesIO(body)) as stream:
+        raw = stream.read(MAX_UNPACKED + 1)
+    if len(raw) > MAX_UNPACKED:
+        raise ValueError('snapshot too large')
     files = {}
-    total = 0
-    with tarfile.open(fileobj=io.BytesIO(body), mode='r:gz') as tf:
-        for m in tf.getmembers():
-            if not m.isfile() or m.size > 8 * 1024 * 1024:
+    with tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as tf:
+        for i, member in enumerate(tf):
+            if i >= 2000 or member.size > 8 * 1024 * 1024 or member.size < 0 or member.sparse is not None:
+                raise ValueError('invalid snapshot size')
+            if not member.isfile():
                 continue
-            name = m.name
+            name = member.name
             while name.startswith('./'):
                 name = name[2:]
-            if name != 'data.json' and not re.match(r'^trends/[0-9A-Za-z_\-]+\.json$', name):
+            if name != 'data.json' and not (name.startswith('trends/') and TREND_NAME.fullmatch(name[7:])):
                 continue
-            total += m.size
-            if total > 40 * 1024 * 1024:
-                raise ValueError('snapshot too large')
-            f = tf.extractfile(m)
-            if f is None:
-                continue
-            files[name] = f.read()
+            if name in files:
+                raise ValueError('duplicate file')
+            with tf.extractfile(member) as f:
+                files[name] = f.read()
+            if name != 'data.json' and not _valid_trend(json.loads(files[name]), name[7:]):
+                raise ValueError('invalid trend')
     if 'data.json' not in files:
         raise ValueError('missing data.json')
-    parsed = json.loads(files['data.json'].decode('utf-8'))
-    if not isinstance(parsed, dict) or not parsed.get('ok'):
+    data = json.loads(files['data.json'])
+    if not has_ranks(data) or not is_timestamp(data.get('fetched_ts')):
         raise ValueError('invalid data.json')
-    fetched_at = parsed.get('fetched_at') or ''
-    return files, fetched_at
+    return files, data
 
 
 def _apply_live_bundle(body, persist=True):
-    files, fetched_at = _extract_live_bundle(body)
-    now = time.time()
+    if not body or len(body) > MAX_UPLOAD:
+        raise ValueError('invalid upload size')
+    files, data = _extract_live_bundle(body)
+    packed = dict(data, cached=True, source='live_snapshot')
+    encoded = json_bytes(packed)
     with LIVE_LOCK:
+        if data['fetched_ts'] < LIVE_META.get('fetched_ts', 0):
+            raise ValueError('拒绝覆盖较新的快照')
+        if persist:
+            # 文件和内存按相同顺序提交，防止并发上传导致重启后回退。
+            atomic_write_bytes(LIVE_SNAPSHOT_FILE, body)
         LIVE_FILES.clear()
         LIVE_FILES.update(files)
-        LIVE_META.update({'ts': now, 'data_fetched_at': fetched_at, 'count': len(files)})
-    with _LIVE_API_LOCK:
-        _LIVE_API_CACHE['live_ts'] = -1
-    if persist:
-        try:
-            _atomic_write_bytes(LIVE_SNAPSHOT_FILE, body)
-        except Exception:
-            pass
+        LIVE_META.update(ts=time.time(), data_fetched_at=data.get('fetched_at', ''),
+                         count=len(files), fetched_ts=data['fetched_ts'])
+        _LIVE_API_CACHE.update(data=packed, body=encoded)
+        return dict(LIVE_META)
 
 
-try:
-    if os.environ.get('PORT') and os.path.exists(LIVE_SNAPSHOT_FILE):
+if os.environ.get('PORT') and not OFFLINE and os.path.isfile(LIVE_SNAPSHOT_FILE):
+    try:
         with open(LIVE_SNAPSHOT_FILE, 'rb') as _f:
-            _apply_live_bundle(_f.read(), persist=False)
-except Exception:
-    pass
+            _apply_live_bundle(_f.read(MAX_UPLOAD + 1), persist=False)
+    except Exception as exc:
+        LOG.warning('无法加载已存快照 (%s)', type(exc).__name__)
+
 
 # ---------------- 收入预估（流水折线图） ----------------
 REV_TTL = 300
@@ -616,8 +612,8 @@ def fetch_revenue(appid, platform, days, fresh=False):
         }
         url = sign([{'path': '/pred/revenue', 'params': params}])[0]
         j = http_get_json(url)
-    except Exception as e:
-        return {'ok': False, 'error': str(e)[:300]}
+    except Exception:
+        return {'ok': False, 'error': '暂时无法获取数据，请稍后重试'}
     if not isinstance(j, dict) or j.get('code') != 10000:
         msg = (j or {}).get('msg') if isinstance(j, dict) else ''
         return {'ok': False, 'error': msg or '七麦收入预估接口返回异常'}
@@ -673,7 +669,8 @@ TREND_LOCK = threading.Lock()
 PRE_TREND_TTL = 60
 PRE_TREND_CACHE = {}
 PRE_TREND_LOCK = threading.Lock()
-TREND_RANGES = ('week', 'month', '3m', 'year')
+TREND_DAYS_AGO = {'week': 6, 'month': 29, '3m': 91, 'year': 364}
+TREND_RANGES = tuple(TREND_DAYS_AGO)
 VERSION_TTL = 6 * 3600
 VERSION_LOCK = threading.Lock()
 _VERSION_SAVE_LOCK = threading.Lock()
@@ -691,21 +688,27 @@ def save_versions_cache():
         with VERSION_LOCK:
             snap = dict(VERSION_CACHE)
         try:
-            _atomic_write_json(VERSION_CACHE_FILE, snap)
+            atomic_write_json(VERSION_CACHE_FILE, snap)
         except Exception:
             pass
 
 
 def parse_cn_date(s):
     """把 2026年12月15日 解析为 2026-12-15"""
-    s = (s or '').strip()
+    s = str(s or '').strip()
     try:
         y, rest = s.split('年', 1)
         m, rest = rest.split('月', 1)
         d = rest.replace('日', '').strip()
-        return '%04d-%02d-%02d' % (int(y), int(m), int(d))
+        return date(int(y), int(m), int(d)).isoformat()
     except Exception:
         return ''
+
+
+def version_is_current(entry, now):
+    return (isinstance(entry, dict) and is_timestamp(entry.get('ts'))
+            and 0 <= now - entry['ts'] < VERSION_TTL
+            and isinstance(entry.get('data'), list))
 
 
 def fetch_versions(appid, pre_url=None, save=True):
@@ -713,7 +716,7 @@ def fetch_versions(appid, pre_url=None, save=True):
     now = time.time()
     with VERSION_LOCK:
         c = VERSION_CACHE.get(appid)
-        if c and now - c['ts'] < VERSION_TTL:
+        if version_is_current(c, now):
             return c['data']
     try:
         country = PRIMARY_COUNTRY.get(str(appid), 'cn')
@@ -751,11 +754,13 @@ def _rank_val(v):
     if isinstance(v, bool) or v is None:
         return None
     if isinstance(v, (int, float)):
+        if isinstance(v, float) and not v.is_integer():
+            return None
         iv = int(v)
         return iv if iv > 0 else None
     if isinstance(v, str):
         s = v.strip().lstrip('#')
-        if s.isdigit():
+        if len(s) <= 10 and s.isascii() and s.isdigit():
             iv = int(s)
             return iv if iv > 0 else None
     return None
@@ -764,6 +769,14 @@ def _rank_val(v):
 TODAY_HIGH_CACHE = {}
 TODAY_HIGH_LOCK = threading.Lock()
 TODAY_HIGH_TTL = 600
+
+
+def _save_today_high(key, data, ttl):
+    with TODAY_HIGH_LOCK:
+        TODAY_HIGH_CACHE[key] = {'ts': time.time(), 'data': data, 'ttl': ttl}
+        if len(TODAY_HIGH_CACHE) > 512:
+            for old_key in list(TODAY_HIGH_CACHE)[:-384]:
+                TODAY_HIGH_CACHE.pop(old_key, None)
 
 
 def today_high_request_params(game_id, country='cn'):
@@ -781,22 +794,29 @@ def today_high_request_params(game_id, country='cn'):
     }
 
 
+def _rank_rows(table):
+    # 兼容空行，跳过异常毫秒时间戳。所有图表共用北京时间分桶。
+    if not isinstance(table, list):
+        return
+    for row in table:
+        ts = row.get('date') if isinstance(row, dict) else None
+        if type(ts) in (int, float) and 0 < ts < 253402214400000:
+            ms = int(ts)
+            yield ms, datetime.fromtimestamp(ms / 1000, TZ8).date().isoformat(), row
+
+
 def parse_today_high(j):
     """解析小时级响应，返回当天（北京时间）各条曲线的最小名次，即当日最高排名。"""
     if not isinstance(j, dict) or j.get('code') != 10000:
         return {}
     d = j.get('data') or {}
-    header = d.get('table_header') or {}
-    gids = [str(k) for k in header.keys()]
-    today_s = now_bj().strftime('%Y-%m-%d')
+    if not isinstance(d, dict):
+        return {}
+    gids = [gid for gid, _ in _parse_rank_order(d)]
+    today_s = now_bj().date().isoformat()
     out = {}
-    for row in (d.get('table') or []):
-        if not isinstance(row, dict):
-            continue
-        ts = row.get('date')
-        if not isinstance(ts, (int, float)):
-            continue
-        if datetime.fromtimestamp(ts / 1000.0, TZ8).strftime('%Y-%m-%d') != today_s:
+    for _, ds, row in _rank_rows(d.get('table')):
+        if ds != today_s:
             continue
         for gid in gids:
             v = _rank_val(row.get(gid))
@@ -825,7 +845,7 @@ def _build_hourly_payload_from_map(gid_en, appid, country, order, by_ts, step):
     out = {
         'ok': True, 'appid': appid or '', 'game_id': str(gid_en), 'country': country,
         'range': 'hourly', 'fetched_at': now_bj().strftime('%Y-%m-%d %H:%M:%S'),
-        'step': int(step or 3600), 'series': series,
+        'step': step if type(step) is int and step > 0 else 3600, 'series': series,
         'empty_reason': '' if series else '暂无小时排名数据',
     }
     if ts_list:
@@ -838,13 +858,7 @@ def build_hourly_payload(gid_en, appid, country, order, table, step):
     """把 /app/rankMore 的 day=0 小时表整理成多日小时级静态数据。
     只保留至少有一条曲线有效的时刻，避免海外地区历史空行把文件撑大。"""
     by_ts = {}
-    for row in (table or []):
-        if not isinstance(row, dict):
-            continue
-        ts = row.get('date')
-        if not isinstance(ts, (int, float)):
-            continue
-        ts = int(ts)
+    for ts, _, row in _rank_rows(table):
         vals = {}
         any_valid = False
         for gid, _ in order:
@@ -871,8 +885,8 @@ def fetch_hourly_window_payload(game_id, country='cn', days=6, pre_url=None):
     try:
         url = pre_url or sign([{'path': '/app/rankMore', 'params': params}])[0]
         j = http_get_json(url, timeout=(4, 12))
-    except Exception as e:
-        return {'ok': False, 'error': str(e)[:300]}
+    except Exception:
+        return {'ok': False, 'error': '暂时无法获取数据，请稍后重试'}
     if not isinstance(j, dict):
         return {'ok': False, 'error': '七麦小时级接口无响应'}
     if j.get('code') != 10000:
@@ -880,11 +894,12 @@ def fetch_hourly_window_payload(game_id, country='cn', days=6, pre_url=None):
         if j.get('code') == 20000:
             today_s = now_bj().strftime('%Y-%m-%d')
             key = '%s|%s|%s' % (appid, country, today_s)
-            with TODAY_HIGH_LOCK:
-                TODAY_HIGH_CACHE[key] = {'ts': time.time(), 'data': {}, 'ttl': 120}
+            _save_today_high(key, {}, 120)
             return build_hourly_payload(gid_en, appid, country, [], [], 3600)
         return {'ok': False, 'error': msg or '七麦小时级接口返回异常'}
     d = j.get('data') or {}
+    if not isinstance(d, dict) or not isinstance(d.get('table', []), list):
+        return {'ok': False, 'error': '排名数据格式无效'}
     order = _parse_rank_order(d)
     step = d.get('step') or 3600
     table = d.get('table') or []
@@ -893,8 +908,7 @@ def fetch_hourly_window_payload(game_id, country='cn', days=6, pre_url=None):
     today_s = now_bj().strftime('%Y-%m-%d')
     key = '%s|%s|%s' % (appid, country, today_s)
     th = parse_today_high(j)
-    with TODAY_HIGH_LOCK:
-        TODAY_HIGH_CACHE[key] = {'ts': time.time(), 'data': th, 'ttl': 1800 if th else 120}
+    _save_today_high(key, th, 1800 if th else 120)
     return payload
 
 
@@ -921,8 +935,7 @@ def fetch_today_high(game_id, country='cn', pre_url=None, fresh=False):
         data = parse_today_high(j)
     except Exception:
         data = {}
-    with TODAY_HIGH_LOCK:
-        TODAY_HIGH_CACHE[key] = {'ts': time.time(), 'data': data, 'ttl': TODAY_HIGH_TTL if data else 60}
+    _save_today_high(key, data, TODAY_HIGH_TTL if data else 60)
     return dict(data)
 
 
@@ -935,11 +948,8 @@ def trend_request_params(game_id, rng='week', country='cn'):
     if not appid:
         return None
     today = now_bj().date()
-    if country == 'cn':
-        day_flag, echart = '0', None
-    else:
-        day_flag, echart = '1', '1'
-    days_ago = {'week': 6, 'month': 29, '3m': 91, 'year': 364}[rng]
+    day_flag = '0' if country == 'cn' else '1'
+    days_ago = TREND_DAYS_AGO[rng]
     sdate = today - timedelta(days=days_ago)
     edate = today
     params = {
@@ -947,8 +957,8 @@ def trend_request_params(game_id, rng='week', country='cn'):
         'day': day_flag, 'appRankShow': '1', 'subclass': 'all', 'simple': '1',
         'sdate': sdate.strftime('%Y-%m-%d'), 'edate': edate.strftime('%Y-%m-%d'),
     }
-    if echart is not None:
-        params['rankEchartType'] = echart
+    if country != 'cn':
+        params['rankEchartType'] = '1'
     return params
 
 
@@ -960,17 +970,21 @@ HOURLY_CACHE_ENABLED = True
 
 
 def _parse_rank_order(d):
-    header = d.get('table_header') or {}
+    if not isinstance(d, dict):
+        return []
+    header = d.get('table_header') if isinstance(d.get('table_header'), dict) else {}
     order = []
     seen = set()
     for it in (d.get('list') or []):
+        if not isinstance(it, dict):
+            continue
         gid = str(it.get('genre_id') or '')
         if not gid or gid in seen:
             continue
         seen.add(gid)
         order.append((gid, header.get(gid) or it.get('name') or gid))
-    if not order:
-        for gid, name in header.items():
+    for gid, name in header.items():
+        if str(gid) not in seen:
             order.append((str(gid), name))
     return order
 
@@ -1000,38 +1014,11 @@ def _store_day_payload(appid, gid_en, country, date_s, order, rows_by_ts, step, 
     now = time.time()
     with DAY_LOCK:
         DAY_CACHE[key] = {'ts': ts_now or now, 'data': out}
-        if len(DAY_CACHE) > 3000:
-            cutoff = now - 2 * 86400
-            for k in [k for k, v in DAY_CACHE.items() if v.get('ts', 0) < cutoff]:
-                DAY_CACHE.pop(k, None)
         if len(DAY_CACHE) > 3500:
-            ordered = sorted(DAY_CACHE.items(), key=lambda kv: kv[1].get('ts', 0))
-            for k, _ in ordered[:len(DAY_CACHE) - 3000]:
+            ordered = sorted(DAY_CACHE, key=lambda k: DAY_CACHE[k]['ts'])
+            for k in ordered[:-3000]:
                 DAY_CACHE.pop(k, None)
     return out
-
-
-def _store_hourly_days_from_table(gid_en, appid, country, order, table, step, ts_now=None):
-    if not HOURLY_CACHE_ENABLED or not order:
-        return
-    gids = [g for g, _ in order]
-    valid_dates = set()
-    by_date = {}
-    for row in (table or []):
-        if not isinstance(row, dict):
-            continue
-        ts = row.get('date')
-        if not isinstance(ts, (int, float)):
-            continue
-        ds = datetime.fromtimestamp(ts / 1000.0, TZ8).strftime('%Y-%m-%d')
-        by_date.setdefault(ds, {})[int(ts)] = row
-        if ds not in valid_dates and any(_rank_val(row.get(g)) is not None for g in gids):
-            valid_dates.add(ds)
-    for ds, rows_by_ts in by_date.items():
-        # 七麦小时级历史只保留最近约 3 个月，更早日期整段都是空值，不能当作“该日无数据”写进按天缓存
-        if ds not in valid_dates:
-            continue
-        _store_day_payload(appid, gid_en, country, ds, order, rows_by_ts, step, ts_now=ts_now)
 
 
 def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None, daily_pre_url=None, include_hourly=False):
@@ -1047,11 +1034,8 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None, da
     gid_cn = str(game_id)
     appid = appid_for(gid_cn, country)
     today = now_bj().date()
-    if country == 'cn':
-        day_flag, echart = '0', None
-    else:
-        day_flag, echart = '1', '1'
-    days_ago = {'week': 6, 'month': 29, '3m': 91, 'year': 364}[rng]
+    day_flag = '0' if country == 'cn' else '1'
+    days_ago = TREND_DAYS_AGO[rng]
     sdate = today - timedelta(days=days_ago)
     edate = today
     upd_info = UPDATES.get_update(gid_cn, country) or {}
@@ -1065,9 +1049,9 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None, da
     }
     if not appid:
         return dict(base_out, series=[], empty_reason='暂无排名趋势数据')
-    key = '%s|%s|%s|%s' % (appid, country, rng, edate)
+    key = '%s|%s|%s|%s|%s' % (gid_cn, appid, country, rng, edate)
     now = time.time()
-    if not fresh:
+    if not fresh and not include_hourly:
         with TREND_LOCK:
             c = TREND_CACHE.get(key)
             if c and now - c['ts'] < TREND_TTL:
@@ -1081,25 +1065,30 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None, da
     try:
         url = pre_url or sign([{'path': '/app/rankMore', 'params': params}])[0]
         j = http_get_json(url, timeout=(4, 12))
-    except Exception as e:
-        return {'ok': False, 'error': str(e)[:300]}
+    except Exception:
+        return {'ok': False, 'error': '暂时无法获取数据，请稍后重试'}
     base_out['duration_ms'] = int((time.time() - t0) * 1000)
     if not isinstance(j, dict):
         return {'ok': False, 'error': '七麦排名趋势接口无响应'}
+    if j.get('code') == 20000 and country == 'cn' and rng == 'year':
+        # 小时历史可能已过期，仍需读取日表。
+        j = {'code': 10000, 'data': {}}
     if j.get('code') != 10000:
         msg = j.get('msg') or ''
         if j.get('code') == 20000:
             # 未获取到排行数据：游戏没进畅销榜，按空数据正常返回
             out = dict(base_out, series=[], empty_reason=msg or '未获取到排行数据')
-            if include_hourly and day_flag == '0':
-                out['hourly'] = build_hourly_payload(gid_cn, appid, country, [], [], 3600)
             with TREND_LOCK:
                 TREND_CACHE[key] = {'ts': time.time(), 'data': out}
             res = dict(out)
+            if include_hourly and day_flag == '0':
+                res['hourly'] = build_hourly_payload(gid_cn, appid, country, [], [], 3600)
             res['cached'] = False
             return res
         return {'ok': False, 'error': msg or '七麦排名趋势接口返回异常'}
     d = j.get('data') or {}
+    if not isinstance(d, dict) or not isinstance(d.get('table', []), list):
+        return {'ok': False, 'error': '排名数据格式无效'}
     order = _parse_rank_order(d)
     table = d.get('table') or []
     step = d.get('step') or 0
@@ -1110,14 +1099,9 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None, da
     hourly_by_ts = {} if need_hourly else None
     by_date_rows = {} if need_day_cache else None
     valid_day_dates = set() if need_day_cache else None
-    for row in table:
-        if not isinstance(row, dict):
+    for ts_int, ds, row in _rank_rows(table):
+        if not base_out['sdate'] <= ds <= base_out['edate']:
             continue
-        ts = row.get('date')
-        if not isinstance(ts, (int, float)):
-            continue
-        ts_int = int(ts)
-        ds = datetime.fromtimestamp(ts_int / 1000.0, TZ8).strftime('%Y-%m-%d')
         b = buckets.setdefault(ds, {})
         row_vals = {} if need_hourly else None
         any_valid = False
@@ -1152,19 +1136,15 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None, da
         except Exception:
             dj = None
         if isinstance(dj, dict) and dj.get('code') == 10000:
-            dd = dj.get('data') or {}
-            dhead = dd.get('table_header') or {}
-            if not order:
-                order = _parse_rank_order(dd)
+            dd = dj['data'] if isinstance(dj.get('data'), dict) else {}
             dgids = {g for g, _ in order}
-            dgids.update(str(g) for g in dhead.keys())
-            for row in (dd.get('table') or []):
-                if not isinstance(row, dict):
+            for gid, name in _parse_rank_order(dd):
+                if gid not in dgids:
+                    order.append((gid, name))
+                    dgids.add(gid)
+            for _, ds, row in _rank_rows(dd.get('table')):
+                if not base_out['sdate'] <= ds <= base_out['edate']:
                     continue
-                ts = row.get('date')
-                if not isinstance(ts, (int, float)):
-                    continue
-                ds = datetime.fromtimestamp(ts / 1000.0, TZ8).strftime('%Y-%m-%d')
                 daily_dates.add(ds)
                 for gid in dgids:
                     if gid not in row:
@@ -1184,6 +1164,9 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None, da
     today_s = now_bj().strftime('%Y-%m-%d')
     # 国服小时级表已含今天全部小时行，今日最高直接由表内取最小，无需再单独查一次今日接口
     today_high = fetch_today_high(gid_cn, country) if country != 'cn' else {}
+    if today_high and today_s not in date_ts_ms and today_s <= base_out['edate']:
+        dates.append(today_s)
+        date_ts_ms[today_s] = int(datetime.combine(today, datetime.min.time(), TZ8).timestamp() * 1000)
     if need_day_cache:
         ts_now = time.time()
         for ds in valid_day_dates:
@@ -1229,7 +1212,7 @@ def _get_day_cache_locked(key, is_today, now):
         return None
     d = c.get('data') or {}
     # 当天抓取的小时表是不完整的，跨天后旧快照不能当作历史完整数据使用
-    if d.get('_partial') and not is_today and now - c.get('ts', 0) >= 60:
+    if d.get('_partial') and not is_today:
         return None
     out = dict(d)
     out.pop('_partial', None)
@@ -1291,6 +1274,8 @@ def fetch_day_trend(game_id, date_s, country='cn', fresh=False):
         if cached is not None:
             cached['cached'] = True
             return cached
+    if not COOKIE:
+        return dict(base_out, series=[], empty_reason='本地快照未收录该日小时排名')
     m_start, m_end = _month_bounds_for(d_obj, today)
     month_key = '%s|%s|%s' % (appid, country, m_start.strftime('%Y-%m-%d'))
     with DAY_LOCK:
@@ -1308,12 +1293,12 @@ def fetch_day_trend(game_id, date_s, country='cn', fresh=False):
             ev = threading.Event()
             DAY_MONTH_INFLIGHT[month_key] = ev
     if not leader:
-        ev.wait(timeout=20)
-        if not fresh:
-            cached = _get_day_cache(key, is_today)
-            if cached is not None:
-                cached['cached'] = True
-                return cached
+        if not ev.wait(timeout=20):
+            return {'ok': False, 'error': '小时排名查询超时'}
+        cached = _get_day_cache(key, is_today)
+        if cached is not None:
+            cached['cached'] = True
+            return cached
         # 领头请求失败时的兜底：只查当前所选这一天
         q_start = q_end = d_obj
         store_dates = [date_s]
@@ -1334,8 +1319,8 @@ def fetch_day_trend(game_id, date_s, country='cn', fresh=False):
         try:
             url = sign([{'path': '/app/rankMore', 'params': params}])[0]
             j = http_get_json(url, timeout=(4, 12))
-        except Exception as e:
-            return {'ok': False, 'error': str(e)[:300]}
+        except Exception:
+            return {'ok': False, 'error': '无法获取小时排名'}
         elapsed_ms = int((time.time() - t0) * 1000)
         base_out['duration_ms'] = elapsed_ms
         if not isinstance(j, dict):
@@ -1354,17 +1339,13 @@ def fetch_day_trend(game_id, date_s, country='cn', fresh=False):
                 return res
             return {'ok': False, 'error': msg or '七麦排名趋势接口返回异常'}
         d = j.get('data') or {}
+        if not isinstance(d, dict):
+            return {'ok': False, 'error': '小时排名数据格式无效'}
         order = _parse_rank_order(d)
         step = d.get('step') or 3600
         by_date = {}
-        for row in (d.get('table') or []):
-            if not isinstance(row, dict):
-                continue
-            ts = row.get('date')
-            if not isinstance(ts, (int, float)):
-                continue
-            ds = datetime.fromtimestamp(ts / 1000.0, TZ8).strftime('%Y-%m-%d')
-            by_date.setdefault(ds, {})[int(ts)] = row
+        for ts, ds, row in _rank_rows(d.get('table')):
+            by_date.setdefault(ds, {})[ts] = row
         ts_now = time.time()
         for ds in store_dates:
             _store_day_payload(appid, gid_en, country, ds, order, by_date.get(ds, {}), step, ts_now=ts_now)
@@ -1381,15 +1362,69 @@ def fetch_day_trend(game_id, date_s, country='cn', fresh=False):
             ev.set()
 
 
+def share_inflight(fn):
+    """相同的并发请求共享一次计算，完成后立即移除，包括异常结果。"""
+    lock = threading.Lock()
+    pending = {}
+
+    @wraps(fn)
+    def shared(*args, **kwargs):
+        key = (args, tuple(sorted(kwargs.items())))
+        with lock:
+            future = pending.get(key)
+            if future is None:
+                future = pending[key] = Future()
+                leader = True
+            else:
+                leader = False
+        if not leader:
+            return future.result(timeout=90)
+        try:
+            value = fn(*args, **kwargs)
+            future.set_result(value)
+            return value
+        except BaseException as exc:
+            future.set_exception(exc)
+            raise
+        finally:
+            with lock:
+                pending.pop(key, None)
+    return shared
+
+
+@share_inflight
+def resolve_trend(game_id, rng, country, fresh=False):
+    with LIVE_LOCK:
+        generation = LIVE_META.get('ts', 0)
+    data = fetch_precomputed_trend(game_id, rng, country, fresh=fresh)
+    if data is not None:
+        return data
+    if OFFLINE:
+        return {'ok': True, 'game_id': game_id, 'country': country, 'range': rng, 'series': [],
+                'empty_reason': '本地快照未收录该时段的数据', 'source': 'offline'}
+    if not COOKIE:
+        return {'ok': False, 'error': '当前快照不含该时段的数据'}
+    if rng == 'hourly':
+        data = fetch_hourly_window_payload(game_id, country, days=91)
+    else:
+        data = fetch_trend(game_id, rng, fresh=fresh, country=country)
+    result = dict(data, source='live_fallback')
+    if result.get('ok'):
+        _cache_resolved_trend('%s|%s|%s' % (game_id, country, rng), generation, result)
+    return result
+
+
 def fetch_precomputed_trend(game_id, rng='week', country='cn', fresh=False):
-    """论天趋势（周/月/三个月/一年）只读预计算数据：
+    """从快照、远程静态站点或本地发布目录读取预计算趋势。
     优先 Render 内存里 GitHub Actions 上传的快照，其次 GitHub Pages 的静态 JSON。
     只有预计算数据缺失时才由调用方决定是否回退实时抓取。"""
-    if rng not in TREND_RANGES:
+    if rng not in (*TREND_RANGES, 'hourly'):
         rng = 'week'
     if country not in COUNTRIES:
         country = 'cn'
     gid = str(game_id)
+    if not re.fullmatch(r'[0-9]{1,12}', gid):
+        return None
     if not appid_for(gid, country):
         return {'ok': True, 'appid': '', 'game_id': gid, 'country': country, 'range': rng,
                 'series': [], 'empty_reason': '暂无排名趋势数据', 'source': 'precomputed'}
@@ -1401,104 +1436,100 @@ def fetch_precomputed_trend(game_id, rng='week', country='cn', fresh=False):
     if not fresh:
         with PRE_TREND_LOCK:
             c = PRE_TREND_CACHE.get(key)
-            if c and now - c['ts'] < PRE_TREND_TTL and (not buf or c.get('live_ts') == live_ts):
+            if c and now - c['ts'] < PRE_TREND_TTL and c.get('live_ts') == live_ts:
                 out = dict(c['data'])
                 out['cached'] = True
                 return out
     rel = 'trends/%s_%s_%s.json' % (gid, country, rng)
-    j = None
-    source = ''
+    name = rel[7:]
+    j, source = None, ''
     if buf:
+        j = json.loads(buf)
+        source = 'snapshot'
+    if j is None and not OFFLINE:
         try:
-            j = json.loads(buf.decode('utf-8'))
-            source = 'snapshot'
-        except Exception:
-            j = None
-    if not isinstance(j, dict) or not j.get('ok'):
-        try:
-            url = STATIC_DATA_BASE + rel
-            r = PUBLIC_SESSION.get(url, timeout=(2.5, 8), headers={'Cache-Control': 'no-cache'})
+            r = PUBLIC_SESSION.get(STATIC_DATA_BASE + rel, timeout=(2.5, 8), headers={'Cache-Control': 'no-cache'})
             if r.status_code == 200:
-                j = r.json()
-                source = 'static'
-        except Exception:
-            j = None
-    if not isinstance(j, dict) or not j.get('ok'):
+                j, source = r.json(), 'static'
+        except (ValueError, requests.RequestException):
+            pass
+    if source == 'static' and not _valid_trend(j, name):
+        j = None
+    if j is None:
+        try:
+            j, source = json.loads((STATIC_DIR / rel).read_bytes()), 'local_snapshot'
+        except (OSError, ValueError):
+            return None
+    if source == 'local_snapshot' and not _valid_trend(j, name):
         return None
     out = dict(j)
     out['source'] = source
     out['cached'] = False
+    _cache_resolved_trend(key, live_ts, out)
+    return out
+
+
+def _cache_resolved_trend(key, live_ts, out):
     with PRE_TREND_LOCK:
-        PRE_TREND_CACHE[key] = {'ts': time.time(), 'live_ts': live_ts if source == 'snapshot' else -1, 'data': out}
-        if len(PRE_TREND_CACHE) > 800:
-            keep = sorted(PRE_TREND_CACHE.items(), key=lambda kv: kv[1].get('ts', 0))[-600:]
+        PRE_TREND_CACHE[key] = {'ts': time.time(), 'live_ts': live_ts, 'data': out}
+        if len(PRE_TREND_CACHE) > 128:
+            keep = sorted(PRE_TREND_CACHE.items(), key=lambda kv: kv[1].get('ts', 0))[-96:]
             PRE_TREND_CACHE.clear()
-            PRE_TREND_CACHE.update(dict(keep))
-    return dict(out)
-
-
-def _payload_has_ranks(data):
-    try:
-        games = ((data.get('devices') or {}).get('iphone') or {}).get('games') or []
-        for g in games:
-            r = g.get('rank') or []
-            if isinstance(r, list) and any(v is not None for v in r):
-                return True
-    except Exception:
-        pass
-    return False
+            PRE_TREND_CACHE.update(keep)
 
 
 def _live_snapshot_entry():
+    """上传内容优先。并发冷启动仅回源一次，失败时暂时保留最近一次有效结果。"""
     with LIVE_LOCK:
-        buf = LIVE_FILES.get('data.json')
-        live_ts = LIVE_META.get('ts', 0)
-    if buf is not None:
-        with _LIVE_API_LOCK:
-            if _LIVE_API_CACHE['source'] == 'live_snapshot' and _LIVE_API_CACHE['live_ts'] == live_ts and _LIVE_API_CACHE['data'] is not None:
-                return _LIVE_API_CACHE['data'], _LIVE_API_CACHE['bytes']
-        try:
-            j = json.loads(buf.decode('utf-8'))
-        except Exception:
-            j = None
-        if isinstance(j, dict) and j.get('ok') and _payload_has_ranks(j):
-            packed = dict(j)
-            packed['cached'] = True
-            packed['source'] = 'live_snapshot'
-            raw_bytes = json.dumps(packed, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-            with LIVE_LOCK:
-                cur_ts = LIVE_META.get('ts', 0)
-            if cur_ts == live_ts:
-                with _LIVE_API_LOCK:
-                    _LIVE_API_CACHE.update({'live_ts': live_ts, 'fetched_at': time.time(), 'data': packed, 'bytes': raw_bytes, 'source': 'live_snapshot'})
-            return packed, raw_bytes
-    now = time.time()
-    with _LIVE_API_LOCK:
-        if _LIVE_API_CACHE['source'] == 'static_fallback' and _LIVE_API_CACHE['data'] is not None and (now - _LIVE_API_CACHE['fetched_at'] < STATIC_DATA_FALLBACK_TTL):
-            return _LIVE_API_CACHE['data'], _LIVE_API_CACHE['bytes']
-    try:
-        r = PUBLIC_SESSION.get(STATIC_DATA_BASE + 'data.json', timeout=(2.5, 8), headers={'Cache-Control': 'no-cache'})
-        if r.status_code == 200:
-            j = r.json()
-            if isinstance(j, dict) and j.get('ok') and _payload_has_ranks(j):
-                packed = dict(j)
-                packed['cached'] = True
-                packed['source'] = 'live_snapshot'
-                raw_bytes = json.dumps(packed, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-                with _LIVE_API_LOCK:
-                    _LIVE_API_CACHE.update({'live_ts': -1, 'fetched_at': time.time(), 'data': packed, 'bytes': raw_bytes, 'source': 'static_fallback'})
-                return packed, raw_bytes
-    except Exception:
-        pass
-    return None, None
+        if _LIVE_API_CACHE:
+            return _LIVE_API_CACHE['data'], _LIVE_API_CACHE['body']
+    if OFFLINE:
+        return None, None
+    with _STATIC_LOCK:
+        with LIVE_LOCK:
+            if _LIVE_API_CACHE:
+                return _LIVE_API_CACHE['data'], _LIVE_API_CACHE['body']
+        if time.monotonic() >= _STATIC_API_CACHE.get('retry_at', 0):
+            try:
+                r = PUBLIC_SESSION.get(STATIC_DATA_BASE + 'data.json', timeout=(2.5, 8),
+                                       headers={'Cache-Control': 'no-cache'})
+                data = r.json() if r.status_code == 200 else None
+                if not has_ranks(data) or not is_timestamp(data.get('fetched_ts')):
+                    raise ValueError('invalid data.json')
+                if data['fetched_ts'] < _STATIC_API_CACHE.get('data', {}).get('fetched_ts', 0):
+                    raise ValueError('older data.json')
+                packed = dict(data, cached=True, source='static_fallback')
+                _STATIC_API_CACHE.update(data=packed, body=json_bytes(packed))
+            except (requests.RequestException, ValueError):
+                if _STATIC_API_CACHE.get('data'):
+                    old = dict(_STATIC_API_CACHE['data'], stale=True)
+                    _STATIC_API_CACHE.update(data=old, body=json_bytes(old))
+            _STATIC_API_CACHE['retry_at'] = time.monotonic() + STATIC_DATA_FALLBACK_TTL
+        with LIVE_LOCK:
+            entry = _LIVE_API_CACHE or _STATIC_API_CACHE
+            return entry.get('data'), entry.get('body')
 
 
-def _live_snapshot_data():
-    data, _ = _live_snapshot_entry()
-    return data
+@lru_cache(maxsize=12)
+def _compress(body):
+    return gzip.compress(body, compresslevel=3, mtime=0)
+
+
+def accepts_gzip(header):
+    for entry in header.lower().split(','):
+        name, _, params = entry.strip().partition(';')
+        if name.strip() == 'gzip':
+            if not params:
+                return True
+            try:
+                return float(params.strip().removeprefix('q=')) > 0
+            except ValueError:
+                return False
+    return False
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 30
     protocol_version = 'HTTP/1.1'
 
     def log_message(self, fmt, *args):
@@ -1509,93 +1540,93 @@ class Handler(BaseHTTPRequestHandler):
             body = body.encode('utf-8')
         self.send_response(code)
         self.send_header('Content-Type', ctype)
-        self.send_header('Content-Length', str(len(body)))
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        if len(body) >= 1024 and ctype.startswith(('application/json', 'text/')):
+            self.send_header('Vary', 'Accept-Encoding')
+            if accepts_gzip(self.headers.get('Accept-Encoding', '')):
+                body = _compress(body) if len(body) <= 512 * 1024 else gzip.compress(body, compresslevel=3)
+                self.send_header('Content-Encoding', 'gzip')
+        if code != 204:
+            self.send_header('Content-Length', str(len(body)))
         self.send_header('Access-Control-Allow-Origin', '*')
         if not (extra and 'Cache-Control' in extra):
             self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
         if extra:
             for k, v in extra.items():
                 self.send_header(k, v)
+        if self.close_connection:
+            self.send_header('Connection', 'close')
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != 'HEAD':
+            self.wfile.write(body)
+
+    def do_HEAD(self):
+        self.do_GET()
 
     def do_GET(self):
-        p = urlparse(self.path)
+        try:
+            self._get()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+        except Exception as exc:
+            LOG.warning('请求处理失败 (%s)', type(exc).__name__)
+            self._send(500, json_bytes({'ok': False, 'error': '请求处理失败，请稍后重试'}))
+
+    def _get(self):
+        try:
+            p = urlparse(self.path)
+            q = parse_qs(p.query, max_num_fields=32)
+        except ValueError:
+            self._send(400, json_bytes({'ok': False, 'error': '请求参数无效'}))
+            return
         path = p.path
         if path == '/' or path == '/index.html':
             self._send(200, public_index_html(), 'text/html; charset=utf-8')
             return
+        force = q.get('fresh', ['0'])[0] == '1'
         if path == '/api/data':
-            q = parse_qs(p.query)
-            force = q.get('fresh', ['0'])[0] == '1'
-            # 云平台（Render 等设置了 PORT）不直连七麦，直接使用云端上传的最新快照（复用预序列化字节）
-            if os.environ.get('PORT'):
-                _, live_bytes = _live_snapshot_entry()
-                if live_bytes is not None:
-                    self._send(200, live_bytes)
+            cloud = bool(os.environ.get('PORT')) and not OFFLINE
+            if cloud:
+                _, body = _live_snapshot_entry()
+                if body is not None:
+                    self._send(200, body)
                     return
-            data = STORE.get(force=force)
-            # 直连七麦抓取失败时，回退到 GitHub Actions 上传的最新云端快照
-            if not _payload_has_ranks(data):
-                live = _live_snapshot_data()
-                if live is not None:
-                    old = data if isinstance(data, dict) else {}
-                    data = dict(live)
-                    data['cached'] = True
-                    data['source'] = 'live_snapshot'
-                    data['refreshing'] = bool(old.get('refreshing'))
-                    data['age_ms'] = old.get('age_ms', 0)
-            self._send(200 if data.get('ok') else 500, json.dumps(data, ensure_ascii=False))
+            data = STORE._result() if cloud else STORE.get(force=force)
+            if not data.get('ok') and not cloud:
+                _, body = _live_snapshot_entry()
+                if body is not None:
+                    self._send(200, body)
+                    return
+            if cloud and data.get('ok'):
+                data.update(stale=True, source='local_snapshot')
+            self._send(200 if data.get('ok') else 503, json_bytes(data))
             return
-        if path == '/api/trend':
-            q = parse_qs(p.query)
-            appid = (q.get('id') or q.get('appid') or [''])[0].strip()
-            rng = (q.get('range') or ['week'])[0].strip()
-            country = (q.get('country') or ['cn'])[0].strip().lower()
-            fresh = (q.get('fresh') or ['0'])[0] == '1'
-            if rng not in TREND_RANGES:
-                rng = 'week'
-            if country not in COUNTRIES:
-                country = 'cn'
-            if not appid.isdigit():
-                self._send(400, json.dumps({'ok': False, 'error': 'bad appid'}))
-                return
-            data = fetch_precomputed_trend(appid, rng, country, fresh=fresh)
-            if data is None:
-                # 预计算文件缺失时兜底实时抓取（正常详情加载不会走到这里）
-                data = fetch_trend(appid, rng, fresh=fresh, country=country)
-                if isinstance(data, dict) and data.get('ok'):
-                    data['source'] = 'live_fallback'
-            self._send(200 if data.get('ok') else 500, json.dumps(data, ensure_ascii=False))
-            return
-        if path == '/api/day':
-            q = parse_qs(p.query)
+        if path in ('/api/trend', '/api/day', '/api/hourly'):
             appid = (q.get('id') or q.get('appid') or [''])[0].strip()
             country = (q.get('country') or ['cn'])[0].strip().lower()
-            date_s = (q.get('date') or [now_bj().strftime('%Y-%m-%d')])[0].strip()
-            fresh = (q.get('fresh') or ['0'])[0] == '1'
-            if country not in COUNTRIES:
-                country = 'cn'
-            if not appid.isdigit():
-                self._send(400, json.dumps({'ok': False, 'error': 'bad appid'}))
+            if not re.fullmatch(r'[0-9]{1,12}', appid) or country not in COUNTRIES:
+                self._send(400, json_bytes({'ok': False, 'error': '游戏编号或地区无效'}))
                 return
-            if not DAY_DATE_RE.match(date_s):
-                self._send(400, json.dumps({'ok': False, 'error': 'bad date'}))
-                return
-            try:
-                d_obj = datetime.strptime(date_s, '%Y-%m-%d').date()
-            except Exception:
-                self._send(400, json.dumps({'ok': False, 'error': 'bad date'}))
-                return
-            today = now_bj().date()
-            if d_obj > today or (today - d_obj).days > 364:
-                self._send(400, json.dumps({'ok': False, 'error': 'date out of range'}))
-                return
-            data = fetch_day_trend(appid, date_s, country=country, fresh=fresh)
-            self._send(200 if data.get('ok') else 500, json.dumps(data, ensure_ascii=False))
+            if path == '/api/day':
+                today = now_bj().date()
+                date_s = q.get('date', [today.isoformat()])[0].strip()
+                try:
+                    if not DAY_DATE_RE.fullmatch(date_s) or not 0 <= (today - date.fromisoformat(date_s)).days <= 364:
+                        raise ValueError
+                except ValueError:
+                    self._send(400, json_bytes({'ok': False, 'error': '日期无效或超出范围'}))
+                    return
+                data = fetch_day_trend(appid, date_s, country=country, fresh=force)
+            else:
+                rng = 'hourly' if path == '/api/hourly' else q.get('range', ['week'])[0].strip()
+                if rng not in (*TREND_RANGES, 'hourly'):
+                    self._send(400, json_bytes({'ok': False, 'error': '时间范围无效'}))
+                    return
+                data = resolve_trend(appid, rng, country, force)
+            self._send(200 if data.get('ok') else 503, json_bytes(data))
             return
         if path == '/api/ping':
-            self._send(200, json.dumps({'ok': True, 'app': 'qimai-live', 'time': time.time()}))
+            self._send(200, json_bytes({'ok': True, 'app': 'qimai-live', 'offline': OFFLINE, 'time': time.time()}))
             return
         if path == '/live/status' or path == '/api/live/status':
             with LIVE_LOCK:
@@ -1607,19 +1638,28 @@ class Handler(BaseHTTPRequestHandler):
                 buf = LIVE_FILES.get('data.json')
             if buf is not None:
                 self._send(200, buf, 'application/json; charset=utf-8')
+            elif OFFLINE:
+                data = STORE._result()
+                self._send(200 if data.get('ok') else 503, json_bytes(data))
             else:
                 self._send(302, b'', 'text/plain; charset=utf-8', {'Location': STATIC_DATA_BASE + 'data.json'})
             return
         if path.startswith('/live/trends/'):
             name = path[len('/live/trends/'):]
-            if not re.match(r'^[0-9A-Za-z_\-]+\.json$', name):
+            if not TREND_NAME.fullmatch(name):
                 self._send(404, json.dumps({'ok': False, 'error': 'not found'}))
                 return
             rel = 'trends/' + name
             with LIVE_LOCK:
                 buf = LIVE_FILES.get(rel)
             if buf is not None:
-                self._send(200, buf, 'application/json; charset=utf-8')
+                self._send(200, buf)
+            elif OFFLINE:
+                file = STATIC_DIR / rel
+                if file.is_file():
+                    self._send(200, file.read_bytes())
+                else:
+                    self._send(404, json_bytes({'ok': False, 'error': '暂无本地数据'}))
             else:
                 self._send(302, b'', 'text/plain; charset=utf-8', {'Location': STATIC_DATA_BASE + rel})
             return
@@ -1630,6 +1670,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             fp = os.path.join(BASE, 'up', name)
             if not os.path.isfile(fp):
+                if OFFLINE:
+                    self._send(404, b'')
+                    return
                 self._send(302, b'', 'text/plain; charset=utf-8', {'Location': STATIC_DATA_BASE + 'up/' + name})
                 return
             with open(fp, 'rb') as f:
@@ -1642,62 +1685,69 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, json.dumps({'ok': False, 'error': 'not found'}))
 
     def do_POST(self):
-        p = urlparse(self.path)
-        if p.path != '/api/ingest':
+        # 拒绝上传时请求体可能尚未消费，不能复用该连接。
+        self.close_connection = True
+        if self.path.partition('?')[0] != '/api/ingest':
             self._send(404, json.dumps({'ok': False, 'error': 'not found'}))
             return
         key = (self.headers.get('X-Ingest-Key') or '').strip()
-        if not INGEST_KEY or not key or not hmac.compare_digest(key, INGEST_KEY):
+        if not INGEST_KEY or not key or not key.isascii() or not hmac.compare_digest(key, INGEST_KEY):
             self._send(403, json.dumps({'ok': False, 'error': 'forbidden'}))
             return
         try:
             length = int(self.headers.get('Content-Length') or 0)
         except Exception:
             length = 0
-        if length <= 0 or length > 12 * 1024 * 1024:
+        if (self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length', [])) != 1
+                or length <= 0 or length > MAX_UPLOAD):
             self._send(413, json.dumps({'ok': False, 'error': 'bad length'}))
             return
-        body = self.rfile.read(length)
         try:
-            _apply_live_bundle(body, persist=True)
-        except Exception as e:
-            self._send(400, json.dumps({'ok': False, 'error': str(e)[:200]}, ensure_ascii=False))
+            body = self.rfile.read(length)
+            if len(body) != length:
+                raise ValueError('incomplete upload')
+            meta = _apply_live_bundle(body)
+        except (ValueError, EOFError, gzip.BadGzipFile, zlib.error, tarfile.TarError, RecursionError):
+            self._send(400, json_bytes({'ok': False, 'error': '快照无效、过旧或不完整'}))
             return
-        with LIVE_LOCK:
-            meta = dict(LIVE_META)
+        except OSError:
+            self._send(503, json_bytes({'ok': False, 'error': '无法接收或保存快照'}))
+            return
         self._send(200, json.dumps({'ok': True, 'files': meta.get('count', 0), 'bytes': length, 'ts': meta.get('ts', 0), 'data_fetched_at': meta.get('data_fetched_at', '')}, ensure_ascii=False))
 
 
-def find_port():
-    import socket
-    for port in range(PORT_START, PORT_START + 30):
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        try:
-            s.bind(('127.0.0.1', port))
-            s.close()
-            return port
-        except OSError:
-            s.close()
-    raise RuntimeError('no free port')
-
-
 def find_running():
-    """已有本服务在运行时直接复用，避免重复起进程/端口漂移"""
+    """并行检查已有实例，不让 Windows 上空闲端口的超时累加。"""
+    def check(port):
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=0.25)
+        try:
+            conn.request('GET', '/api/ping')
+            j = json.loads(conn.getresponse().read(1024))
+            if isinstance(j, dict) and j.get('ok') and j.get('app') == 'qimai-live' and bool(j.get('offline')) == OFFLINE:
+                return port
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+        finally:
+            conn.close()
+        return None
+
+    with ThreadPoolExecutor(max_workers=15) as pool:
+        return next((p for p in pool.map(check, range(PORT_START, PORT_START + 30)) if p), None)
+
+
+def local_server():
     for port in range(PORT_START, PORT_START + 30):
         try:
-            r = requests.get('http://127.0.0.1:%d/api/ping' % port, timeout=0.4)
-            j = r.json()
-            if isinstance(j, dict) and j.get('ok') and j.get('app') == 'qimai-live':
-                return port
-        except Exception:
+            return ThreadingHTTPServer(('127.0.0.1', port), Handler)
+        except OSError:
             continue
-    return None
+    raise RuntimeError('找不到可用的本地端口')
 
 
 def main():
     # Render / 云平台：按平台注入的 PORT 监听公网地址
     env_port = os.environ.get('PORT')
-    if env_port:
+    if env_port and not OFFLINE:
         port = int(env_port)
         httpd = ThreadingHTTPServer(('0.0.0.0', port), Handler)
         httpd.daemon_threads = True
@@ -1707,6 +1757,8 @@ def main():
             httpd.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            httpd.server_close()
         return
     runp = find_running()
     if runp:
@@ -1715,20 +1767,22 @@ def main():
         if '--no-browser' not in sys.argv:
             webbrowser.open(url)
         return
-    port = find_port()
-    url = 'http://127.0.0.1:%d/' % port
-    httpd = ThreadingHTTPServer(('127.0.0.1', port), Handler)
-    httpd.daemon_threads = True
-    print('二游畅销榜实时服务已启动:', url, flush=True)
-    # 启动后台预热线程（磁盘有旧快照也秒开，同时异步刷新到最新）
-    threading.Thread(target=warm_loop, args=(STORE,), daemon=True).start()
-    threading.Thread(target=lambda: UPDATES.ensure_updates(GAMES), daemon=True).start()
+    httpd = local_server()
+    url = 'http://127.0.0.1:%d/' % httpd.server_port
+    print('二游畅销榜服务已启动:', url, flush=True)
+    if COOKIE:
+        threading.Thread(target=warm_loop, args=(STORE,), daemon=True).start()
+        UPDATES.ensure_updates(GAMES)
+    else:
+        print('本地快照模式，实时抓取已关闭', flush=True)
     if '--no-browser' not in sys.argv:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print('bye', flush=True)
+    finally:
+        httpd.server_close()
 
 
 if __name__ == '__main__':

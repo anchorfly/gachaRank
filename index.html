@@ -566,6 +566,18 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     .chartbox{border-radius:18px}
     .cmp-list{max-height:240px}
   }
+  .list-tools{display:flex;align-items:center;gap:12px;max-width:780px;margin:0 auto 12px}
+  .list-search{flex:1;min-width:0;max-width:240px;border-radius:12px;border:1px solid var(--line);
+    padding:9px 12px;background:var(--surface);color:var(--ink);font:inherit;font-size:14px}
+  .list-search:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+  .sync-status{margin-left:auto;color:var(--muted);font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums}
+  .list-tools .btn{flex:none}
+  .detail .sync-status{margin:8px 0 0}
+  @media (max-width:560px){
+    .list-tools{gap:8px;flex-wrap:wrap}
+    .list-search{max-width:none;font-size:16px}
+    .list-tools .sync-status{width:100%;order:3;text-align:center}
+  }
 </style>
 </head>
 <body>
@@ -590,6 +602,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     </div>
   </section>
 
+  <div class="list-tools" id="listTools">
+    <input type="search" class="list-search" id="gameSearch" placeholder="搜索游戏" aria-label="搜索游戏" autocomplete="off">
+    <span class="sync-status" id="syncStatus" role="status"></span>
+    <button type="button" class="btn" id="refreshData">刷新</button>
+  </div>
   <!-- 主视图 -->
   <main id="main"></main>
 
@@ -600,7 +617,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
 (function(){
   const COUNTRIES = [['cn','国服'],['jp','日服'],['kr','韩服'],['tw','台服'],['us','美服']];
   const COUNTRY_LABEL = Object.fromEntries(COUNTRIES);
-  const UP_TIMELINES = {"1467190251":[["2026-01-14","哥伦比娅","1467190251_20260114.png"],["2026-02-03","兹白","1467190251_20260203.png"],["2026-02-25","法尔伽","1467190251_20260225.png"],["2026-04-08","莉奈娅","1467190251_20260408.png"],["2026-05-20","尼可","1467190251_20260520.png"],["2026-06-09","洛恩","1467190251_20260609.png"],["2026-07-01","桑多涅","1467190251_20260701.png"],["2026-08-12","奥黛塔","1467190251_20260812.png"],["2026-09-23","薇斯纳","1467190251_20260923.png"],["2026-11-04","米提亚","1467190251_20261104.png"],["2026-12-16","安娜丝塔夏","1467190251.png"]],"1523037824":[["2026-02-13","爻光","1523037824_20260213.png"],["2026-03-03","火花","1523037824_20260303.png"],["2026-03-25","不死途","1523037824_20260325.png"],["2026-04-22","银狼LV.999","1523037824_20260422.png"],["2026-05-13","绯英","1523037824_20260513.png"],["2026-06-01","千冶•刃","1523037824_20260601.png"],["2026-07-15","姬子•启行","1523037824_20260715.png"],["2026-07-24","远坂凛","1523037824_20260724.png"],["2026-08-26","知更鸟•晴歌","1523037824_20260826.png"],["2026-09-12","砂金•戏浪","1523037824_20260912.png"],["2026-09-28","真珠","1523037824_20260928.png"],["2026-11-11","星神★阿哈","1523037824_20261111.png"],["2026-12-23","艾莲","1523037824.png"]],"1606359076":[["2026-02-06","千夏","1606359076_20260206.png"],["2026-03-04","爱芮","1606359076_20260304.png"],["2026-03-24","南宫羽","1606359076_20260324.png"],["2026-04-15","希希芙","1606359076_20260415.png"],["2026-05-06","普罗米娅","1606359076_20260506.png"],["2026-05-27","星辉·比利","1606359076_20260527.png"],["2026-06-17","维琳娜","1606359076_20260617.png"],["2026-07-08","诺姆","1606359076_20260708.png"],["2026-07-29","蕾米埃尔","1606359076_20260729.png"],["2026-08-19","希格莉德","1606359076_20260819.png"],["2026-09-09","克拉蕾","1606359076_20260909.png"],["2026-09-30","洛克茜","1606359076_20260930.png"],["2026-10-21","菲欧妮","1606359076_20261021.png"],["2026-11-11","赛维里安","1606359076_20261111.png"],["2026-12-02","挽昼","1606359076.png"]],"6450693428":[["2026-01-15","莫宁","6450693428_20260115.png"],["2026-02-05","爱弥斯","6450693428_20260205.png"],["2026-02-26","陆·赫斯","6450693428_20260226.png"],["2026-03-19","西格莉卡","6450693428_20260319.png"],["2026-04-30","绯雪","6450693428_20260430.png"],["2026-05-21","达妮娅","6450693428_20260521.png"],["2026-06-08","露西 / 丽贝卡","6450693428_20260608.png"],["2026-06-13","洛瑟菈","6450693428_20260613.png"],["2026-07-10","秧秧·玄翎","6450693428_20260710.png"],["2026-07-30","穗穗","6450693428_20260730.png"],["2026-08-20","清宵","6450693428_20260820.png"],["2026-09-10","景燃","6450693428_20260910.png"],["2026-09-30","心","6450693428_20260930.png"],["2026-10-22","锁暝","6450693428_20261022.png"],["2026-11-12","莉莉","6450693428_20261112.png"],["2026-12-22","安娜","6450693428.png"]],"1454663939":{"cn":[["2026-01-09","缇缇","1454663939_20260109.png"],["2026-02-10","望","1454663939_20260210.png"],["2026-03-10","贝洛内","1454663939_20260310.png"],["2026-04-07","怒潮凛冬","1454663939_20260407.png"],["2026-05-01","凯尔希·思衡托","1454663939_20260501.png"],["2026-06-01","焰狐龙梓兰","1454663939_20260601.png"],["2026-07-10","谬因","1454663939_20260710.png"],["2026-08-01","予愿安洁莉娜","1454663939_20260801.png"],["2026-09-04","结城理","1454663939_20260904.png"],["2026-10-09","克莱门莎","1454663939_20261009.png"],["2026-11-01","塔露拉","1454663939_20261101.png"],["2026-12-02","莫菲丝","1454663939.png"]],"default":[["2026-01-16","斩业星熊 / 遥","1454663939_20260116.png"],["2026-02-10","丰川祥子","1454663939_d_20260210.png"],["2026-03-19","曼陀拉","1454663939_20260319.png"],["2026-04-14","凛御银灰 / 圣聆初雪","1454663939_20260414.png"],["2026-05-21","娜斯提","1454663939_20260521.png"],["2026-06-22","缇缇","1454663939_20260109.png"],["2026-07-16","望 / 赤刀明霄陈","1454663939_20260210.png"],["2026-08-13","贝洛内","1454663939_20260310.png"],["2026-09-16","怒潮凛冬","1454663939_20260407.png"],["2026-10-14","凯尔希·Esperanta / 可露希尔","1454663939_20260501.png"],["2026-11-16","焰狐龙梓兰","1454663939_20260601.png"],["2026-12-17","阿弗利萨","1454663939_20261217.png"]]},"6753859465":[["2026-01-22","莱万汀","6753859465_20260122.png"],["2026-02-07","洁尔佩塔","6753859465_20260207.png"],["2026-02-24","伊冯","6753859465_20260224.png"],["2026-03-12","汤汤","6753859465_20260312.png"],["2026-03-29","洛茜","6753859465_20260329.png"],["2026-04-17","庄方宜","6753859465_20260417.png"],["2026-06-05","弭弗","6753859465_20260605.png"],["2026-06-26","卡缪","6753859465_20260626.png"],["2026-07-16","诀","6753859465_20260716.png"],["2026-08-09","梨诺","6753859465_20260809.png"],["2026-09-02","提弗洛斯","6753859465_20260902.png"],["2026-10-15","祀","6753859465_20261015.png"],["2026-11-05","明河","6753859465_20261105.png"],["2026-11-25","小刻","6753859465_20261125.png"],["2026-12-16","洛茜","6753859465.png"]],"6514281568":{"cn":[["2026-04-23","娜娜莉","6514281568_20260423.png"],["2026-05-07","浔","6514281568_20260507.png"],["2026-05-28","安魂曲","6514281568_20260528.png"],["2026-06-18","卡厄斯","6514281568_20260618.png"],["2026-07-02","真红","6514281568_20260702.png"],["2026-07-23","伊洛伊","6514281568_20260723.png"],["2026-08-13","残虹","6514281568_20260813.png"],["2026-09-03","灵可","6514281568_20260903.png"],["2026-09-24","黑羽","6514281568_20260924.png"],["2026-10-15","明音凛","6514281568_20261015.png"],["2026-11-05","曳尔沐","6514281568_20261105.png"],["2026-11-26","Exe","6514281568_20261126.png"],["2026-12-17","妮夏","6514281568.png"]],"default":[["2026-04-29","娜娜莉","6514281568_20260423.png"],["2026-05-13","浔","6514281568_20260507.png"],["2026-06-03","安魂曲","6514281568_20260528.png"],["2026-06-24","卡厄斯","6514281568_20260618.png"],["2026-07-08","真红","6514281568_20260702.png"],["2026-07-29","伊洛伊","6514281568_20260723.png"],["2026-08-19","残虹","6514281568_20260813.png"],["2026-09-09","灵可","6514281568_20260903.png"],["2026-09-30","黑羽","6514281568_20260924.png"],["2026-10-21","明音凛","6514281568_20261015.png"],["2026-11-11","曳尔沐","6514281568_20261105.png"],["2026-12-02","Exe","6514281568_20261126.png"],["2026-12-23","妮夏","6514281568.png"]]},"6447541184":{"cn":[["2026-01-29","星野（临战）","6447541184_20260129.png"],["2026-05-28","圣娅","6447541184_20260528.png"],["2026-06-04","莉音","6447541184_20260604.png"],["2026-09-10","桔梗（泳装）","6447541184_20260910.png"],["2026-09-24","圣娅（泳装）","6447541184_20260924.png"],["2026-11-12","美咲（泳装）","6447541184_20261112.png"],["2026-11-26","美代","6447541184_20261126.png"],["2026-12-17","玲纱（魔法）","6447541184.png"]],"jp":[["2026-01-20","莉音（武装） / 日鞠（武装）","ba_10133.png"],["2026-01-29","爱丽丝（武装） / 柯伊","ba_10134.png"],["2026-02-12","柚子（武装） / 艾米（武装）","ba_20055.png"],["2026-03-04","小雪（睡衣）","ba_20056.png"],["2026-03-18","木乃香 / 丽奈","ba_10137.png"],["2026-04-01","茜（制服）","ba_20057.png"],["2026-04-21","妮可 / 胡桃","ba_10139.png"],["2026-05-20","绘梨香","ba_20058.png"],["2026-05-27","睦月（礼服） / 春香（礼服）","ba_20059.png"],["2026-06-10","名草（泳装）","ba_10142.png"],["2026-06-24","妃咲（泳装） / 雪玲（泳装）","ba_10145.png"],["2026-07-29","真琴（泳装） / 皋月（泳装）","ba_10146.png"],["2026-08-05","伊吹（泳装） / 伊吕波（泳装）","ba_20060.png"],["2026-08-26","心 / 琴音","ba_10149.png"],["2026-09-09","霞（泳装）","ba_20061.png"],["2026-09-23","安娜 / 艾莉娜","ba_10151.png"],["2026-10-07","䌷","ba_10152.png"],["2026-10-28","日步美（赛车） / 梓（赛车）","ba_10153.png"],["2026-11-25","玛娜美 / 浦良","ba_10154.png"],["2026-12-09","志美子（魔法）","ba_10155.png"],["2026-12-23","育美 / 真美","ba_10156.png"]],"default":[["2026-01-13","庚 / 绘里","ba_10126.png"],["2026-01-27","美咲（泳装）","ba_20049.png"],["2026-02-10","冬 / 美代","ba_10128.png"],["2026-02-24","律","ba_20050.png"],["2026-03-10","铃美（魔法） / 玲纱（魔法）","ba_10129.png"],["2026-03-31","昴","ba_10130.png"],["2026-04-07","八云 / 贵音","ba_20052.png"],["2026-04-28","满（礼服） / 月咏（礼服）","ba_20053.png"],["2026-05-26","日鞠（武装） / 莉音（武装）","ba_20054.png"],["2026-06-09","爱丽丝（武装） / 柯伊","ba_10134.png"],["2026-06-23","艾米（武装） / 柚子（武装）","ba_10136.png"],["2026-07-14","小雪（睡衣）","ba_20056.png"],["2026-07-21","丽奈 / 木乃香","ba_10138.png"],["2026-08-04","茜（制服）","ba_20057.png"],["2026-08-18","胡桃 / 妮可","ba_10140.png"],["2026-09-08","绘梨香","ba_20058.png"],["2026-09-15","春香（礼服） / 睦月（礼服）","ba_10141.png"],["2026-09-29","名草（泳装） / 桔梗（泳装）","ba_10142.png"],["2026-10-13","雪玲（泳装） / 妃咲（泳装）","ba_10144.png"],["2026-12-08","心 / 琴音","ba_10149.png"],["2026-12-22","霞（泳装） / 萌绘（泳装） / 吹雪（泳装）","ba_20061.png"]]},"6467825646":{"cn":[["2026-05-20","灰姑娘","6467825646_20260520.png"],["2026-09-10","茨瓦伊","6467825646_20260910.png"],["2026-11-18","娜由塔","6467825646_20261118.png"],["2026-11-25","莉贝雷利奥","6467825646_20261125.png"],["2026-12-02","爱德：特工兔女郎","6467825646_20261202.png"],["2026-12-03","布蕾德：圣诞蛋糕","6467825646_20261203.png"],["2026-12-10","基里：眼花鲁道夫","6467825646_20261210.png"],["2026-12-16","梅登：冰玫瑰","6467825646_20261216.png"],["2026-12-23","吉萝婷：寒冬杀手","6467825646.png"]],"default":[["2026-01-01","白雪公主：重武装","nikke_01.png"],["2026-01-15","莱贝尔","nikke_02.png"],["2026-01-29","贝鲁维特","nikke_03.png"],["2026-02-12","锦木千束","nikke_04.png"],["2026-02-19","井之上泷奈","nikke_05.png"],["2026-03-05","E.H.","nikke_06.png"],["2026-03-19","阿尔卡娜：幸运伴侣","nikke_07.png"],["2026-04-09","雪鹤","nikke_08.png"],["2026-04-23","阿妮斯：明星","nikke_09.png"],["2026-04-30","尼恩：透视之眼","nikke_10.png"],["2026-05-14","敏特","nikke_11.png"],["2026-05-28","普莉卡","nikke_12.png"],["2026-06-11","方舟黑色游侠","nikke_13.png"],["2026-07-02","灰姑娘：水晶波","nikke_14.png"],["2026-07-09","玛尔恰娜：海洋研究","nikke_15.png"],["2026-07-23","拉普拉斯：终极英雄","nikke_16.png"],["2026-07-30","麦克斯韦：普通机械师","nikke_17.png"],["2026-08-13","新岛真","nikke_18.png"],["2026-08-20","天城雪子","nikke_19.png"],["2026-09-03","德雷克：大反派","6467825646_20260903.png"],["2026-09-17","古莉：强力兔","nikke_21.png"],["2026-09-24","辛：迅捷兔","nikke_22.png"],["2026-10-08","贝洛塔：南瓜女巫","6467825646_20261008.png"],["2026-10-29","玛丽安：女王","6467825646_20261029.png"],["2026-11-05","红莲：神死","6467825646_20261105.png"],["2026-11-19","天空","6467825646_20261119.png"],["2026-12-03","布拉迪：圣诞斯多伦","6467825646_20261203.png"],["2026-12-10","基里：眼花鲁道夫","6467825646_20261210.png"]]},"1461695441":[["2026-02-03","罗塞塔·极锋","1461695441_20260203.png"],["2026-03-17","涅缇娅·亡歌","1461695441_20260317.png"],["2026-04-21","神威·不落日","1461695441_20260421.png"],["2026-06-02","露西亚·逆冕","1461695441_20260602.png"],["2026-07-17","海伦汀·安魂","1461695441_20260717.png"],["2026-08-19","卡列尼娜·烬航","1461695441_20260819.png"],["2026-09-24","阿德莱德·破渊","1461695441_20260924.png"],["2026-11-05","莱亚·祈星","1461695441_20261105.png"],["2026-12-17","卡俄斯","1461695441.png"]],"1143402987":{"cn":[["2026-02-05","镇×偃月叩晓","1143402987_20260205.png"],["2026-04-02","白露由云","1143402987_20260402.png"],["2026-05-28","愈生佑翎","1143402987_20260528.png"],["2026-07-23","希娜狄雅","1143402987_20260723.png"],["2026-09-24","时序之律者","1143402987_20260924.png"],["2026-11-26","薇塔","1143402987.png"]],"default":[["2026-03-05","镇×偃月叩晓","1143402987_20260205.png"],["2026-04-30","白露由云","1143402987_20260402.png"],["2026-06-25","愈生佑翎","1143402987_20260528.png"],["2026-08-20","希娜狄雅","1143402987_20260723.png"],["2026-10-22","时序之律者","1143402987_20260924.png"],["2026-12-24","薇塔","1143402987.png"]]},"1611712418":{"cn":[["2026-01-20","鹭鸶剪","1611712418_20260120.png"],["2026-03-05","洛伦兹蝴蝶","1611712418_20260305.png"],["2026-04-09","哑谜","1611712418_20260409.png"],["2026-04-30","小瑞安侬","1611712418_20260430.png"],["2026-06-11","回声谣","1611712418_20260611.png"],["2026-07-23","双生舞伶","1611712418_20260723.png"],["2026-08-13","赫多涅","1611712418_20260813.png"],["2026-09-24","狩勋女巫红弩箭","1611712418_20260924.png"],["2026-11-05","佩施塔","1611712418_20261105.png"],["2026-12-10","爱丝琳","1611712418.png"]],"default":[["2026-01-20","贝丽尔","1611712418_d_20260120.png"],["2026-02-12","布鲁姆","1611712418_20260212.png"],["2026-03-05","玛莎","1611712418_d_20260305.png"],["2026-03-26","伊戈尔","1611712418_20260326.png"],["2026-04-14","鹭鸶剪","1611712418_20260120.png"],["2026-05-28","洛伦兹蝴蝶","1611712418_20260305.png"],["2026-07-02","哑谜","1611712418_20260409.png"],["2026-07-23","小瑞安侬","1611712418_20260430.png"],["2026-09-03","回声谣","1611712418_20260611.png"],["2026-10-15","双生舞伶","1611712418_20260723.png"],["2026-11-05","赫多涅","1611712418_20260813.png"],["2026-12-17","狩勋女巫红弩箭","1611712418_20260924.png"]]},"1170457573":[["2026-02-26","莫斯科","1170457573_20260226.png"],["2026-05-20","戈达·冯·贝格海姆","1170457573_20260520.png"],["2026-09-08","鮟","1170457573_20260908.png"],["2026-12-16","诺曼底","1170457573.png"]],"1590274853":{"cn":[["2026-01-13","贝丝蒂","1590274853_20260113.png"],["2026-02-03","刘莳","1590274853_20260203.png"],["2026-02-24","六分仪","1590274853_20260224.png"],["2026-03-17","OTs-14","1590274853_20260317.png"],["2026-04-07","索普","1590274853_20260407.png"],["2026-04-28","米蒂尔","1590274853_20260428.png"],["2026-05-19","维尔德","1590274853_20260519.png"],["2026-06-09","芙铃","1590274853_20260609.png"],["2026-06-30","克莱妲","1590274853_20260630.png"],["2026-07-21","阿斯缇亚","1590274853_20260721.png"],["2026-08-11","伊格蕾塔","1590274853_20260811.png"],["2026-09-01","希丽雅","1590274853_20260901.png"],["2026-09-22","代理人","1590274853_20260922.png"],["2026-10-13","针","1590274853_20261013.png"],["2026-11-03","破坏者","1590274853_20261103.png"],["2026-11-24","卡萝","1590274853_20261124.png"],["2026-12-15","莉丝贝特","1590274853.png"]],"default":[["2026-01-08","Lewis","1590274853_20260108.png"],["2026-01-29","Sakura","1590274853_20260129.png"],["2026-02-19","Alva","1590274853_20260219.png"],["2026-03-12","Voymastina","1590274853_20260312.png"],["2026-04-02","Lainie","1590274853_20260402.png"],["2026-04-23","Helen","1590274853_20260423.png"],["2026-05-14","Phaetusa","1590274853_20260514.png"],["2026-06-04","Basti","1590274853_20260113.png"],["2026-06-25","Loreley","1590274853_20260625.png"],["2026-07-16","Cheyanne","1590274853_20260716.png"],["2026-08-06","Sextans","1590274853_20260224.png"],["2026-08-27","OTs-14","1590274853_20260317.png"],["2026-09-17","Soppo","1590274853_20260407.png"],["2026-10-08","Mityl","1590274853_20260428.png"],["2026-10-29","Faelynn / Welrod","1590274853_20260609.png"],["2026-11-19","Koleda","1590274853_20260630.png"]]},"6754017631":[["2026-11-26","涂山小玉","6754017631_20261126.png"],["2026-12-17","源千代","6754017631.png"]],"6758292180":[["2026-12-14","灰姑娘","6758292180.png"]],"1544031895":{"cn":[["2026-01-05","醒目飞鹰 / 胜利奖券 / 成田大进","1544031895_20260105.png"],["2026-01-19","雪之美人","1544031895_20260119.png"],["2026-01-25","采珠","1544031895_20260125.png"],["2026-01-28","爱丽数码 / 名将怒涛","1544031895_20260128.png"],["2026-02-03","阿斯顿真弓","1544031895_20260203.png"],["2026-02-07","山人西风","1544031895_20260207.png"],["2026-02-13","玉藻十字 / 稻荷一","1544031895_20260213.png"],["2026-02-20","中山庆典","1544031895_20260220.png"],["2026-02-24","奇锐骏","1544031895_20260224.png"],["2026-03-05","伏特加 / 大和赤骥","1544031895_20260305.png"],["2026-03-13","荒漠英雄","1544031895_20260313.png"],["2026-03-19","成田白仁","1544031895_20260319.png"],["2026-03-28","北部玄驹 / 里见光钻","1544031895_20260328.png"],["2026-04-01","北幸樽前","1544031895_20260401.png"],["2026-04-10","大拓太阳神","1544031895_20260410.png"],["2026-04-18","艾尼风神 / 目白莱恩","1544031895_20260418.png"],["2026-04-26","新光风","1544031895_20260426.png"],["2026-05-07","千明代表","1544031895_20260507.png"],["2026-05-19","第一红宝","1544031895_20260519.png"],["2026-05-23","克里斯象征","1544031895_20260523.png"],["2026-05-30","目白雅丹 / 樱花千代王","1544031895_20260530.png"],["2026-06-06","樱花桂冠","1544031895_20260606.png"],["2026-06-11","新宇宙","1544031895_20260611.png"],["2026-06-20","待兼唐怀瑟 / 樱花进王","1544031895_20260620.png"],["2026-06-26","菱奇宝","1544031895_20260626.png"],["2026-06-30","谷水琴蕾","1544031895_20260630.png"],["2026-07-09","西野花 / 菱亚马逊","1544031895_20260709.png"],["2026-07-15","大树快车","1544031895_20260715.png"],["2026-07-20","美丽周日","1544031895_20260720.png"],["2026-07-30","青竹回忆 / 岛川乔丹","1544031895_20260730.png"],["2026-08-05","葛城荣主","1544031895_20260805.png"],["2026-08-10","天狼星象征","1544031895_20260810.png"],["2026-08-15","爱丽速子 / 无声铃鹿","1544031895_20260815.png"],["2026-08-31","成田路","1544031895_20260831.png"],["2026-09-05","黄金船","1544031895_20260905.png"],["2026-09-11","里见光钻","1544031895_20260911.png"],["2026-09-19","喜嘉奇迹","1544031895_20260919.png"],["2026-09-21","空中神宫 / 克里斯象征","1544031895_20260921.png"],["2026-10-02","目白拉莫娜","1544031895_20261002.png"],["2026-10-13","川上公主 / 东海帝王","1544031895_20261013.png"],["2026-10-24","跳舞城","1544031895_20261024.png"],["2026-10-29","目白善信 / 目白光明","1544031895_20261029.png"],["2026-11-05","里见皇冠","1544031895_20261105.png"],["2026-11-14","高尚骏逸","1544031895_20261114.png"],["2026-11-16","北部玄驹","1544031895_20261116.png"],["2026-11-23","优秀素质","1544031895_20261123.png"],["2026-12-02","维普露斯","1544031895_20261202.png"],["2026-12-09","雪之美人 / 曼城茶座","1544031895_20261209.png"],["2026-12-23","鸣声雷动","1544031895.png"]],"jp":[["2026-01-01","贵妇人 / 黄金巨匠","uma_111601.png"],["2026-01-08","泡泡糖伙伴","uma_112402.png"],["2026-01-19","奇迹","uma_113701.png"],["2026-01-30","大树快车 / 地球之音","uma_101003.png"],["2026-02-24","杏目","uma_112901.png"],["2026-03-11","唯独你","uma_113202.png"],["2026-03-19","胜利比萨","uma_114301.png"],["2026-03-30","樱花进王 / 北方飞翔","uma_104103.png"],["2026-04-10","幸运丁香","uma_113001.png"],["2026-04-20","爱慕槽","uma_111801.png"],["2026-04-30","丛林口袋 / 富士奇石","uma_109402.png"],["2026-05-11","大胆之心","uma_111201.png"],["2026-05-20","红色愿望","uma_113601.png"],["2026-05-29","曼城茶座 / 贵妇人","uma_102503.png"],["2026-06-15","花束","uma_113401.png"],["2026-06-29","成田路","uma_107703.png"],["2026-07-10","美妙姿势","uma_102203.png"],["2026-07-21","统治","uma_114501.png"],["2026-07-30","青云天空 / 目白光明","uma_102003.png"],["2026-08-14","房一潘多拉","uma_111302.png"],["2026-08-24","神威启示","uma_114101.png"],["2026-08-31","新光风 / 超常现象","uma_104302.png"],["2026-09-11","蝴蝶兰","uma_114901.png"],["2026-09-18","玫瑰王国","uma_114401.png"],["2026-09-30","鲁道夫象征 / 气槽","uma_101703.png"],["2026-10-13","鸣声雷动","uma_110802.png"],["2026-10-26","大和赤骥","uma_100903.png"],["2026-11-10","雪之美人","uma_102903.png"],["2026-11-16","大胆战术","uma_107501.png"],["2026-11-30","杜兰达尔 / 空中弥赛亚 / 小栗帽","uma_112102.png"]],"kr":[["2026-01-09","杜兰达尔","uma_112101.png"],["2026-01-19","采珠 / 重炮","uma_104202.png"],["2026-01-30","泡泡糖伙伴","uma_112401.png"],["2026-02-17","琵琶晨光","uma_102303.png"],["2026-02-27","成田大进","uma_105003.png"],["2026-03-09","空中弥赛亚","uma_111101.png"],["2026-03-19","成田路 / 爱慕织姬","uma_107702.png"],["2026-03-31","胜利变奏","uma_111701.png"],["2026-04-09","草上飞","uma_101103.png"],["2026-04-17","葛城荣主 / 千明代表","uma_110402.png"],["2026-05-01","丸善斯基","uma_100403.png"],["2026-05-11","弗里奥索","uma_107901.png"],["2026-05-22","阿斯顿真弓 / 山人西风","uma_108702.png"],["2026-06-15","黄金巨匠","uma_111501.png"],["2026-06-30","大欢呼","uma_113101.png"],["2026-07-10","无理由","uma_109601.png"],["2026-07-20","跳舞城 / 谷水琴蕾","uma_110702.png"],["2026-07-30","天狼星象征","uma_107002.png"],["2026-08-10","超常现象","uma_112701.png"],["2026-08-19","小林历奇 / 醒目飞鹰","uma_109802.png"],["2026-08-31","维尔西纳","uma_109001.png"],["2026-09-09","唯独你","uma_113201.png"],["2026-09-18","目白拉莫娜 / 西沙里奥","uma_108602.png"],["2026-10-02","创世驹","uma_113301.png"],["2026-10-16","黄金城","uma_104003.png"],["2026-10-30","艾尼风神","uma_103103.png"],["2026-11-10","房一潘多拉","uma_111301.png"],["2026-11-19","里见皇冠 / 高尚骏逸","uma_108802.png"],["2026-12-03","维普露斯","uma_109102.png"],["2026-12-13","依然爱你","uma_109701.png"],["2026-12-18","喜嘉奇迹 / 菱奇宝","uma_109302.png"],["2026-12-29","希望之城","uma_108101.png"]],"us":[["2026-01-05","小栗帽 / 琵琶晨光","uma_100602.png"],["2026-01-15","美妙姿势","uma_102201.png"],["2026-01-22","玉藻十字","uma_102101.png"],["2026-01-29","春乌菈菈 / 好歌剧","uma_105202.png"],["2026-02-11","樱花千代王","uma_106901.png"],["2026-02-18","美浦波旁 / 荣进闪耀","uma_102602.png"],["2026-02-25","目白雅丹","uma_107101.png"],["2026-03-05","爱慕织姬","uma_103301.png"],["2026-03-12","北部玄驹 / 待兼唐怀瑟","uma_106801.png"],["2026-03-22","里见光钻","uma_106701.png"],["2026-03-26","目白光明","uma_107401.png"],["2026-04-05","青云天空 / 富士奇石","uma_102002.png"],["2026-04-12","西野花","uma_105101.png"],["2026-04-20","八重无敌","uma_107201.png"],["2026-04-26","优秀素质 / 帝王光辉","uma_106002.png"],["2026-04-30","艾尼风神","uma_103101.png"],["2026-05-10","目白善信","uma_106401.png"],["2026-05-18","真机伶 / 美妙姿势","uma_103802.png"],["2026-05-28","稻荷一","uma_103401.png"],["2026-06-04","东商变革","uma_104401.png"],["2026-06-11","大树快车 / 目白多伯","uma_101002.png"],["2026-06-18","空中神宫","uma_103601.png"],["2026-06-25","青云天空 / 成田白仁","uma_102001.png"],["2026-07-02","目白麦昆 / 黄金船","uma_101303.png"],["2026-07-07","青竹回忆","uma_105301.png"],["2026-07-16","小林历奇","uma_109801.png"],["2026-07-22","醒目飞鹰","uma_104602.png"],["2026-07-27","胜利奖券 / 成田大进","uma_103502.png"],["2026-08-05","雪之美人","uma_102901.png"],["2026-08-12","采珠","uma_104201.png"],["2026-08-18","爱丽数码 / 名将怒涛","uma_101902.png"],["2026-08-25","阿斯顿真弓","uma_108701.png"],["2026-09-01","山人西风","uma_107801.png"],["2026-09-07","玉藻十字 / 稻荷一","uma_102102.png"],["2026-09-15","中山庆典","uma_104901.png"],["2026-09-23","奇锐骏","uma_110001.png"],["2026-09-28","伏特加 / 大和赤骥","uma_100802.png"],["2026-10-07","荒漠英雄","uma_104701.png"],["2026-10-14","成田白仁","uma_101602.png"],["2026-10-20","北部玄驹 / 里见光钻","uma_106802.png"],["2026-10-24","北幸樽前","uma_109901.png"],["2026-11-05","大拓太阳神 / 米浴 / 春乌菈菈","uma_106501.png"],["2026-11-09","艾尼风神 / 目白莱恩","uma_103102.png"],["2026-11-21","新光风","uma_104301.png"],["2026-12-01","千明代表 / 双涡轮","uma_105701.png"],["2026-12-14","第一红宝","uma_108501.png"],["2026-12-20","克里斯象征","uma_108301.png"]],"default":[["2026-01-01","贵妇人 / 黄金巨匠","uma_111601.png"],["2026-01-08","泡泡糖伙伴","uma_112402.png"],["2026-01-19","奇迹","uma_113701.png"],["2026-01-30","大树快车 / 地球之音","uma_101003.png"],["2026-02-24","杏目","uma_112901.png"],["2026-03-11","唯独你","uma_113202.png"],["2026-03-19","胜利比萨","uma_114301.png"],["2026-03-30","樱花进王 / 北方飞翔","uma_104103.png"],["2026-04-10","幸运丁香","uma_113001.png"],["2026-04-20","爱慕槽","uma_111801.png"],["2026-04-30","丛林口袋 / 富士奇石","uma_109402.png"],["2026-05-11","大胆之心","uma_111201.png"],["2026-05-20","红色愿望","uma_113601.png"],["2026-05-29","曼城茶座 / 贵妇人","uma_102503.png"],["2026-06-15","花束","uma_113401.png"],["2026-06-29","成田路","uma_107703.png"],["2026-07-10","美妙姿势","uma_102203.png"],["2026-07-21","统治","uma_114501.png"],["2026-07-30","青云天空 / 目白光明","uma_102003.png"],["2026-08-14","房一潘多拉","uma_111302.png"],["2026-08-24","神威启示","uma_114101.png"],["2026-08-31","新光风 / 超常现象","uma_104302.png"],["2026-09-11","蝴蝶兰","uma_114901.png"],["2026-09-18","玫瑰王国","uma_114401.png"],["2026-09-30","鲁道夫象征 / 气槽","uma_101703.png"],["2026-10-13","鸣声雷动","uma_110802.png"],["2026-10-26","大和赤骥","uma_100903.png"],["2026-11-10","雪之美人","uma_102903.png"],["2026-11-16","大胆战术","uma_107501.png"],["2026-11-30","杜兰达尔 / 空中弥赛亚 / 小栗帽","uma_112102.png"]]}};
+  const STATIC_SITE = false;
+  const STATIC_HOURLY = [];
+  const UP_TIMELINES = {};
   const UP_ALIAS = {'1569029742':'1467190251','6475038985':'1523037824','6503421200':'1606359076','6478398975':'6450693428'};
   function upForDate(gid, ds, country){
     const raw = UP_TIMELINES[String(UP_ALIAS[String(gid)] || gid)] || [];
@@ -644,13 +663,13 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function upAsset(name){
     const n = encodeURIComponent(name || '');
     if (!n) return '';
-    return UP_PAGES_BASE + n;
+    return 'up/' + n;
   }
   function upImgError(el){
     if (!el) return;
     const ic = el.dataset.ic || '';
     const step = parseInt(el.dataset.fb || '0', 10);
-    const urls = [UP_CDN_BASE + encodeURIComponent(ic), 'up/' + encodeURIComponent(ic)];
+    const urls = state.data?.offline ? [] : [UP_PAGES_BASE + encodeURIComponent(ic), UP_CDN_BASE + encodeURIComponent(ic)];
     if (step < urls.length && urls[step] !== el.src){
       el.dataset.fb = String(step + 1);
       el.src = urls[step];
@@ -662,7 +681,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (!el) return;
     const ic = el.getAttribute('data-ic') || '';
     const step = parseInt(el.getAttribute('data-fb') || '0', 10);
-    const urls = [UP_CDN_BASE + encodeURIComponent(ic), 'up/' + encodeURIComponent(ic)];
+    const urls = state.data?.offline ? [] : [UP_PAGES_BASE + encodeURIComponent(ic), UP_CDN_BASE + encodeURIComponent(ic)];
     if (step < urls.length && urls[step] !== el.getAttribute('href')){
       el.setAttribute('data-fb', String(step + 1));
       el.setAttribute('href', urls[step]);
@@ -712,7 +731,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   }
   const state = {
     data: null, d: null, cd: null, loading: false, error: null,
-    device: 'iphone', chart: 'ios', country: 'cn', q: '',
+    chart: 'ios', country: 'cn', q: '',
     view: 'list', detail: null, revalidateTries: 0
   };
 
@@ -726,7 +745,6 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function hash(s){ let h=0; for (let i=0;i<s.length;i++) h=(h*31+s.charCodeAt(i))>>>0; return h; }
   function ageClass(d){ if (d == null) return 'stale'; if (d <= 7) return 'fresh'; if (d <= 30) return 'recent'; if (d <= 60) return 'warn'; return 'stale'; }
   function ageText(d){ if (d == null) return '无更新记录'; if (d <= 0) return '今天'; if (d === 1) return '昨天'; return d + '天前'; }
-  function shortAge(d){ if (d == null) return ''; if (d <= 0) return '今天'; return d + '天前'; }
   function svgTextWidth(s, fs){ let w = 0; for (const ch of String(s)){ w += ch.charCodeAt(0) > 255 ? fs : fs * 0.56; } return w; }
   function updTagsSvg(updIdxs, xAt, getUp, mt, minX, maxX, onlyKnownUp){
     const fs = 14, ic = 24, gap = 5, rowGap = 28;
@@ -837,10 +855,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     });
     return out;
   }
-  function fmtMoney(v){ if (v == null || isNaN(v)) return '—'; return '$' + Math.round(v).toLocaleString('en-US'); }
   function pad2(n){ return (n < 10 ? '0' : '') + n; }
   function fmtFullDate(ts){ const p = bjParts(ts); return p.y + '-' + pad2(p.mo) + '-' + pad2(p.d); }
-  function fmtShortDate(ts){ const p = bjParts(ts); return pad2(p.mo) + '-' + pad2(p.d); }
   const ZH_COLLATOR = (typeof Intl !== 'undefined' && Intl.Collator) ? new Intl.Collator('zh-Hans-CN') : null;
   function cmpZh(a, b){ return ZH_COLLATOR ? ZH_COLLATOR.compare(a, b) : String(a).localeCompare(String(b), 'zh-Hans-CN'); }
   function isDark(){ return document.documentElement.dataset.theme === 'dark'; }
@@ -855,27 +871,29 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function prepDevice(games, snapDayStr){
     const validSnap = /^\d{4}-\d{2}-\d{2}$/.test(snapDayStr || '');
     const list = games.map(g=>{
+      if (!g || !g.id || typeof g.name !== 'string' || !Array.isArray(g.cols) || !Array.isArray(g.rank)){
+        throw new Error('榜单数据格式错误');
+      }
       let ios = null, game = null;
       (g.cols || []).forEach((c, i)=>{
         const v = g.rank ? g.rank[i] : null;
-        if (typeof v !== 'number' || !c) return;
+        if (!Number.isSafeInteger(v) || v <= 0 || typeof c !== 'string') return;
         if (c === '游戏' && game == null) game = v;
         else if (c.indexOf('总榜') === 0 && ios == null) ios = v;
       });
       let age = null;
       const ud = g.update_date || g.version;
       if (validSnap && ud && /^\d{4}-\d{2}-\d{2}$/.test(ud)) age = daysBetweenStr(ud, snapDayStr);
-      return Object.assign({}, g, {ios, game, age});
+      const searchText = (g.name + ' ' + (g.appname || '')).toLowerCase();
+      return Object.assign({}, g, {ios, game, age, searchText});
     });
-    return {list};
+    return {list, byId: new Map(list.map(g=>[String(g.id), g]))};
   }
   function curCountry(){ return COUNTRY_LABEL[state.country] ? state.country : 'cn'; }
   function curDev(){
     if (state.cd && state.cd[curCountry()]) return state.cd[curCountry()];
     return (state.d && state.d.iphone) || {list:[]};
   }
-  function devLabel(dev){ return (dev || state.device) === 'iphone' ? 'iPhone' : 'iPad'; }
-  function chartLabel(){ return state.chart === 'game' ? '游戏总榜' : 'iOS 总榜'; }
   function countrySegHtml(id, includeAll, selected){
     const opts = includeAll ? [['all','所有']].concat(COUNTRIES) : COUNTRIES;
     const cur = selected || curCountry();
@@ -888,16 +906,19 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     document.querySelectorAll('#countrySeg button').forEach(b=> b.classList.toggle('on', b.dataset.country === curCountry()));
     const dc = (state.view === 'detail' && state.detail) ? (state.detail.country || curCountry()) : curCountry();
     document.querySelectorAll('#dCountry button').forEach(b=> b.classList.toggle('on', b.dataset.country === dc));
+    document.querySelectorAll('.seg button, #dRange button').forEach(b=> b.setAttribute('aria-pressed', String(b.classList.contains('on'))));
   }
   function rankField(chart){ return chart === 'game' ? 'game' : 'ios'; }
-  function rankList(chart){
-    const f = rankField(chart || state.chart);
-    return curDev().list.filter(g=> g[f] != null).sort((a,b)=> a[f] - b[f] || cmpZh(a.name, b.name));
+  function chooseAvailableChart(){
+    if (!state.d) return;
+    const other = state.chart === 'game' ? 'ios' : 'game';
+    const hasRank = chart=>curDev().list.some(g=> g[rankField(chart)] != null && matchQ(g));
+    if (!hasRank(state.chart) && hasRank(other)) state.chart = other;
   }
   function matchQ(g){
-    const q = state.q.trim().toLowerCase();
+    const q = state.q;
     if (!q) return true;
-    return (g.name + ' ' + g.appname).toLowerCase().indexOf(q) >= 0;
+    return g.searchText.includes(q);
   }
 
   /* ===== 图标 ===== */
@@ -905,7 +926,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const pal = PAL[hash(g.name) % PAL.length];
     const ch = g.name.replace(/[·•\s]/g,'').slice(0,1) || '游';
     const fb = '<span class="fb" style="background:linear-gradient(135deg,'+pal[0]+','+pal[1]+')">'+esc(ch)+'</span>';
-    const img = g.icon ? '<img src="'+esc(g.icon)+'" alt="" loading="eager" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">' : '';
+    const img = g.icon && !state.data?.offline ? '<img src="'+esc(g.icon)+'" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">' : '';
     return '<span class="av'+(cls?' '+cls:'')+'">'+fb+img+'</span>';
   }
   function updateHtml(g){
@@ -915,7 +936,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function upColHtml(g){
     const up = currentUp(g.id, curCountry());
     if (!up) return '<span class="cup-none">—</span>';
-    const img = up.icon ? '<img class="cup-ic" src="'+esc(upAsset(up.icon))+'" data-ic="'+esc(up.icon)+'" alt="" width="40" height="40" loading="eager" decoding="async" onerror="upImgError(this)">' : '';
+    const img = up.icon ? '<img class="cup-ic" src="'+esc(upAsset(up.icon))+'" data-ic="'+esc(up.icon)+'" alt="" width="40" height="40" loading="lazy" decoding="async" onerror="upImgError(this)">' : '';
     return '<div class="cup" title="当期UP '+esc(up.name)+'">'+
       img+
       '<span class="cup-nm">'+esc(up.name)+'</span></div>';
@@ -943,59 +964,37 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   ];
   const OFF_PRIORITY_MAP = new Map(OFF_PRIORITY_IDS.map((id, i)=> [id, i]));
   function sortOffList(arr){
-    return arr.map((g, i)=> ({g: g, i: i})).sort((a, b)=>{
-      const ca = /^云/.test(a.g.name) ? 2 : (OFF_PRIORITY_MAP.has(String(a.g.id)) ? 0 : 1);
-      const cb = /^云/.test(b.g.name) ? 2 : (OFF_PRIORITY_MAP.has(String(b.g.id)) ? 0 : 1);
-      if (ca !== cb) return ca - cb;
-      if (ca === 0){
-        const pa = OFF_PRIORITY_MAP.get(String(a.g.id)), pb = OFF_PRIORITY_MAP.get(String(b.g.id));
-        if (pa !== pb) return pa - pb;
-      }
-      return a.i - b.i;
-    }).map(x=> x.g);
+    const priority = g=> /^云/.test(g.name) ? OFF_PRIORITY_MAP.size + 1 :
+      (OFF_PRIORITY_MAP.get(String(g.id)) ?? OFF_PRIORITY_MAP.size);
+    return arr.sort((a,b)=>priority(a) - priority(b));
   }
-  function unrankedList(chart){
-    const f = rankField(chart || state.chart);
-    return sortOffList(curDev().list.filter(g=> g[f] == null));
+  const TABLE_HEAD = '<div class="tr rank-tr thead"><div>排名</div><div>游戏</div><div>当期UP</div><div>更新时间</div></div>';
+  function rankTable(games, field, off){
+    if (!games.length) return '';
+    const title = off ? '<div class="sub-title">未上榜</div>' : '';
+    const rows = games.map((g, i)=>{
+      const cls = off ? 'rkno-none' : (i < 3 ? 'n'+(i+1) : '');
+      const status = g.rank_status === 'cached' ? '沿用上次排名' :
+        (g.rank_status === 'unavailable' ? '本次未取得排名' : '');
+      return '<div class="tr rank-tr row'+(off?' row-off':'')+'" data-id="'+esc(g.id)+'" style="--d:'+Math.min(i,14)+'">'+
+        '<div class="c-rk"><span class="rkno '+cls+'" title="'+status+'">'+(g[field] ?? '—')+'</span></div>'+
+        '<div class="c-gm"><div class="gm">'+avatarHtml(g)+
+          '<div class="gmeta"><a class="gname" href="#/game/'+esc(g.id)+'" title="查看排名趋势"><span class="nm">'+esc(g.name)+'</span>'+gameTag(g)+'</a></div></div></div>'+
+        '<div class="c-up">'+upColHtml(g)+'</div>'+
+        '<div class="c-upd">'+updateHtml(g)+'</div>'+
+      '</div>';
+    });
+    return title+'<div class="table'+(off?' table-off':'')+'">'+TABLE_HEAD+rows.join('')+'</div>';
   }
   function renderListView(){
     const f = rankField(state.chart);
     const all = curDev().list.filter(matchQ);
+    if (!all.length){
+      return '<div class="table"><div class="empty"><b>没有匹配的游戏</b>试试其他关键词或地区</div></div>';
+    }
     const list = all.filter(g=> g[f] != null).sort((a,b)=> a[f] - b[f] || cmpZh(a.name, b.name));
     const offList = sortOffList(all.filter(g=> g[f] == null));
-    let html = '';
-    if (!list.length && !offList.length){
-      return '<div class="table"><div class="empty"><b>没有匹配的游戏</b>试试切换榜单</div></div>';
-    }
-    if (list.length){
-      html += '<div class="table"><div class="tr rank-tr thead"><div>排名</div><div>游戏</div><div>当期UP</div><div>更新时间</div></div>';
-      list.forEach((g, i)=>{
-        const rkCls = i === 0 ? 'n1' : (i === 1 ? 'n2' : (i === 2 ? 'n3' : ''));
-        html += '<div class="tr rank-tr row" data-id="'+esc(g.id)+'" style="--d:'+Math.min(i,14)+'">'+
-          '<div class="c-rk"><span class="rkno '+rkCls+'">'+g[f]+'</span></div>'+
-          '<div class="c-gm"><div class="gm">'+avatarHtml(g)+
-            '<div class="gmeta"><a class="gname" href="#/game/'+esc(g.id)+'" title="查看排名趋势"><span class="nm">'+esc(g.name)+'</span>'+gameTag(g)+'</a></div></div></div>'+
-          '<div class="c-up">'+upColHtml(g)+'</div>'+
-          '<div class="c-upd">'+updateHtml(g)+'</div>'+
-        '</div>';
-      });
-      html += '</div>';
-    }
-    if (offList.length){
-      html += '<div class="sub-title">未上榜</div>';
-      html += '<div class="table table-off"><div class="tr rank-tr thead"><div>排名</div><div>游戏</div><div>当期UP</div><div>更新时间</div></div>';
-      offList.forEach((g, i)=>{
-        html += '<div class="tr rank-tr row row-off" data-id="'+esc(g.id)+'" style="--d:'+Math.min(i,14)+'">'+
-          '<div class="c-rk"><span class="rkno rkno-none">—</span></div>'+
-          '<div class="c-gm"><div class="gm">'+avatarHtml(g)+
-            '<div class="gmeta"><a class="gname" href="#/game/'+esc(g.id)+'" title="查看排名趋势"><span class="nm">'+esc(g.name)+'</span>'+gameTag(g)+'</a></div></div></div>'+
-          '<div class="c-up">'+upColHtml(g)+'</div>'+
-          '<div class="c-upd">'+updateHtml(g)+'</div>'+
-        '</div>';
-      });
-      html += '</div>';
-    }
-    return html;
+    return rankTable(list, f, false) + rankTable(offList, f, true);
   }
   function renderListSkeleton(){
     let rows = '';
@@ -1008,7 +1007,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         '<div class="c-upd"><div class="skel-upd"><span class="skel skel-date"></span><span class="skel skel-chip"></span></div></div>'+
       '</div>';
     }
-    return '<div class="table"><div class="tr rank-tr thead"><div>排名</div><div>游戏</div><div>当期UP</div><div>更新时间</div></div>'+rows+'</div>';
+    return '<div class="table">'+TABLE_HEAD+rows+'</div>';
   }
   function renderChartSkeleton(){
     let gl = '';
@@ -1018,13 +1017,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
 
   /* ===== 详情视图 ===== */
   function findGame(id){
-    const arr = curDev().list || [];
-    for (let i=0;i<arr.length;i++) if (String(arr[i].id) === String(id)) return arr[i];
-    return null;
-  }
-  function detailGameRanks(id, platform){
-    const g = findGame(id);
-    return g ? {ios:g.ios, game:g.game} : {ios:null, game:null};
+    return curDev().byId?.get(String(id)) || null;
   }
   const MAX_CMPS = 4;
   function cmpOptionsHtml(dt){
@@ -1032,7 +1025,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const q = (dt.cmpQ || '').trim().toLowerCase();
     const added = new Set((dt.cmps || []).map(c=> String(c.id)));
     const list = sortOffList(curDev().list.filter(g=> String(g.id) !== String(dt.id) && !added.has(String(g.id)) &&
-      (!q || (g.name + ' ' + (g.appname || '')).toLowerCase().indexOf(q) >= 0)
+      (!q || g.searchText.includes(q))
     ));
     if (!list.length) return '<div class="cmp-empty">没有匹配的游戏</div>';
     return list.map(g=> '<button type="button" class="cmp-opt" data-cmp-id="'+esc(g.id)+'">'+
@@ -1240,6 +1233,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       else if (r === 'hourly') on = (dt.range === 'hourly' && !dt.dateOpen) || dt.dayOpen;
       else on = (dt.range === r && !dt.dateOpen && !dt.dayOpen);
       b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', String(on));
       if (r === 'custom') b.innerHTML = esc(rangeChipLabel(dt)) + '<span class="car">▾</span>';
       if (r === 'hourly') b.innerHTML = esc(hourlyChipLabel(dt)) + '<span class="car">▾</span>';
     });
@@ -1325,85 +1319,35 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   }
   function handleHourlyPopAction(action, date){ handleRangePopAction('hourly', action, date); }
   function handleDatePopAction(action, date){ handleRangePopAction('custom', action, date); }
-  function setDetailRange(rng, custom){
+  function setDetailRange(range, selection){
     const dt = state.detail;
     if (!dt) return;
-    dt.range = rng;
-    dt.custom = rng === 'custom' ? custom : null;
-    dt.hourly = null;
-    dt.dateOpen = false;
-    dt.dateDraft = null;
-    dt.dayOpen = false;
-    dt.dayDraft = null;
-    dt.pickerOpen = false;
-    dt.cmpQ = '';
-    dt.error = null;
-    dt.hidden = new Set();
-    dt.data = null;
-    dt.loading = true;
-    const baseRng = baseTrendRange(rng);
-    const ctry = dt.country || curCountry();
-    const dstr = '';
-    if (ctry === 'all'){
-      const ta = peekAllTrends(dt.id, baseRng, dstr);
-      if (ta && ta.data){ dt.data = ta.data; dt.loading = false; }
-      (dt.cmps || []).forEach(x=>{ x.data = null; x.loading = false; x.error = null; });
-    } else {
-      const tc = peekTrend(dt.id, baseRng, ctry, dstr);
-      if (tc && tc.data){ dt.data = tc.data; dt.loading = false; }
-      (dt.cmps || []).forEach(x=>{
-        const cx = peekTrend(x.id, baseRng, ctry, dstr);
-        x.data = (cx && cx.data) ? cx.data : null;
-        x.loading = false;
-        x.error = null;
-      });
-    }
-    fetchTrend();
+    dt.range = range;
+    dt.custom = range === 'custom' ? selection : null;
+    dt.hourly = range === 'hourly' ? selection : null;
+    resetDetail(dt);
   }
   function setDetailHourly(start, end){
-    const dt = state.detail;
-    if (!dt) return;
-    const bounds = hourlyBounds();
-    let s = start || bounds.max, e = end || s;
-    if (s > e){ const t = s; s = e; e = t; }
-    if (s < bounds.min) s = bounds.min;
-    if (e > bounds.max) e = bounds.max;
-    if (s > e) s = e;
-    const hr = {start: s, end: e};
-    const dstr = hourlyRangeKey(hr);
-    dt.range = 'hourly';
-    dt.custom = null;
-    dt.hourly = hr;
-    dt.dateOpen = false;
-    dt.dateDraft = null;
-    dt.dayOpen = false;
-    dt.dayDraft = null;
-    dt.pickerOpen = false;
-    dt.cmpQ = '';
-    dt.error = null;
-    dt.hidden = new Set();
-    dt.data = null;
-    dt.loading = true;
-    const ctry = dt.country || curCountry();
-    if (ctry === 'all'){
-      const ta = peekAllTrends(dt.id, 'hourly', dstr);
-      if (ta && ta.data){ dt.data = ta.data; dt.loading = false; }
-      (dt.cmps || []).forEach(x=>{ x.data = null; x.loading = false; x.error = null; });
-    } else {
-      const tc = peekTrend(dt.id, 'hourly', ctry, dstr);
-      if (tc && tc.data){ dt.data = tc.data; dt.loading = false; }
-      (dt.cmps || []).forEach(x=>{
-        const cx = peekTrend(x.id, 'hourly', ctry, dstr);
-        x.data = (cx && cx.data) ? cx.data : null;
-        x.loading = false;
-        x.error = null;
-      });
+    const {min, max} = hourlyBounds();
+    const clamp = day=>day < min ? min : day > max ? max : day;
+    const dates = [clamp(start || max), clamp(end || start || max)].sort();
+    setDetailRange('hourly', {start:dates[0], end:dates[1]});
+  }
+  function resetDetail(dt){
+    // 清空上一地区或时间范围的图线，避免等待异步请求时混用旧数据。
+    Object.assign(dt, {dateOpen:false, dateDraft:null, dayOpen:false, dayDraft:null,
+      pickerOpen:false, cmpQ:'', error:null, data:null, loading:true});
+    const range = baseTrendRange(dt.range);
+    const dstr = detailHourlyKey(dt);
+    for (const item of dt.cmps){
+      const cached = dt.country === 'all' ? null : peekTrend(item.id, range, dt.country, dstr);
+      Object.assign(item, {data:cached?.data || null, loading:false, error:null});
     }
     fetchTrend();
   }
   const dayTodayWarmMap = new Map();
   function preloadDetailHourly(dt){
-    if (!dt || !state.cd) return;
+    if (!dt || !state.cd || navigator.connection?.saveData) return;
     const ctry = dt.country || curCountry();
     const def = defaultHourlyRange();
     const dstr = hourlyRangeKey(def);
@@ -1411,7 +1355,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     const now = Date.now();
     list.forEach(c=>{
       if (!gameCountryAppid(dt.id, c)) return;
-      const key = dt.id + '|' + c + '|' + dstr;
+      const key = dt.id + '|' + c;
       const prev = dayTodayWarmMap.get(key);
       if (prev && now - prev < 60000) return;
       dayTodayWarmMap.set(key, now);
@@ -1422,13 +1366,16 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function renderDetailView(){
     const dt = state.detail;
     const g = findGame(dt.id);
-    const platformLabel = devLabel(dt.platform);
+    if (!state.d){
+      return '<div class="detail"><a class="back" href="#/">← 返回榜单</a>' +
+        (state.error ? '<div class="empty">'+esc(state.error)+' <button class="btn" id="dataRetry">重试</button></div>' : renderChartSkeleton())+'</div>';
+    }
     if (!g){
       return '<div class="detail"><div class="dtop"><a class="back" href="#/">← 返回榜单</a>'+countrySegHtml('dCountry', true, dt.country || curCountry())+'</div>'+
         '<div class="table"><div class="empty"><b>找不到这款游戏</b>它可能不在当前收录的二游名单中</div></div></div>';
     }
-    const rks = detailGameRanks(dt.id, dt.platform);
-    const statsHtml = '<div class="dstats">'+
+    const rks = g;
+    const statsHtml = dt.country === 'all' ? '' : '<div class="dstats">'+
       upStatHtml(g, dt.country || curCountry())+
       '<span class="stat updated"><span class="sl">最近更新</span><strong>'+esc(g.update_date || g.version || '—')+'</strong>'+
       '<span class="u-aged '+ageClass(g.age)+'">'+ageText(g.age)+'</span></span>'+
@@ -1460,7 +1407,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     let html = '<div class="detail"><div class="dtop"><a class="back" href="#/">← 返回榜单</a>'+countrySegHtml('dCountry', true, dt.country || curCountry())+'</div>'+
       '<div class="dcard"><div class="dhead">'+avatarHtml(g,'big')+
       '<div class="dinfo"><div class="dname">'+esc(g.name)+gameTag(g)+'</div>'+
-      statsHtml+'</div></div>'+
+      statsHtml+'<div class="sync-status" id="detailStatus">'+esc(syncText())+'</div></div></div>'+
       '<div class="dctl"><div class="range-wrap"><div class="chips" id="dRange">'+rangeBtns+
       '</div><div class="date-pop-host" id="datePopHost">'+(dt.dateOpen ? datePopHtml(dt) : (dt.dayOpen ? hourlyPopHtml(dt) : ''))+'</div></div>'+cmpHtml+'</div>'+
       '<div id="dBody">';
@@ -1496,7 +1443,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   }
   function seriesPoints(s){
     if (!s || !Array.isArray(s.points) || !s.points.length) return null;
-    const pts = s.points.map(p=> ({ts: p[0], v: (p && typeof p[1] === 'number' && p[1] > 0) ? p[1] : null}));
+    const pts = s.points.filter(p=> Array.isArray(p) && Number.isFinite(p[0]))
+      .map(p=> ({ts:p[0], v:Number.isSafeInteger(p[1]) && p[1] > 0 ? p[1] : null}));
     return pts.some(p=> p.v != null) ? pts : null;
   }
   function liveSnapshotPoint(){
@@ -1511,28 +1459,13 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     }
     if (!ts) return null;
     const p = bjParts(ts);
-    const nowTs = Math.floor(Date.now() / 60000) * 60000;
-    const np = bjParts(nowTs);
     const day = p.y + '-' + pad2(p.mo) + '-' + pad2(p.d);
-    const nowDay = np.y + '-' + pad2(np.mo) + '-' + pad2(np.d);
-    const sameDay = day === nowDay;
-    return {
-      ts: ts,
-      day: day,
-      pointTs: sameDay ? nowTs : ts,
-      pointDay: sameDay ? nowDay : day
-    };
+    return {ts, day};
   }
   function liveRankValue(id, country, label){
-    const cd = state.cd && state.cd[country];
-    const arr = cd && cd.list;
-    if (!arr || !arr.length) return undefined;
-    for (let i = 0; i < arr.length; i++){
-      if (String(arr[i].id) === String(id)){
-        return label === '游戏榜' ? arr[i].game : arr[i].ios;
-      }
-    }
-    return undefined;
+    const g = state.cd?.[country]?.byId.get(String(id));
+    if (!g || g.rank_status) return undefined;
+    return label === '游戏榜' ? g.game : g.ios;
   }
   function applyLiveToPicked(picked, data, country, dt){
     if (!picked || !picked.pts || !picked.pts.length || !dt) return picked;
@@ -1546,17 +1479,13 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (dt.range === 'hourly'){
       const start = (data && data.start) || (dt.hourly && dt.hourly.start) || '';
       const end = (data && data.end) || (dt.hourly && dt.hourly.end) || '';
-      const pointDay = live.pointDay || live.day;
-      if (!start || !end || pointDay < start || pointDay > end) return picked;
-      // 最新点直接按打开页面的当前时间落点，替换同一小时内的旧点
-      const liveTs = live.pointTs || live.ts;
-      const lp = bjParts(liveTs);
-      const liveHourKey = lp.y + '-' + lp.mo + '-' + lp.d + '-' + lp.hh;
+      if (!start || !end || live.day < start || live.day > end) return picked;
+      // 使用实际抓取时间。旧快照不能把新数据挤掉或冒充当前时间。
+      const liveTs = live.ts;
+      if (pts.some(p=> p.ts > liveTs && p.v != null)) return picked;
+      const hour = Math.floor(liveTs / 3600000);
       for (let i = pts.length - 1; i >= 0; i--){
-        const q = bjParts(pts[i].ts);
-        if (q.y + '-' + q.mo + '-' + q.d + '-' + q.hh === liveHourKey){
-          pts.splice(i, 1);
-        }
+        if (Math.floor(pts[i].ts / 3600000) === hour) pts.splice(i, 1);
       }
       pts.push({ts: liveTs, v: lv});
       pts.sort((a, b)=> a.ts - b.ts);
@@ -1692,7 +1621,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       });
     }
     if (!entries.length){
-      box.innerHTML = '<div class="chempty">所选时段暂无小时排名数据</div>';
+      box.innerHTML = '<div class="chempty">'+esc(d.empty_reason || '所选时段暂无小时排名数据')+'</div>';
       if (legendEl) legendEl.innerHTML = '';
       return;
     }
@@ -1731,7 +1660,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         return (typeof v === 'number' && v > 0) ? v : null;
       });
     });
-        const dotStroke = dark ? '#151b24' : '#fffdf9';
+    const dotStroke = dark ? '#151b24' : '#fffdf9';
     const gridStrong = dark ? 'rgba(255,255,255,.26)' : 'rgba(20,24,31,.22)';
     const gridSoft = dark ? 'rgba(255,255,255,.11)' : 'rgba(20,24,31,.09)';
     const focusStroke = dark ? 'rgba(255,255,255,.26)' : 'rgba(20,24,31,.24)';
@@ -1882,11 +1811,13 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       const srect = svgEl.getBoundingClientRect();
       const brect = box.getBoundingClientRect();
       const x = clientX - srect.left;
-      let i = 0, bd = Infinity;
-      for (let k=0;k<n;k++){
-        const dd = Math.abs(xAt(k) - x);
-        if (dd < bd){ bd = dd; i = k; }
+      let lo = 0, hi = n - 1;
+      while (lo < hi){
+        const mid = (lo + hi) >>> 1;
+        if (xAt(mid) < x) lo = mid + 1;
+        else hi = mid;
       }
+      const i = lo > 0 && x - xAt(lo - 1) <= xAt(lo) - x ? lo - 1 : lo;
       const px = xAt(i);
       const ts = keys[i];
       focus.style.display = '';
@@ -2515,6 +2446,8 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   /* ===== 渲染入口 ===== */
   function render(){
     const listCtl = document.getElementById('listControls');
+    document.getElementById('listTools').style.display = state.view === 'detail' ? 'none' : '';
+    syncStatus();
     const foot = document.getElementById('foot');
     const main = document.getElementById('main');
     const wrap = document.querySelector('.wrap');
@@ -2541,10 +2474,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   }
 
   /* ===== 实时榜单（本地快照秒开，后台静默更新） ===== */
-  const DATA_STORE_KEY = 'qimai-data-v1';
+  const DATA_STORE_KEY = 'qimai-data-v2:' + location.pathname;
   function applyData(j){
-    state.data = j;
-    const snapDayStr = (j.fetched_at || '').slice(0,10);
+    if (!j?.ok || !Array.isArray(j.devices?.iphone?.games) || !j.devices.iphone.games.length ||
+        !Number.isFinite(j.fetched_ts) || j.fetched_ts <= 0) throw new Error('榜单快照无效');
+    const snapDayStr = todayDateStr();
     const src = (j && j.countries && typeof j.countries === 'object') ? j.countries : {};
     const cnGames = (j && j.devices && j.devices.iphone && Array.isArray(j.devices.iphone.games)) ? j.devices.iphone.games : [];
     const cd = {};
@@ -2552,6 +2486,10 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       const arr = (src[c[0]] && Array.isArray(src[c[0]].games)) ? src[c[0]].games : (c[0] === 'cn' ? cnGames : []);
       cd[c[0]] = prepDevice(arr, snapDayStr);
     });
+    if (!Object.values(cd).some(group=> group.list.some(g=> g.rank.some(v=>Number.isSafeInteger(v) && v > 0)))){
+      throw new Error('快照中没有有效排名');
+    }
+    state.data = j;
     state.cd = cd;
     state.d = {iphone: cd[curCountry()] || cd.cn};
   }
@@ -2568,47 +2506,78 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function saveDataCache(j){
     try{ localStorage.setItem(DATA_STORE_KEY, JSON.stringify(j)); }catch(e){}
   }
+  function syncText(){
+    const j = state.data;
+    if (!j) return state.loading ? '正在加载榜单…' : '';
+    const ts = j.fetched_at || fmtBjDateHour(j.fetched_ts * 1000);
+    const old = state.error || j.stale || Date.now() - j.fetched_ts * 1000 > 3600000;
+    const label = j.offline ? '离线快照' : state.loading || j.refreshing ? '更新中' :
+      old ? '上次快照' : j.ok_rank < j.need_rank ? '部分排名沿用缓存' : '榜单更新于';
+    const game = state.detail && state.detail.country !== 'all' ? findGame(state.detail.id) : null;
+    const status = game?.rank_status === 'cached' ? ' · 该游戏沿用上次排名' :
+      (game?.rank_status === 'unavailable' ? ' · 该游戏本次未取得排名' : '');
+    return label + ' ' + ts + status;
+  }
+  function syncStatus(){
+    const label = syncText();
+    for (const id of ['syncStatus', 'detailStatus']){
+      const el = document.getElementById(id);
+      if (el && el.textContent !== label) el.textContent = label;
+    }
+    document.getElementById('refreshData').disabled = state.loading;
+  }
+  let revalidateTimer;
   async function loadData(force){
     if (state.loading) return;
-    const hadData = !!state.d;
+    clearTimeout(revalidateTimer);
+    const prev = state.data;
+    const missingGame = state.detail && !findGame(state.detail.id);
     state.loading = true;
-    if (!hadData) render();
-    const prevTs = state.data ? state.data.fetched_ts : null;
-    const hadGame = (state.view === 'detail' && state.detail) ? !!findGame(state.detail.id) : false;
+    state.error = null;
+    if (!prev) render(); else syncStatus();
     try {
-      const res = await fetch('/api/data' + (force ? '?fresh=1' : ''), {cache:'no-store'});
-      const j = await res.json();
-      if (!j.ok) throw new Error(j.error || '服务端返回异常');
-      applyData(j);
-      if (!hadData || prevTs !== j.fetched_ts) saveDataCache(j);
-      state.error = j.error || null;
-      state.loading = false;
-      if (state.view === 'list'){
-        if (!hadData || prevTs !== j.fetched_ts) render();
-      } else if (state.view === 'detail' && state.detail && (!hadData || !hadGame || prevTs !== j.fetched_ts)){
-        render();
+      const url = STATIC_SITE ? 'data.json' : '/api/data' + (force ? '?fresh=1' : '');
+      const j = await fetchJson(url, 20000);
+      if (prev && j.fetched_ts < prev.fetched_ts){
+        prev.refreshing = false;
+        state.error = '保留较新的缓存';
+        return prev;
       }
-      // 服务端若正在后台补刷新，本轮先展示快照，完成后静默取一次最新
-      if (!j.refreshing){
-        state.revalidateTries = 0;
-      } else if (!force && (state.revalidateTries || 0) < 12){
-        state.revalidateTries = (state.revalidateTries || 0) + 1;
-        setTimeout(()=>{ if (!state.loading) loadData(false); }, 1600);
+      const changed = !prev || prev.fetched_ts !== j.fetched_ts || prev.offline !== j.offline;
+      if (changed){
+        applyData(j);
+        saveDataCache(j);
+      } else {
+        Object.assign(prev, {refreshing:j.refreshing, stale:j.stale, error:j.error});
+      }
+      state.error = j.error || null;
+      if (changed){
+        if (state.detail && (!prev || missingGame)){
+          fetchTrend();
+          preloadDetailHourly(state.detail);
+        } else if (!state.detail?.pickerOpen && !state.detail?.dateOpen && !state.detail?.dayOpen){
+          render();
+        }
+      }
+      if (!j.refreshing) state.revalidateTries = 0;
+      else if (!STATIC_SITE && state.revalidateTries++ < 12){
+        revalidateTimer = setTimeout(()=>{ if (!document.hidden) loadData(false); }, 1600);
       }
       return j;
     } catch (e){
-      state.loading = false;
-      if (!hadData){
-        state.error = (e && e.message) ? e.message : String(e);
-        if (state.view === 'list') render();
-      }
+      state.error = e.message || '加载失败';
+      if (prev) prev.refreshing = false;
+      if (!prev) render();
       return null;
+    } finally {
+      state.loading = false;
+      syncStatus();
     }
   }
 
   /* ===== 排名趋势（详情） ===== */
   const TREND_TTL_MS = 60000;
-  const TREND_STORE_KEY = 'qimai-trends-v2';
+  const TREND_STORE_KEY = 'qimai-trends-v3:' + location.pathname;
   const TREND_STORE_MAX = 24;
   const trendCache = new Map(); // key -> {ts, data, promise}
   const hourlyRawCache = new Map(); // id|country -> {ts, data, promise}
@@ -2618,16 +2587,65 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function trendKey(id, range, country, date){
     return id + '|' + (country || 'cn') + '|' + range + ((range === 'hourly' && date) ? '|' + date : '');
   }
-  function fetchTrendJson(u){
-    let ctl = null, timer = null;
-    if (typeof AbortController !== 'undefined'){
-      ctl = new AbortController();
-      timer = setTimeout(()=>{ try{ ctl.abort(); }catch(e){} }, 15000);
+  async function fetchJson(url, timeout=15000){
+    const ctl = new AbortController();
+    const timer = setTimeout(()=>ctl.abort(), timeout);
+    try {
+      const res = await fetch(url, {cache:'no-cache', signal:ctl.signal});
+      const data = await res.json().catch(()=>null);
+      if (!res.ok || data?.ok !== true) throw new Error(data?.error || '无法加载数据（HTTP ' + res.status + '）');
+      return data;
+    } catch (e){
+      if (e.name === 'AbortError') throw new Error('加载超时，请稍后重试');
+      throw e;
+    } finally {
+      clearTimeout(timer);
     }
-    return fetch(u, ctl ? {cache:'no-store', signal: ctl.signal} : {cache:'no-store'}).then(res=>{
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      return res.json();
-    }).finally(()=>{ if (timer) clearTimeout(timer); });
+  }
+  async function requestTrend(id, country, range, fresh){
+    const name = [id, country, range].map(encodeURIComponent).join('_') + '.json';
+    const api = (range === 'hourly' ? '/api/hourly?' : '/api/trend?') +
+      new URLSearchParams({id, country, range, fresh:fresh?'1':'0'});
+    const bundled = range !== 'hourly' || STATIC_HOURLY.includes(name);
+    const sources = STATIC_SITE ? (bundled ? ['trends/' + name] : []) : [api];
+    if (STATIC_SITE && location.hostname === 'anchorfly.github.io'){
+      sources.unshift('https://gacharank.onrender.com/live/trends/' + name);
+    }
+    if (!sources.length) return {ok:true, game_id:String(id), country, range, series:[],
+      empty_reason:'当前静态快照未收录小时排名', source:'offline'};
+    let error;
+    for (const url of sources){
+      try {
+        const j = await fetchJson(url);
+        if (String(j.game_id) !== String(id) || j.country !== country || j.range !== range ||
+            !Array.isArray(j.series) || !j.series.every(s=>Array.isArray(s?.points))){
+          throw new Error('趋势文件与所选游戏或地区不符');
+        }
+        return j;
+      } catch (e){ error = e; }
+    }
+    throw error;
+  }
+  // 正在加载的条目不参与淘汰，同一键始终共用一个请求。
+  function cacheRequest(cache, key, limit, load, persist=false){
+    const prev = cache.get(key);
+    if (prev?.promise) return prev.promise;
+    const promise = Promise.resolve().then(load).then(data=>{
+      cache.delete(key);
+      cache.set(key, {ts:Date.now(), data});
+      for (const [k, entry] of cache){
+        if (cache.size <= limit) break;
+        if (!entry.promise) cache.delete(k);
+      }
+      if (persist) saveStoredTrend(key, data);
+      return data;
+    }).catch(err=>{
+      if (prev?.data) cache.set(key, {ts:prev.ts, data:prev.data});
+      else cache.delete(key);
+      throw err;
+    });
+    cache.set(key, {ts:prev?.ts || 0, data:prev?.data || null, promise});
+    return promise;
   }
   function filterHourlyRange(raw, start, end){
     const a = Date.parse(start + 'T00:00:00+08:00');
@@ -2639,42 +2657,14 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     });
     return Object.assign({}, raw || {}, {
       range: 'hourly', start: start, end: end, series: series,
-      empty_reason: series.length ? '' : '所选时段暂无小时排名数据',
+      empty_reason: series.length ? '' : (raw.empty_reason || '所选时段暂无小时排名数据'),
     });
   }
   function loadHourlyRaw(id, country, fresh){
-    const ctry = country || 'cn';
-    const key = hourlyRawKey(id, ctry);
-    const now = Date.now();
-    if (!fresh){
-      const c = hourlyRawCache.get(key);
-      if (c){
-        if (c.data && now - c.ts < TREND_TTL_MS) return Promise.resolve(c.data);
-        if (c.promise) return c.promise;
-      }
-    }
-    const prev = hourlyRawCache.get(key) || null;
-    const name = encodeURIComponent(id) + '_' + encodeURIComponent(ctry) + '_hourly.json';
-    const staticUrl = 'https://anchorfly.github.io/gachaRank/trends/' + name + '?ts=' + Date.now();
-    const staticRetryUrl = staticUrl + '&r=' + Date.now();
-    const liveBase = location.hostname === 'anchorfly.github.io' ? 'https://gacharank.onrender.com' : '';
-    const liveUrl = liveBase + '/live/trends/' + name + '?ts=' + Date.now();
-    const promise = fetchTrendJson(liveUrl)
-      .catch(()=> fetchTrendJson(staticUrl))
-      .catch(()=> new Promise(r=>setTimeout(r, 300)).then(()=> fetchTrendJson(staticRetryUrl)))
-      .then(j=>{
-        if (!j || !j.ok) throw new Error((j && j.error) || '小时排名数据异常');
-        const ts = Date.now();
-        hourlyRawCache.set(key, {ts: ts, data: j, promise: null});
-        return j;
-      }).catch(err=>{
-        if (prev && prev.data) hourlyRawCache.set(key, {ts: prev.ts, data: prev.data, promise: null});
-        else hourlyRawCache.delete(key);
-        throw err;
-      });
-    if (prev && prev.data && !fresh) hourlyRawCache.set(key, {ts: prev.ts, data: prev.data, promise: promise});
-    else hourlyRawCache.set(key, {ts: now, data: null, promise: promise});
-    return promise;
+    const key = hourlyRawKey(id, country);
+    const prev = hourlyRawCache.get(key);
+    if (!fresh && prev?.data && Date.now() - prev.ts < TREND_TTL_MS) return Promise.resolve(prev.data);
+    return cacheRequest(hourlyRawCache, key, 12, ()=>requestTrend(id, country, 'hourly', fresh));
   }
   let trendStoreMem = null;
   function readTrendStore(){
@@ -2682,7 +2672,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     try{
       const raw = localStorage.getItem(TREND_STORE_KEY);
       const o = raw ? JSON.parse(raw) : null;
-      if (o && typeof o === 'object' && o.entries && typeof o.entries === 'object'){
+      if (o?.entries && typeof o.entries === 'object' && !Array.isArray(o.entries)){
         trendStoreMem = o;
         return o;
       }
@@ -2693,21 +2683,26 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function readStoredTrend(key){
     const st = readTrendStore();
     const e = st.entries[key];
-    return (e && typeof e.ts === 'number' && e.data && e.data.ok) ? e : null;
+    return (e && Number.isFinite(e.ts) && e.ts <= Date.now() && e.data?.ok && Array.isArray(e.data.series) &&
+      e.data.series.every(s=>Array.isArray(s?.points))) ? e : null;
   }
+  let saveTrendTimer;
   function saveStoredTrend(key, data){
-    const put = st => localStorage.setItem(TREND_STORE_KEY, JSON.stringify(st));
-    try{
-      const st = readTrendStore();
-      st.entries[key] = {ts: Date.now(), data: data};
-      const keys = Object.keys(st.entries).sort((a,b)=> (st.entries[b].ts||0) - (st.entries[a].ts||0));
-      keys.slice(TREND_STORE_MAX).forEach(k=>{ delete st.entries[k]; });
-      put(st);
-    }catch(e){
-      trendStoreMem = {entries:{[key]:{ts:Date.now(), data:data}}};
-      try{ put(trendStoreMem); }catch(e2){}
-    }
+    const st = readTrendStore();
+    st.entries[key] = {ts:Date.now(), data};
+    const keys = Object.keys(st.entries).sort((a,b)=> (st.entries[b]?.ts||0) - (st.entries[a]?.ts||0));
+    keys.slice(TREND_STORE_MAX).forEach(k=>{ delete st.entries[k]; });
+    clearTimeout(saveTrendTimer);
+    saveTrendTimer = setTimeout(flushTrendStore, 100);
   }
+  function flushTrendStore(){
+    if (!saveTrendTimer || !trendStoreMem) return;
+    clearTimeout(saveTrendTimer);
+    saveTrendTimer = null;
+    try{ localStorage.setItem(TREND_STORE_KEY, JSON.stringify(trendStoreMem)); }
+    catch(e){ /* 禁用存储或空间不足时保留内存缓存 */ }
+  }
+  window.addEventListener('pagehide', flushTrendStore);
   function peekTrend(id, range, country, date){
     const ctry = country || 'cn';
     const key = trendKey(id, range, ctry, date);
@@ -2722,9 +2717,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     return c && c.promise ? {ts: c.ts, data: null, promise: c.promise} : null;
   }
   function gameCountryAppid(id, country){
-    const cd = state.cd && state.cd[country];
-    const list = (cd && cd.list) || [];
-    const g = list.find(x=> String(x.id) === String(id));
+    const g = state.cd?.[country]?.byId.get(String(id));
     return g ? (g.appid || '') : '';
   }
   function loadTrend(id, range, country, fresh, date){
@@ -2739,60 +2732,15 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         if (c.promise) return c.promise;
       }
     }
-    const prev = trendCache.get(key) || null;
     if (!gameCountryAppid(id, ctry)){
-      const empty = {ok: true, game_id: String(id), country: ctry, range: range, series: [], empty_reason: '暂无排名趋势数据'};
-      if (range === 'hourly') empty.hourly = dstr;
-      const ts = Date.now();
-      trendCache.set(key, {ts: ts, data: empty, promise: null});
-      saveStoredTrend(key, empty);
-      return Promise.resolve(empty);
+      return Promise.resolve({ok:true, game_id:String(id), country:ctry, range, series:[], empty_reason:'该地区暂无版本'});
     }
-    if (range === 'hourly'){
+    return cacheRequest(trendCache, key, 64, async ()=>{
+      if (range !== 'hourly') return requestTrend(id, ctry, range, fresh);
       const hr = parseHourlyRangeKey(dstr);
-      const promise = loadHourlyRaw(id, ctry, fresh).then(raw=>{
-        const j = filterHourlyRange(raw, hr.start, hr.end);
-        if (!j.ok) throw new Error(j.error || '小时排名数据异常');
-        const ts = Date.now();
-        trendCache.set(key, {ts: ts, data: j, promise: null});
-        saveStoredTrend(key, j);
-        return j;
-      }).catch(err=>{
-        if (prev && prev.data) trendCache.set(key, {ts: prev.ts, data: prev.data, promise: null});
-        else trendCache.delete(key);
-        throw err;
-      });
-      if (prev && prev.data && !fresh) trendCache.set(key, {ts: prev.ts, data: prev.data, promise: promise});
-      else trendCache.set(key, {ts: now, data: null, promise: promise});
-      return promise;
-    }
-    // 周/月/三个月/一年属于按天聚合，优先读 Render 的 /live/trends 最新预计算 JSON；
-    // 缺失时再回退 GitHub Pages 静态文件与 /api/trend 接口。
-    const trendName = encodeURIComponent(id) + '_' + encodeURIComponent(ctry) + '_' + encodeURIComponent(range) + '.json';
-    const staticUrl = 'https://anchorfly.github.io/gachaRank/trends/' + trendName + '?ts=' + Date.now();
-    const staticRetryUrl = staticUrl + '&r=' + Date.now();
-    const liveBase = location.hostname === 'anchorfly.github.io' ? 'https://gacharank.onrender.com' : '';
-    const liveStaticUrl = liveBase + '/live/trends/' + trendName + '?ts=' + Date.now();
-    const liveUrl = liveBase + '/api/trend?id=' + encodeURIComponent(id) + '&range=' + encodeURIComponent(range) +
-      '&country=' + encodeURIComponent(ctry) + (fresh ? '&fresh=1' : '');
-    const promise = fetchTrendJson(liveStaticUrl)
-      .catch(()=> fetchTrendJson(staticUrl))
-      .catch(()=> new Promise(r=>setTimeout(r, 300)).then(()=> fetchTrendJson(staticRetryUrl)))
-      .catch(()=> fetchTrendJson(liveUrl))
-      .then(j=>{
-      if (!j.ok) throw new Error(j.error || '排名趋势接口返回异常');
-      const ts = Date.now();
-      trendCache.set(key, {ts: ts, data: j, promise: null});
-      saveStoredTrend(key, j);
-      return j;
-    }).catch(err=>{
-      if (prev && prev.data) trendCache.set(key, prev);
-      else trendCache.delete(key);
-      throw err;
-    });
-    if (prev && prev.data && !fresh) trendCache.set(key, {ts: prev.ts, data: prev.data, promise: promise});
-    else trendCache.set(key, {ts: now, data: null, promise: promise});
-    return promise;
+      const raw = await loadHourlyRaw(id, ctry, fresh);
+      return filterHourlyRange(raw, hr.start, hr.end);
+    }, true);
   }
   function ensureCmpTrend(dt, item, fresh){
     if (!dt || !item) return Promise.resolve();
@@ -2859,16 +2807,11 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       }
     });
     if (have < need.length) return null;
-    COUNTRIES.forEach(c=>{
-      if (!(c[0] in map)){
-        const item = peekTrend(id, range, c[0], date);
-        if (item && item.data) map[c[0]] = item.data;
-      }
-    });
     return {ts: oldest === Infinity ? Date.now() : oldest, data: {ok: true, by_country: map}};
   }
   function loadAllTrends(id, range, fresh, date){
-    const cs = COUNTRIES.map(c=>c[0]);
+    const cs = COUNTRIES.map(c=>c[0]).filter(c=> gameCountryAppid(id, c));
+    if (!cs.length) return Promise.resolve({ok:true, by_country:{}});
     return Promise.all(cs.map(c=> loadTrend(id, range, c, fresh, date).catch(err=> ({
       ok: false, error: (err && err.message) ? err.message : String(err)
     })))).then(arr=>{
@@ -2884,7 +2827,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   }
   async function fetchTrend(fresh){
     const dt = state.detail;
-    if (!dt) return;
+    if (!dt || !state.d) return;
     const rng = dt.range, baseRng = baseTrendRange(rng), ctry = dt.country || curCountry();
     const dstr = rng === 'hourly' ? detailHourlyKey(dt) : '';
     const isAll = ctry === 'all';
@@ -2896,7 +2839,6 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
         dt.loading = false;
         dt.error = null;
         dt.data = c.data;
-        dt.hidden = new Set();
         render();
         if (!isAll) ensureAllCmps(dt, false);
         if (Date.now() - c.ts >= TREND_TTL_MS){
@@ -2918,7 +2860,6 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       const j = isAll ? await loadAllTrends(dt.id, baseRng, fresh, dstr) : await loadTrend(dt.id, baseRng, ctry, fresh, dstr);
       if (!alive()) return;
       dt.data = j;
-      dt.hidden = new Set();
     } catch (e){
       if (alive()) dt.error = (e && e.message) ? e.message : String(e);
     }
@@ -2932,27 +2873,27 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   let savedListScroll = 0;
   function route(){
     const h = location.hash || '';
-    const m = h.match(/^#\/?game\/(\d+)/);
+    const m = h.match(/^#\/?game\/(\d{1,12})$/);
     const wasView = state.view;
     let restoreTo = null;
     if (m){
       const id = m[1];
       if (!state.detail || state.detail.id !== id){
-        state.detail = {id: id, platform: 'iphone', country: curCountry(), range: 'week', custom: null, hourly: null, data: null, loading: true, error: null, hidden: new Set(),
+        state.detail = {id: id, country: curCountry(), range: 'week', custom: null, hourly: null, data: null, loading: true, error: null,
           cmps: [], pickerOpen: false, cmpQ: '', dateOpen: false, dateDraft: null, dayOpen: false, dayDraft: null};
         state.view = 'detail';
-        fetchTrend();
-        preloadDetailHourly(state.detail);
+        if (state.d){
+          fetchTrend();
+          preloadDetailHourly(state.detail);
+          return;
+        }
       } else {
         state.view = 'detail';
       }
     } else {
       state.view = 'list';
       state.detail = null;
-      if (state.d && !rankList(state.chart).filter(matchQ).length){
-        const other = state.chart === 'game' ? 'ios' : 'game';
-        if (rankList(other).filter(matchQ).length) state.chart = other;
-      }
+      chooseAvailableChart();
       if (wasView === 'detail' && savedListScroll > 0) restoreTo = savedListScroll;
     }
     render();
@@ -2967,10 +2908,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   function setCountry(c){
     if (!COUNTRY_LABEL[c] || c === curCountry()) return;
     state.country = c;
-    if (state.d && !rankList(state.chart).filter(matchQ).length){
-      const other = state.chart === 'game' ? 'ios' : 'game';
-      if (rankList(other).filter(matchQ).length) state.chart = other;
-    }
+    chooseAvailableChart();
     render();
   }
   function setDetailCountry(c){
@@ -2980,31 +2918,13 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (dt.country === c && (c === 'all' || state.country === c)) return;
     if (c !== 'all') state.country = c;
     dt.country = c;
-    dt.pickerOpen = false;
-    dt.cmpQ = '';
-    dt.dateOpen = false;
-    dt.dateDraft = null;
-    dt.dayOpen = false;
-    dt.dayDraft = null;
-    dt.error = null;
-    dt.hidden = new Set();
-    dt.data = null;
-    dt.loading = true;
-    const baseRng = baseTrendRange(dt.range);
-    const dstr = dt.range === 'hourly' ? detailHourlyKey(dt) : '';
-    if (c !== 'all'){
-      const tc = peekTrend(dt.id, baseRng, c, dstr);
-      dt.data = (tc && tc.data) ? tc.data : null;
-      dt.loading = !dt.data;
-      (dt.cmps || []).forEach(x=>{
-        const cx = peekTrend(x.id, baseRng, c, dstr);
-        x.data = (cx && cx.data) ? cx.data : null;
-        x.loading = false;
-        x.error = null;
-      });
-    }
-    fetchTrend();
+    resetDetail(dt);
   }
+  document.getElementById('refreshData').addEventListener('click', ()=>loadData(true));
+  document.getElementById('gameSearch').addEventListener('input', e=>{
+    state.q = e.target.value.trim().toLowerCase();
+    if (state.view === 'list' && state.d) render();
+  });
   document.getElementById('listControls').addEventListener('click', e=>{
     const cb = e.target.closest('#countrySeg button[data-country]');
     if (cb){ setCountry(cb.dataset.country); return; }
@@ -3131,6 +3051,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (dark) document.documentElement.dataset.theme = 'dark';
     else document.documentElement.removeAttribute('data-theme');
     try{ localStorage.setItem('qimai-theme', dark ? 'dark' : 'light'); }catch(e){}
+    document.getElementById('themeToggle').setAttribute('aria-pressed', String(dark));
     if (state.view === 'detail' && state.detail && state.detail.data && !state.detail.loading) safeDrawChart();
   });
 
@@ -3138,6 +3059,7 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   let prefetchTimer = null;
   const mainEl = document.getElementById('main');
   mainEl.addEventListener('pointerover', e=>{
+    if (e.pointerType === 'touch' || navigator.connection?.saveData) return;
     const row = e.target.closest('.rank-tr.row[data-id]');
     if (!row || (e.relatedTarget && row.contains(e.relatedTarget))) return;
     clearTimeout(prefetchTimer);
@@ -3160,15 +3082,15 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
   });
 
   /* ===== 启动：本地快照先秒开，再静默请求一次最新数据 ===== */
-  (async function init(){
-    if (restoreDataCache()){
-      route();
-      loadData(false);
-    } else {
-      await loadData(false);
-      route();
-    }
-  })();
+  document.getElementById('themeToggle').setAttribute('aria-pressed', String(isDark()));
+  restoreDataCache();
+  route();
+  loadData(false);
+  function refreshVisibleList(){
+    if (!document.hidden && state.view === 'list' && !state.data?.offline) loadData(false);
+  }
+  setInterval(refreshVisibleList, 60000);
+  document.addEventListener('visibilitychange', refreshVisibleList);
 })();
 </script>
 </body>

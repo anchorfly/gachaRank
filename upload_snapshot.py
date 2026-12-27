@@ -4,24 +4,16 @@ import hashlib
 import io
 import os
 import sys
+import json
+from pathlib import Path
 import tarfile
 import time
 
 import requests
+from rank_io import has_ranks, is_timestamp, load_cookie, TREND_NAME, MAX_UPLOAD
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 RENDER_BASE = (os.environ.get('RENDER_BASE_URL') or 'https://gacharank.onrender.com').rstrip('/')
-
-
-def load_cookie():
-    env_cookie = (os.environ.get('QIMAI_COOKIE') or '').strip()
-    if env_cookie:
-        return env_cookie
-    try:
-        with open(os.path.join(BASE, 'cookie.txt'), encoding='utf-8') as f:
-            return f.read().strip()
-    except Exception:
-        return ''
 
 
 def make_bundle(dist_dir):
@@ -30,15 +22,23 @@ def make_bundle(dist_dir):
         data_path = os.path.join(dist_dir, 'data.json')
         if not os.path.isfile(data_path):
             raise FileNotFoundError('data.json not found in ' + dist_dir)
+        data = json.loads(Path(data_path).read_bytes())
+        if not has_ranks(data) or not is_timestamp(data.get('fetched_ts')):
+            raise ValueError('无有效排名，取消上传')
+        active = {(str(g['id']), country) for country, group in data.get('countries', {}).items()
+                  for g in group['games'] if g.get('appid')}
         tf.add(data_path, arcname='data.json')
         trend_dir = os.path.join(dist_dir, 'trends')
         if os.path.isdir(trend_dir):
             for fn in sorted(os.listdir(trend_dir)):
-                if not fn.endswith('.json'):
+                match = TREND_NAME.fullmatch(fn)
+                if not match or (active and match.groups()[:2] not in active):
                     continue
                 fp = os.path.join(trend_dir, fn)
-                if os.path.isfile(fp):
+                if os.path.isfile(fp) and not os.path.islink(fp):
                     tf.add(fp, arcname='trends/' + fn)
+    if buf.tell() > MAX_UPLOAD:
+        raise ValueError('快照压缩后超过上传上限')
     return buf.getvalue()
 
 
@@ -55,11 +55,17 @@ def upload(dist_dir, retries=2, timeout=(5, 60)):
                 RENDER_BASE + '/api/ingest',
                 data=body,
                 headers={'Content-Type': 'application/gzip', 'X-Ingest-Key': key},
-                timeout=timeout,
+                timeout=timeout, allow_redirects=False,
             )
             if r.status_code == 200:
-                return r.json(), len(body)
-            last_err = 'HTTP %s %s' % (r.status_code, (r.text or '')[:160])
+                result = r.json()
+                if isinstance(result, dict) and result.get('ok') is True and result.get('files'):
+                    return result, len(body)
+                last_err = '服务器未确认保存快照'
+            else:
+                last_err = 'HTTP %s' % r.status_code
+                if r.status_code < 500 and r.status_code not in (408, 429):
+                    break
         except Exception as e:
             last_err = str(e)[:200]
         if attempt < retries:

@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
 import requests
+from rank_io import has_ranks
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
@@ -52,7 +53,9 @@ def last_refresh_log():
 
 
 def data_rank_sig(data):
-    cs = data.get('countries') if isinstance(data, dict) else None
+    if not has_ranks(data):
+        return ''
+    cs = data.get('countries')
     if not isinstance(cs, dict) or not cs:
         return ''
     rows = []
@@ -134,6 +137,7 @@ def probe_rank_signature(cache):
     bad = 0
     first_err = ''
     rate_limited = False
+    new_cache = {}
     for country in serve.COUNTRIES:
         arr = []
         for g in serve.GAMES:
@@ -146,7 +150,8 @@ def probe_rank_signature(cache):
                 cols, vals = serve.parse_rank(r)
                 if cols is None:
                     bad += 1
-                    msg = str((r or {}).get('msg') or ('code=%s' % (r or {}).get('code')))[:120]
+                    r = r if isinstance(r, dict) else {}
+                    msg = str(r.get('msg') or ('code=%s' % r.get('code')))[:120]
                     if is_rate_limit(msg):
                         rate_limited = True
                         first_err = msg
@@ -155,20 +160,22 @@ def probe_rank_signature(cache):
                     vals = cache.get((country, aid), [])
                 else:
                     ok += 1
-                    cache[(country, aid)] = vals
+                    new_cache[(country, aid)] = vals
             arr.append([aid, vals])
         countries[country] = arr
     if rate_limited or bad > max(1, len(items) // 10) or ok < max(1, int(len(items) * 0.9)):
         return '', 'rank incomplete ok=%d bad=%d need=%d err=%s' % (ok, bad, len(items), first_err)
+    cache.update(new_cache)
     rows = [[country, countries[country]] for country in sorted(countries.keys())]
     sig = hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
     return sig, ''
 
 
 def run_cycle():
-    t0 = time.time()
+    t0 = time.monotonic()
     env = os.environ.copy()
     env['TZ'] = 'Asia/Shanghai'
+    env['PYTHONUTF8'] = '1'
     env['FORCE_META'] = '1'
     args = [sys.executable, os.path.join(BASE, 'refresh_once.py'), '--force']
     p = subprocess.Popen(
@@ -195,7 +202,7 @@ def run_cycle():
             pass
         log('cycle timeout tail=%s' % last_refresh_log())
         return False
-    dt = time.time() - t0
+    dt = time.monotonic() - t0
     out = (out or '').strip().replace('\n', ' | ')[:300]
     err = (err or '').strip().replace('\n', ' | ')[:300]
     tail = last_refresh_log()
@@ -220,8 +227,11 @@ def main():
 
     while time.monotonic() < deadline and cycles < max_cycles:
         ping_render()
-        probe_start = time.time()
-        sig, err = probe_rank_signature(probe_cache)
+        probe_start = time.monotonic()
+        try:
+            sig, err = probe_rank_signature(probe_cache)
+        except Exception as exc:
+            sig, err = '', 'probe error (%s)' % type(exc).__name__
         if not sig:
             log('probe failed err=%s' % err)
             if is_rate_limit(err):
@@ -235,7 +245,7 @@ def main():
         if last_sig and sig == last_sig:
             log('probe unchanged sig=%s' % sig[:12])
             remain = deadline - time.monotonic()
-            wait_s = probe_start + interval - time.time()
+            wait_s = probe_start + interval - time.monotonic()
             if wait_s > 0 and remain > 0:
                 time.sleep(min(wait_s, remain))
             continue
@@ -266,7 +276,7 @@ def main():
                 time.sleep(min(cool, remain))
 
         remain = deadline - time.monotonic()
-        wait_s = probe_start + interval - time.time()
+        wait_s = probe_start + interval - time.monotonic()
         if wait_s > 0 and remain > 0:
             time.sleep(min(wait_s, remain))
 

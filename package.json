@@ -1,0 +1,10 @@
+{
+  "name": "gacharank-browser-tests",
+  "private": true,
+  "scripts": {
+    "test": "node tests/browser.cjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.1"
+  }
+}

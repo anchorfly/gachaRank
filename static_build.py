@@ -2,34 +2,58 @@
 """把当前服务端数据预先抓取成纯静态文件，供 GitHub Pages 免费托管。
 
 用法：
-    python static_build.py [输出目录]
+    python static_build.py [输出目录] [--frontend-only]
 
-生成：
-    index.html（把 /api/data、/api/trend 改成静态文件路径）
-    data.json（榜单快照）
-    trends/<appid>_<range>.json（每款游戏 4 个时间范围的趋势）
+仅更新页面时不会请求网络或改写榜单和趋势快照。
 """
-import json, os, shutil, sys, threading, time
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from rank_io import atomic_write_bytes, has_ranks, is_timestamp, json_bytes, render_index
+
 BASE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, BASE)
+HOURLY_DAYS_AGO = 91
 
 
-def main():
-    out_dir = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(BASE, 'dist_static')
-    os.makedirs(os.path.join(out_dir, 'trends'), exist_ok=True)
+def _copy_if_changed(src, dst):
+    try:
+        ss, ds = os.stat(src), os.stat(dst)
+        if ds.st_size == ss.st_size and ds.st_mtime_ns == ss.st_mtime_ns:
+            return dst
+    except OSError:
+        pass
+    return shutil.copy2(src, dst)
 
-    import serve
-    # 静态构建不需要维护按天小时级内存缓存，避免预抓取大量历史趋势时额外占内存
-    serve.HOURLY_CACHE_ENABLED = False
+
+def write_frontend(out_dir, stage=None):
+    out_dir = Path(out_dir)
+    if out_dir.resolve() == Path(BASE).resolve():
+        raise ValueError('输出目录不能是源码目录')
+    out_dir.mkdir(exist_ok=True, parents=True)
+    hourly = {p.name for p in (out_dir / 'trends').glob('*_hourly.json')}
+    if stage:
+        hourly.update(p.name for p in (stage / 'trends').glob('*_hourly.json'))
+    html = render_index(static=True, hourly_files=hourly)
+    up_src = Path(BASE) / 'up'
+    if up_src.is_dir():
+        shutil.copytree(up_src, out_dir / 'up', dirs_exist_ok=True, copy_function=_copy_if_changed)
+    atomic_write_bytes(out_dir / 'index.html', html.encode('utf-8'))
+    (out_dir / '.nojekyll').touch(exist_ok=True)
+
+
+def build_data(serve, out_dir):
+    trends_dir = Path(out_dir) / 'trends'
+    trends_dir.mkdir(parents=True, exist_ok=True)
 
     # 监视到快照变化触发全量构建时，强制刷新 appinfo，保证 data.json 的 snapshot 时间同步更新
     if os.environ.get('FORCE_META') == '1':
         serve.STORE.meta_ts = 0
-
-    # 静态构建只使用已有更新缓存，不启动后台 TapTap 抓取线程
-    serve.UPDATES.ensure_updates = lambda games=None: None
 
     games = serve.GAMES
 
@@ -39,7 +63,7 @@ def main():
     for g in games:
         aid = g['id']
         c = serve.VERSION_CACHE.get(aid)
-        if not c or now - c.get('ts', 0) > serve.VERSION_TTL:
+        if not serve.version_is_current(c, now):
             stale_versions.append(aid)
     if stale_versions:
         tv = time.time()
@@ -47,40 +71,28 @@ def main():
         for aid in stale_versions:
             vc = serve.PRIMARY_COUNTRY.get(str(aid), 'cn')
             v_in.append({'path': '/app/version', 'params': {'appid': serve.appid_for(aid, vc) or aid, 'country': vc}})
-        try:
-            v_urls = serve.sign(v_in)
-        except Exception:
-            v_urls = [None] * len(stale_versions)
+        v_urls = serve.sign(v_in)
         with ThreadPoolExecutor(max_workers=8) as ex:
             list(ex.map(lambda pair: serve.fetch_versions(pair[0], pre_url=pair[1], save=False), zip(stale_versions, v_urls)))
         serve.save_versions_cache()
         print('versions refreshed=%d in %.1fs' % (len(stale_versions), time.time() - tv), flush=True)
 
     # 更新日期缓存过期或新增游戏缺缓存时同步刷新
-    if (not serve.UPDATES._CACHE) or (now - serve.UPDATES._CACHE_TS > serve.UPDATES.TTL) or any(g['id'] not in serve.UPDATES._CACHE for g in games):
+    if serve.UPDATES.updates_due(games):
         tu = time.time()
-        cache = serve.UPDATES.build_updates_cache(games)
-        if cache.get('games'):
-            tmp = '%s.%d.%d.tmp' % (serve.UPDATES.UPDATES_FILE, os.getpid(), threading.get_ident())
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(cache, f, ensure_ascii=False, separators=(',', ':'))
-            os.replace(tmp, serve.UPDATES.UPDATES_FILE)
-            with serve.UPDATES._LOCK:
-                serve.UPDATES._CACHE = cache['games']
-                serve.UPDATES._CACHE_TS = float(cache.get('ts') or time.time())
-            print('updates refreshed=%d in %.1fs' % (len(cache['games']), time.time() - tu), flush=True)
+        count = serve.UPDATES.refresh_updates(games)
+        print('updates refreshed=%d in %.1fs' % (count, time.time() - tu), flush=True)
 
     # 1) 榜单数据
     t0 = time.time()
-    data = serve.STORE.refresh()
-    if not data or not data.get('ok'):
+    data = serve.STORE.refresh(update_dates=False)
+    if not has_ranks(data) or not is_timestamp(data.get('fetched_ts')):
         raise SystemExit('rank data failed')
     ok_rank = data.get('ok_rank', 0) or 0
     need_rank = data.get('need_rank', 0) or 0
-    if need_rank >= 20 and ok_rank < int(need_rank * 0.9):
+    if not need_rank or ok_rank * 10 < need_rank * 9:
         raise SystemExit('qimai rate limited: rank data incomplete ok_rank=%s need=%s' % (ok_rank, need_rank))
-    with open(os.path.join(out_dir, 'data.json'), 'w', encoding='utf-8') as f:
-        json.dump(data, f, ensure_ascii=False, separators=(',', ':'))
+    (Path(out_dir) / 'data.json').write_bytes(json_bytes(data))
     print('data.json games=%d ok_rank=%d in %.1fs' % (len(data['devices']['iphone']['games']), data.get('ok_rank', 0), time.time() - t0), flush=True)
 
     # 2) 全部游戏 × 全部国家/地区 × 全部时间范围的趋势（无海外版本的游戏跳过）
@@ -111,11 +123,11 @@ def main():
             year_daily_idx[job] = len(signed_inputs)
             signed_inputs.append({'path': '/app/rankMore', 'params': dp})
     # 国服小时级数据直接复用近三个月趋势响应里的 day=0 小时表；
-    # 海外地区趋势是日级数据，额外请求最近 7 天小时表，既生成小时级静态文件，也预热当日最高排名。
+    # 海外地区趋势是日级数据，额外请求与前端可选范围一致的小时表，既生成小时级静态文件，也预热当日最高排名。
     hourly_pairs = sorted(set((job[0], job[1]) for job in jobs if job[1] != 'cn'))
     hourly_idx = {}
     for pair in hourly_pairs:
-        params = serve.hourly_window_request_params(pair[0], pair[1], days=6)
+        params = serve.hourly_window_request_params(pair[0], pair[1], days=HOURLY_DAYS_AGO)
         if params:
             hourly_idx[pair] = len(signed_inputs)
             signed_inputs.append({'path': '/app/rankMore', 'params': params})
@@ -127,15 +139,14 @@ def main():
     print('trends signed=%d hourly=%d year_daily=%d in %.1fs' % (len(jobs), len(hourly_urls), len(year_daily_urls), time.time() - ts), flush=True)
 
     def write_hourly(game_id, country, payload):
-        with open(os.path.join(out_dir, 'trends', '%s_%s_hourly.json' % (game_id, country)), 'w', encoding='utf-8') as f:
-            json.dump(payload, f, ensure_ascii=False, separators=(',', ':'))
+        (trends_dir / ('%s_%s_hourly.json' % (game_id, country))).write_bytes(json_bytes(payload))
 
     # 预先生成非国服最近几天的多日小时级静态文件，同时预热当日最高排名缓存
     hourly_failed = []
     if hourly_urls:
         th = time.time()
         with ThreadPoolExecutor(max_workers=12) as ex:
-            futs = {ex.submit(serve.fetch_hourly_window_payload, pair[0], pair[1], 6, url): pair for pair, url in hourly_urls.items()}
+            futs = {ex.submit(serve.fetch_hourly_window_payload, pair[0], pair[1], HOURLY_DAYS_AGO, url): pair for pair, url in hourly_urls.items()}
             for fut in as_completed(futs):
                 pair = futs[fut]
                 try:
@@ -158,7 +169,7 @@ def main():
             rh_idx = {}
             for pair, _ in hourly_failed:
                 rh_idx[pair] = len(rh_in)
-                rh_in.append({'path': '/app/rankMore', 'params': serve.hourly_window_request_params(pair[0], pair[1], days=6)})
+                rh_in.append({'path': '/app/rankMore', 'params': serve.hourly_window_request_params(pair[0], pair[1], days=HOURLY_DAYS_AGO)})
             rh_signed = serve.sign(rh_in)
             rh_urls = {pair: rh_signed[i] for pair, i in rh_idx.items()}
         except Exception:
@@ -166,7 +177,7 @@ def main():
         still_h = []
         with ThreadPoolExecutor(max_workers=6) as ex:
             rfuts = {
-                ex.submit(serve.fetch_hourly_window_payload, pair[0], pair[1], 6, rh_urls.get(pair)): pair
+                ex.submit(serve.fetch_hourly_window_payload, pair[0], pair[1], HOURLY_DAYS_AGO, rh_urls.get(pair)): pair
                 for pair, _ in hourly_failed
             }
             for fut in as_completed(rfuts):
@@ -195,8 +206,7 @@ def main():
 
     def write_trend(game_id, country, rng, r):
         hourly_payload = r.pop('hourly', None)
-        with open(os.path.join(out_dir, 'trends', '%s_%s_%s.json' % (game_id, country, rng)), 'w', encoding='utf-8') as f:
-            json.dump(r, f, ensure_ascii=False, separators=(',', ':'))
+        (trends_dir / ('%s_%s_%s.json' % (game_id, country, rng))).write_bytes(json_bytes(r))
         if country == 'cn' and rng == '3m' and hourly_payload is not None:
             write_hourly(game_id, country, hourly_payload)
 
@@ -252,32 +262,51 @@ def main():
         failed = still
     print('trends total=%d failed=%d in %.1fs' % (len(jobs), len(failed), time.time() - t1), flush=True)
 
-    # 3) 改写前端接口地址为静态相对路径
-    with open(os.path.join(BASE, 'index.html'), encoding='utf-8') as f:
-        html = f.read()
-    html2 = html.replace(
-        "fetch('/api/data' + (force ? '?fresh=1' : ''), {cache:'no-store'})",
-        "fetch('data.json?ts=' + Date.now(), {cache:'no-store'})",
-    )
-    if "'/api/data'" in html2:
-        print('WARN: api path replacement incomplete', flush=True)
-    with open(os.path.join(out_dir, 'index.html'), 'w', encoding='utf-8') as f:
-        f.write(html2)
-    with open(os.path.join(out_dir, '.nojekyll'), 'w', encoding='utf-8'):
-        pass
-    up_src = os.path.join(BASE, 'up')
-    if os.path.isdir(up_src):
-        def _copy_if_changed(src, dst):
+
+def build_site(out_dir):
+    import serve
+
+    if not serve.COOKIE:
+        raise SystemExit('未配置数据源凭据，仅更新页面请使用 --frontend-only')
+    out_dir = Path(out_dir).resolve()
+    if out_dir == Path(BASE).resolve():
+        raise ValueError('输出目录不能是源码目录')
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    # 抓取失败或被限流时，不发布构建了一半的文件。榜单最后替换。
+    with tempfile.TemporaryDirectory(dir=out_dir.parent, prefix='.rank-build-') as tmp:
+        stage = Path(tmp)
+        old_setting = serve.HOURLY_CACHE_ENABLED
+        try:
+            serve.HOURLY_CACHE_ENABLED = False
+            build_data(serve, stage)
+        finally:
+            serve.HOURLY_CACHE_ENABLED = old_setting
+        target = out_dir / 'data.json'
+        if target.exists():
             try:
-                ss = os.stat(src)
-                ds = os.stat(dst)
-                if ds.st_size == ss.st_size and int(ds.st_mtime) == int(ss.st_mtime):
-                    return dst
-            except OSError:
-                pass
-            return shutil.copy2(src, dst)
-        shutil.copytree(up_src, os.path.join(out_dir, 'up'), dirs_exist_ok=True, copy_function=_copy_if_changed)
-    print('done ->', out_dir, flush=True)
+                previous = json.loads(target.read_bytes())
+            except ValueError:
+                previous = {}
+            new_time = json.loads((stage / 'data.json').read_bytes())['fetched_ts']
+            if has_ranks(previous) and is_timestamp(previous.get('fetched_ts')) and previous['fetched_ts'] > new_time:
+                raise ValueError('已存在更新时间更晚的榜单')
+        write_frontend(out_dir, stage)
+        (out_dir / 'trends').mkdir(exist_ok=True)
+        for trend in (stage / 'trends').glob('*.json'):
+            os.replace(trend, out_dir / 'trends' / trend.name)
+        os.replace(stage / 'data.json', target)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('output', type=Path, nargs='?', default=Path(BASE) / 'dist_static')
+    parser.add_argument('--frontend-only', action='store_true', help='只同步页面和本地图片')
+    args = parser.parse_args()
+    if args.frontend_only:
+        write_frontend(args.output)
+    else:
+        build_site(args.output)
+    print('done ->', args.output, flush=True)
 
 
 if __name__ == '__main__':

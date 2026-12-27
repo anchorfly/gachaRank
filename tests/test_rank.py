@@ -1,0 +1,393 @@
+"""离线回归测试。所有外部请求及写入均隔离。"""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from datetime import date, datetime, timedelta
+import gzip
+import http.client
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+import requests
+import rank_io
+import refresh_once
+import static_build
+import updates_source as updates
+import upload_snapshot
+
+with patch.dict(os.environ, {'GACHARANK_OFFLINE': '1', 'PORT': ''}):
+    import serve
+    import cloud_refresh_loop as cloud
+
+
+GAME = '1467190251'
+NOW = datetime(2026, 3, 1, 12, tzinfo=serve.TZ8)
+
+
+def snapshot(stamp=None, rank=5):
+    group = {'games': [{'name': '样例', 'id': GAME, 'appid': GAME, 'cols': ['游戏'], 'rank': [rank]}]}
+    return {'ok': True, 'fetched_ts': stamp or time.time(), 'fetched_at': '2026-03-01 12:00:00',
+            'devices': {'iphone': group}, 'countries': {'cn': group}, 'ok_rank': 1, 'need_rank': 1}
+
+
+def bundle(data, files=()):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode='w:gz') as archive:
+        for name, entry in [('data.json', data), *files]:
+            raw = rank_io.json_bytes(entry)
+            member = tarfile.TarInfo(name)
+            member.size = len(raw)
+            archive.addfile(member, io.BytesIO(raw))
+    return buf.getvalue()
+
+
+def ranks(*pairs):
+    return {'code': 10000, 'data': {'table_header': {'36': '总榜'}, 'step': 3600,
+            'table': [{'date': int(t.timestamp()*1000), '36': v} for t, v in pairs]}}
+
+
+class Isolated(unittest.TestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.temp = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.stack.enter_context(patch.dict(os.environ, {'PORT': ''}))
+        self.stack.enter_context(patch.multiple(
+            serve, VERSION_CACHE_FILE=self.temp/'versions.json', DATA_CACHE_FILE=self.temp/'cache.json', STATIC_DIR=self.temp,
+            META_CACHE_FILE=self.temp/'meta.json', LIVE_SNAPSHOT_FILE=self.temp/'snapshot.gz',
+            LIVE_FILES={}, LIVE_META={}, _LIVE_API_CACHE={}, _STATIC_API_CACHE={},
+            DAY_CACHE={}, TODAY_HIGH_CACHE={}, TREND_CACHE={}, PRE_TREND_CACHE={},
+            OFFLINE=False, COOKIE='fixture', INGEST_KEY='fixture',
+            sign=Mock(side_effect=AssertionError("不允许调用实际数据源"))))
+        self.stack.enter_context(patch.object(
+            requests.Session, 'request', side_effect=AssertionError("不允许外部请求")))
+
+
+class DataTests(Isolated):
+    def test_rank_normalization(self):
+        raw = [None, True, -2, 0, 1.5, float('inf'), float('nan'), '#12', '²', '5', '8'*5000]
+        self.assertEqual([serve._rank_val(v) for v in raw], [None]*7 + [12, None, 5, None])
+        for response in [None, [], {'code': 10000, 'realTimeRank': 1},
+                         {'code': 10000, 'realTimeRank': [['', {}], []]}]:
+            self.assertEqual(serve.parse_rank(response), (None, None))
+        j = {'code': 10000, 'realTimeRank': [['', '游戏', '总榜'], ['畅销', {'ranking': '#3'}]]}
+        self.assertEqual(serve.parse_rank(j), (['游戏', '总榜'], [3, None]))
+
+    def test_version_entry_requires_both_time_and_data(self):
+        now = time.time()
+        self.assertFalse(serve.version_is_current({'ts': now}, now))
+        self.assertTrue(serve.version_is_current({'ts': now, 'data': []}, now))
+        self.assertFalse(serve.version_is_current({'ts': 'bad', 'data': []}, now))
+
+    def test_calendar(self):
+        self.assertEqual(serve.parse_cn_date('2024年2月29日'), '2024-02-29')
+        self.assertFalse(serve.parse_cn_date('2025年2月29日'))
+        self.assertEqual(serve._month_bounds_for(date(2024, 2, 1), date(2024, 3, 1)),
+                         (date(2024, 2, 1), date(2024, 2, 29)))
+        previous = datetime(2025, 12, 31, 20, tzinfo=serve.TZ8)
+        post = {'ct': int(previous.timestamp()*1000), 'title': '1月1日更新公告'}
+        self.assertEqual(updates.parse_update_date(post), date(2026, 1, 1))
+        self.assertIsNone(updates.parse_update_date(dict(post, ct='bad')))
+
+    def test_timeline_does_not_mark_future_as_latest(self):
+        with patch.object(updates, '_UP_TIMELINES', {GAME: [['2099-01-01', '角色']]}):
+            self.assertEqual(updates.get_update(GAME)['latest'], '')
+
+    def test_failed_updates_keep_previous(self):
+        old = {'latest': '2026-01-01', 'dates': []}
+        with patch.object(updates, '_CACHE', {'123': old}), patch.object(updates, '_build_one', side_effect=OSError):
+            result = updates.build_updates_cache([{'id': '123', 'name': '测试'}])
+        self.assertEqual(result['games']['123'], old)
+
+    def test_empty_rank_is_not_success(self):
+        store = serve.Store()
+        store.refresh = Mock(return_value=snapshot(rank=None))
+        self.assertFalse(store.get()['ok'])
+        self.assertIsNone(store.data)
+        self.assertFalse(store.get(force=True)['ok'])
+        store.refresh.assert_called_once()
+
+    def test_failed_refresh_preserves_data_and_backs_off(self):
+        original = snapshot(100)
+        rank_io.atomic_write_json(serve.DATA_CACHE_FILE, original)
+        store = serve.Store()
+        store.refresh = Mock(return_value=dict(snapshot(), ok_rank=0))
+        self.assertTrue(store.get(force=True)['stale'])
+        self.assertEqual(store.get()['fetched_ts'], 100)
+        self.assertEqual(json.loads(serve.DATA_CACHE_FILE.read_bytes()), original)
+        store.refresh.assert_called_once()
+        self.assertFalse(store.refreshing)
+
+    def test_cached_snapshot_missing_time(self):
+        rank_io.atomic_write_json(serve.DATA_CACHE_FILE, dict(snapshot(), fetched_ts='bad'))
+        self.assertIsNone(serve.Store().data)
+
+    def test_newest_valid_snapshot_wins_on_restart(self):
+        rank_io.atomic_write_json(serve.DATA_CACHE_FILE, snapshot(100))
+        rank_io.atomic_write_json(self.temp/'data.json', snapshot(200))
+        self.assertEqual(serve.Store().data['fetched_ts'], 200)
+
+    def test_concurrent_cold_start(self):
+        store = serve.Store()
+        gate = threading.Event()
+        def fetch():
+            self.assertTrue(gate.wait(3))
+            return snapshot()
+        store.refresh = Mock(side_effect=fetch)
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            futures = [pool.submit(store.get) for _ in range(10)]
+            gate.set()
+            results = [f.result(timeout=5) for f in futures]
+        self.assertTrue(all(j['ok'] and not j['refreshing'] for j in results))
+        store.refresh.assert_called_once()
+        self.assertEqual(len({r['fetched_ts'] for r in results}), 1)
+
+    def test_atomic_io_failure(self):
+        path = self.temp / 'out.json'
+        path.write_bytes(b'old')
+        with patch.object(os, 'replace', side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                rank_io.atomic_write_json(path, snapshot())
+        self.assertEqual(path.read_bytes(), b'old')
+        self.assertEqual(list(self.temp.glob('*.tmp')), [])
+
+    def test_partial_refresh_does_not_copy_other_region(self):
+        store = serve.Store()
+        store.meta = {GAME: {}}
+        store.meta_ts = time.time()
+        store.data = snapshot(rank=9)
+        def fetch(req, timeout=None):
+            if req['params']['country'] == 'jp':
+                return {'code':10000, 'realTimeRank':[['', '游戏'], ['畅销', {'ranking':7}]]}
+            return {'code':-1}
+        with patch.multiple(serve, GAMES=[{'id':GAME,'name':'样例'}], COUNTRIES=('cn', 'jp', 'us'),
+                            sign=lambda items:items, http_get_json=fetch):
+            result = store.refresh(update_dates=False)
+        cn, jp, us = [result['countries'][c]['games'][0] for c in ('cn', 'jp', 'us')]
+        self.assertEqual((cn['rank'],cn['rank_status']), ([9], 'cached'))
+        self.assertEqual(jp['rank'], [7])
+        self.assertEqual((us['rank'],us['rank_status']), ([], 'unavailable'))
+
+    def test_request_error_no_sensitive_data(self):
+        with patch.object(serve.SESSION, 'get', side_effect=requests.Timeout('private')):
+            self.assertNotIn('private', str(serve.http_get_json('test')))
+
+
+class TrendTests(Isolated):
+    def setUp(self):
+        super().setUp()
+        self.stack.enter_context(patch.object(serve, 'now_bj', return_value=NOW))
+
+    def test_beijing_buckets_and_hourly_cache(self):
+        midnight = NOW.replace(hour=0)
+        response = ranks((midnight-timedelta(minutes=1), 9), (midnight, 8), (NOW, 4))
+        response['data']['table'] += [None, {'date': float('inf')}, {'date': 10**500}]
+        with patch.object(serve, 'http_get_json', return_value=response) as http:
+            a = serve.fetch_trend(GAME, pre_url='fixture')
+            b = serve.fetch_trend(GAME, pre_url='fixture', include_hourly=True)
+            c = serve.fetch_day_trend(GAME, '2026-03-01')
+        self.assertEqual([p[1] for p in a['series'][0]['points']], [9, 4])
+        self.assertEqual(len(b['hourly']['series'][0]['points']), 3)
+        self.assertNotIn('hourly', a)
+        self.assertTrue(c['cached'])
+        self.assertEqual(len(c['series'][0]['points']), 2)
+        self.assertEqual(http.call_count, 2)
+
+    def test_year_with_daily_data_only(self):
+        daily = ranks((NOW-timedelta(days=190), 10))
+        with patch.object(serve, 'http_get_json', side_effect=[{'code': 20000}, daily]):
+            result = serve.fetch_trend(GAME, 'year', pre_url='a', daily_pre_url='b')
+        self.assertEqual(result['series'][0]['points'][0][1], 10)
+
+    def test_international_high_for_missing_today(self):
+        daily = ranks((NOW-timedelta(days=1), 45))
+        with patch.object(serve, 'http_get_json', return_value=daily), patch.object(
+                serve, 'fetch_today_high', return_value={'36': 21}):
+            result = serve.fetch_trend(GAME, country='jp', pre_url='a')
+        self.assertEqual([p[1] for p in result['series'][0]['points']], [45, 21])
+
+    def test_date_validation_and_partial_cache(self):
+        for day in ['2026-02-29', '2026-03-02', '2025-03-01', 'bad']:
+            self.assertFalse(serve.fetch_day_trend(GAME, day)['ok'])
+        serve.DAY_CACHE['fixture'] = {'ts': 100, 'data': {'_partial': 1}}
+        self.assertIsNone(serve._get_day_cache('fixture', False, 101))
+
+    def test_one_static_fetch_when_concurrent(self):
+        def slow(*args, **kwargs):
+            time.sleep(0.06)
+            return Mock(status_code=200, json=lambda:snapshot())
+        with patch.object(serve.PUBLIC_SESSION, 'get', side_effect=slow) as get:
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                items = list(pool.map(lambda i:serve._live_snapshot_entry(), range(8)))
+            get.assert_called_once()
+        self.assertTrue(all(i[0]['source']=='static_fallback' for i in items))
+
+    def test_hourly_fallback_cached_until_new_generation(self):
+        fake = {'ok': True, 'game_id': GAME, 'country': 'cn', 'range': 'hourly', 'series': []}
+        with patch.object(serve.PUBLIC_SESSION, 'get', return_value=Mock(status_code=404)) as get, \
+                patch.object(serve, 'fetch_hourly_window_payload', return_value=fake) as fetch:
+            self.assertEqual(serve.resolve_trend(GAME, 'hourly', 'cn')['source'], 'live_fallback')
+            self.assertTrue(serve.resolve_trend(GAME, 'hourly', 'cn')['cached'])
+            serve._apply_live_bundle(bundle(snapshot(), [('trends/'+GAME+'_cn_hourly.json',fake)]), persist=False)
+            self.assertEqual(serve.resolve_trend(GAME, 'hourly', 'cn')['source'], 'snapshot')
+        get.assert_called_once()
+        fetch.assert_called_once()
+
+    def test_inflight_exception_does_not_poison_cache(self):
+        job = Mock(side_effect=[ValueError, 'ok'])
+        @serve.share_inflight
+        def get():
+            return job()
+        with self.assertRaises(ValueError):
+            get()
+        self.assertEqual(get(), 'ok')
+
+
+class PublishingTests(Isolated):
+    def test_bundle_checks_and_order(self):
+        serve._apply_live_bundle(bundle(snapshot(200)))
+        saved = serve.LIVE_SNAPSHOT_FILE.read_bytes()
+        for body in [bundle(snapshot(100)), bundle(snapshot(300, None)),
+                     bundle(snapshot(300), [('data.json', snapshot())]),
+                     bundle(snapshot(300), [('trends/123_cn_week.json', {'ok': True})])]:
+            with self.assertRaises(ValueError):
+                serve._apply_live_bundle(body)
+        self.assertEqual(serve.LIVE_SNAPSHOT_FILE.read_bytes(), saved)
+        self.assertEqual(serve._live_snapshot_entry()[0]['fetched_ts'], 200)
+        with patch.object(serve, 'MAX_UNPACKED', 128), self.assertRaises(ValueError):
+            serve._extract_live_bundle(saved)
+
+    def test_reject_malformed_trend_points(self):
+        name = 'trends/' + GAME + '_cn_week.json'
+        data = {'ok':True, 'game_id':GAME, 'country':'cn', 'range':'week',
+                'series':[{'id':'36', 'points':[[123, 'abc']]}]}
+        with self.assertRaises(ValueError):
+            serve._apply_live_bundle(bundle(snapshot(), [(name, data)]), persist=False)
+
+    def test_failed_write_preserves_live(self):
+        serve._apply_live_bundle(bundle(snapshot(100)), persist=False)
+        with patch.object(serve, 'atomic_write_bytes', side_effect=OSError), self.assertRaises(OSError):
+            serve._apply_live_bundle(bundle(snapshot(200)))
+        self.assertEqual(serve.LIVE_META['fetched_ts'], 100)
+
+    def test_failed_build_preserves_output(self):
+        target = self.temp/'dist'
+        target.mkdir()
+        (target/'data.json').write_bytes(b'old')
+        def fail(module, folder):
+            (folder/'data.json').write_bytes(b'partial')
+            raise SystemExit('failed')
+        with patch.object(static_build, 'build_data', side_effect=fail), self.assertRaises(SystemExit):
+            static_build.build_site(target)
+        self.assertEqual((target/'data.json').read_bytes(), b'old')
+        self.assertEqual(list(self.temp.glob('.rank-build-*')), [])
+        self.assertTrue(serve.HOURLY_CACHE_ENABLED)
+
+    def test_build_and_upload_round_trip(self):
+        target = self.temp/'dist'
+        game = {'name':'测试', 'id': GAME}
+        response = ranks((serve.now_bj(), 1))
+        with patch.multiple(serve, GAMES=[game], COUNTRIES=('cn', 'jp'),
+                            VERSION_CACHE={GAME:{'ts':time.time()}},
+                            sign=lambda items:['mock']*len(items),
+                            http_get_json=lambda *a,**k:response), \
+                patch.object(serve.STORE, 'refresh', return_value=snapshot()), \
+                patch.object(updates, 'updates_due', return_value=False), \
+                patch.object(static_build.shutil, 'copytree'):
+            static_build.build_site(target)
+        self.assertEqual(len(list((target/'trends').glob('*.json'))), 10)
+        self.assertIn('const STATIC_SITE = true;', (target/'index.html').read_text(encoding='utf-8'))
+        body = upload_snapshot.make_bundle(target)
+        info = serve._apply_live_bundle(body)
+        self.assertEqual(info['count'], 6)  # 快照只收录国服，旧的其他地区文件不能混入。
+        self.assertEqual(serve.resolve_trend(GAME, 'hourly', 'cn')['series'][0]['points'][0][1], 1)
+
+    def test_upload_rejects_invalid_success_and_no_redirects(self):
+        with patch.object(upload_snapshot, 'load_cookie', return_value='test'), \
+                patch.object(upload_snapshot, 'make_bundle', return_value=b'data'), \
+                patch.object(requests, 'post', return_value=Mock(status_code=200, json=lambda:{'ok':False})) as post:
+            with self.assertRaises(RuntimeError):
+                upload_snapshot.upload('unused', retries=0)
+        self.assertFalse(post.call_args.kwargs['allow_redirects'])
+
+    def test_scheduler_timeout_never_uploads(self):
+        with patch.object(refresh_once, 'DIST_DIR', self.temp), \
+                patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('mock', 2)), \
+                patch.object(upload_snapshot, 'upload') as send:
+            log = Mock()
+            self.assertEqual(refresh_once.run_cycle(log_event=log, timeout=2), 1)
+            send.assert_not_called()
+            log.assert_called_once_with('BUILD_TIMEOUT after 2s')
+
+    def test_probe_and_snapshot_agree(self):
+        fake = {'code':10000, 'realTimeRank':[['', '游戏'], ['畅销', {'ranking':'5'}]]}
+        with patch.multiple(serve, GAMES=[{'id':GAME}], COUNTRIES=('cn',),
+                            sign=lambda items:['test'], http_get_json=lambda url:fake):
+            sig, err = cloud.probe_rank_signature({})
+        self.assertFalse(err)
+        self.assertEqual(sig, cloud.data_rank_sig(snapshot()))
+
+
+class HttpTests(Isolated):
+    def setUp(self):
+        super().setUp()
+        store = serve.Store()
+        store.data = snapshot()
+        self.stack.enter_context(patch.multiple(serve, STORE=store, OFFLINE=True, COOKIE=''))
+        self.server = serve.ThreadingHTTPServer(('127.0.0.1', 0), serve.Handler)
+        self.stack.enter_context(self.server)
+        threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval':0.01}, daemon=True).start()
+        self.stack.callback(self.server.shutdown)
+
+    def call(self, path, method='GET', headers=None, body=None):
+        conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=4)
+        try:
+            conn.request(method, path, body=body, headers=headers or {})
+            res = conn.getresponse()
+            return res.status, dict(res.getheaders()), res.read()
+        finally:
+            conn.close()
+
+    def test_compression_head_and_offline(self):
+        status, headers, body = self.call('/', headers={'Accept-Encoding':'gzip'})
+        self.assertEqual(status, 200)
+        self.assertEqual(headers['Content-Encoding'],'gzip')
+        self.assertEqual(gzip.decompress(body), serve.public_index_html())
+        self.assertLess(len(body), len(serve.public_index_html())//2)
+        _, headers, body = self.call('/', 'HEAD', {'Accept-Encoding':'gzip;q=0'})
+        self.assertNotIn('Content-Encoding', headers)
+        self.assertEqual(body, b'')
+        self.assertEqual(int(headers['Content-Length']), len(serve.public_index_html()))
+        self.assertTrue(json.loads(self.call('/api/data?fresh=1')[2])['offline'])
+
+    def test_hourly_missing_offline(self):
+        status, _, body = self.call('/api/hourly?id=' + GAME)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['series'], [])
+        self.assertIn('未收录', json.loads(body)['empty_reason'])
+
+    def test_bad_parameters(self):
+        for path in ['/api/day?id=1&date=2026-02-30','/api/trend?id=xyz','/api/trend?id=1&country=bad',
+                     '/api/trend?id=1&range=bad', '/api/trend?id=123456789123456789']:
+            self.assertEqual(self.call(path)[0], 400, path)
+        for path in ['/cookie.txt', '/up/../cookie.txt','/live/trends/anything.json']:
+            self.assertEqual(self.call(path)[0], 404)
+
+    def test_ingest(self):
+        path, key = '/api/ingest', {'X-Ingest-Key':'fixture'}
+        self.assertEqual(self.call(path,'POST',{},b'x')[0], 403)
+        self.assertEqual(self.call(path,'POST',key,b'xx')[0], 400)
+        self.assertEqual(self.call(path,'POST',key,bundle(snapshot()))[0], 200)
+        self.assertEqual(self.call('/live/data.json')[0], 200)
+
+
+if __name__ == '__main__':
+    unittest.main()

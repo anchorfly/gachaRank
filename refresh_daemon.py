@@ -7,46 +7,22 @@
 窗口外每 15 分钟刷新一次；同时每 3 分钟 ping 一次 Render 保持服务唤醒。
 """
 import os
-import socket
-import subprocess
-import sys
 import tempfile
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 import requests
 
-BASE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, BASE)
 import upload_snapshot
+from refresh_once import WINDOWS, acquire_single_instance, in_fast_window, now_bj, run_cycle
 
-TZ = timezone(timedelta(hours=8))
-WINDOWS = [
-    ((6, 0), (10, 0)),
-    ((10, 0), (13, 0)),
-    ((14, 0), (18, 0)),
-    ((18, 0), (21, 0)),
-]
-DIST_DIR = os.path.join(tempfile.gettempdir(), 'gacharank_live_dist')
 LOG_PATH = os.path.join(tempfile.gettempdir(), 'gacharank_refresh_daemon.log')
 RENDER_BASE = upload_snapshot.RENDER_BASE
-LOCK_PORT = 8799
-
-
-def now_bj():
-    return datetime.now(TZ)
 
 
 def at_time(day, hm):
     return day.replace(hour=hm[0], minute=hm[1], second=0, microsecond=0)
-
-
-def in_fast_window(dt):
-    for start, end in WINDOWS:
-        if at_time(dt, start) <= dt < at_time(dt, end):
-            return True
-    return False
 
 
 def next_window_start(dt):
@@ -81,44 +57,6 @@ def keepalive_loop(stop_event):
         stop_event.wait(180)
 
 
-def run_cycle():
-    t0 = time.time()
-    os.makedirs(DIST_DIR, exist_ok=True)
-    cp = subprocess.run(
-        [sys.executable, os.path.join(BASE, 'static_build.py'), DIST_DIR],
-        cwd=BASE,
-        capture_output=True,
-        text=True,
-        encoding='utf-8',
-        errors='replace',
-        timeout=240,
-    )
-    if cp.returncode != 0:
-        log('BUILD_FAIL rc=%s err=%s' % (cp.returncode, (cp.stderr or cp.stdout or '')[-300:].replace('\n', ' ')))
-        return False
-    build_s = time.time() - t0
-    try:
-        res, nbytes = upload_snapshot.upload(DIST_DIR)
-        log('OK build=%.1fs upload=%.1fs total=%.1fs files=%s fetched_at=%s bytes=%d' % (
-            build_s, time.time() - t0 - build_s, time.time() - t0,
-            res.get('files'), res.get('data_fetched_at'), nbytes,
-        ))
-        return True
-    except Exception as e:
-        log('UPLOAD_FAIL build=%.1fs err=%s' % (build_s, str(e)[:200]))
-        return False
-
-
-def acquire_single_instance():
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        s.bind(('127.0.0.1', LOCK_PORT))
-        s.listen(1)
-        return s
-    except OSError:
-        return None
-
-
 def main():
     lock = acquire_single_instance()
     if lock is None:
@@ -127,24 +65,22 @@ def main():
     stop_event = threading.Event()
     threading.Thread(target=keepalive_loop, args=(stop_event,), daemon=True).start()
     log('daemon started pid=%d' % os.getpid())
-    while True:
+    with lock:
         try:
-            dt = now_bj()
-            fast = in_fast_window(dt)
-            interval = 60.0 if fast else 900.0
-            t0 = time.time()
-            run_cycle()
-            elapsed = time.time() - t0
-            sleep_s = max(0.5, interval - elapsed)
-            if not fast:
-                wake = next_window_start(now_bj())
-                sleep_s = min(sleep_s, max(1.0, (wake - now_bj()).total_seconds()))
-            time.sleep(sleep_s)
+            while True:
+                fast = in_fast_window(now_bj())
+                interval = 60 if fast else 900
+                t0 = time.monotonic()
+                run_cycle(log_event=log, timeout=240)
+                sleep_s = max(0.5, interval - (time.monotonic() - t0))
+                now = now_bj()
+                if not fast:
+                    sleep_s = min(sleep_s, 1 if in_fast_window(now) else max(1, (next_window_start(now) - now).total_seconds()))
+                stop_event.wait(sleep_s)
         except KeyboardInterrupt:
-            break
-        except Exception as e:
-            log('LOOP_ERR %s' % str(e)[:200])
-            time.sleep(5)
+            pass
+        finally:
+            stop_event.set()
 
 
 if __name__ == '__main__':

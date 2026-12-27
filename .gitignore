@@ -1,4 +1,7 @@
 cookie.txt
+.venv/
+.env
+*.tmp
 __pycache__/
 *.pyc
 *.log
@@ -9,3 +12,4 @@ meta_cache.json
 updates_cache.json
 versions_cache.json
 启动二游流水榜.bat
+node_modules/

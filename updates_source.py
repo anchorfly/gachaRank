@@ -14,12 +14,19 @@
 
 缓存写入 updates_cache.json，默认 12 小时内复用；过期后在后台刷新，不阻塞页面。
 """
-import copy, json, os, re, time, threading, html
+import copy
+import html
+import json
+import os
+import re
+import threading
+import time
 from datetime import datetime, date, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 from requests.adapters import HTTPAdapter
+from rank_io import atomic_write_json
 
 TZ8 = timezone(timedelta(hours=8))
 
@@ -103,12 +110,11 @@ def _filter_by_up_timeline(aid, info, country='cn'):
     arr = []
     for ds, name in changes:
         arr.append({'date': ds, 'title': '新UP ' + name, 'ct': 0, 'source': 'up'})
-    arr.sort(key=lambda x: x.get('date') or '')
     out = dict(info)
     out['dates'] = arr
     today = now_bj().strftime('%Y-%m-%d')
     past = [x for x in arr if (x.get('date') or '') <= today]
-    latest = past[-1] if past else (arr[-1] if arr else None)
+    latest = past[-1] if past else None
     if latest:
         out['latest'] = latest.get('date') or ''
         out['latest_source'] = latest.get('source') or ''
@@ -141,34 +147,46 @@ def _read_games():
         return []
 
 
-def ensure_updates(games=None):
-    """缓存过期时启动后台刷新（不阻塞调用方）"""
-    global _REFRESHING
+def updates_due(games):
     with _LOCK:
-        if _CACHE is None:
-            _load_cache()
-        if _CACHE is not None and _CACHE_TS and (time.time() - _CACHE_TS < TTL):
-            return
+        return (not _CACHE or not 0 <= time.time() - _CACHE_TS < TTL
+                or any(str(g['id']) not in _CACHE for g in games))
+
+
+def refresh_updates(games):
+    """静态构建与后台刷新共用同一份写入逻辑，写盘成功后再替换内存缓存。"""
+    global _CACHE, _CACHE_TS
+    cache = build_updates_cache(games)
+    if cache.get('games'):
+        atomic_write_json(UPDATES_FILE, cache)
+        with _LOCK:
+            _CACHE = cache['games']
+            _CACHE_TS = cache['ts']
+    return len(cache.get('games', {}))
+
+
+def ensure_updates(games=None):
+    global _REFRESHING
+    games = games or _read_games()
+    if not updates_due(games):
+        return
+    with _LOCK:
         if _REFRESHING:
             return
         _REFRESHING = True
-    games = games or _read_games()
-    threading.Thread(target=_refresh_worker, args=(games,), daemon=True).start()
+    try:
+        threading.Thread(target=_refresh_worker, args=(games,), daemon=True).start()
+    except RuntimeError:
+        with _LOCK:
+            _REFRESHING = False
+        raise
 
 
 def _refresh_worker(games):
-    global _CACHE, _CACHE_TS, _REFRESHING
+    global _REFRESHING
     try:
-        cache = build_updates_cache(games)
-        if cache.get('games'):
-            tmp = '%s.%d.%d.tmp' % (UPDATES_FILE, os.getpid(), threading.get_ident())
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(cache, f, ensure_ascii=False, separators=(',', ':'))
-            os.replace(tmp, UPDATES_FILE)
-            with _LOCK:
-                _CACHE = cache['games']
-                _CACHE_TS = float(cache.get('ts') or time.time())
-    except Exception:
+        refresh_updates(games)
+    except (OSError, ValueError):
         pass
     finally:
         with _LOCK:
@@ -176,10 +194,8 @@ def _refresh_worker(games):
 
 
 def get_update(appid, country='cn'):
-    if _CACHE is None:
-        _load_cache()
-    info = (_CACHE or {}).get(str(appid))
-    return _filter_by_up_timeline(appid, info, country) if info else info
+    info = (_CACHE or {}).get(str(appid)) or {}
+    return _filter_by_up_timeline(appid, info, country)
 
 
 def get_update_dates(appid, country='cn'):
@@ -234,7 +250,13 @@ def parse_update_date(p):
     ct = p.get('ct') or 0
     if not ct:
         return None
-    cdate = datetime.fromtimestamp(ct, TZ8).date()
+    try:
+        ct = int(ct)
+        if ct > 100_000_000_000:
+            ct //= 1000
+        cdate = datetime.fromtimestamp(ct, TZ8).date()
+    except (TypeError, ValueError, OSError, OverflowError):
+        return None
     text = title + '\n' + summary
     cands = []
 
@@ -606,7 +628,7 @@ def _build_one(g, today, taptap_map, versions_cache):
         'latest_title': arr[-1]['title'] if arr else '',
         'dates': arr,
     }
-    return aid, _filter_by_up_timeline(aid, info)
+    return aid, info
 
 
 def build_updates_cache(games=None):
@@ -622,15 +644,31 @@ def build_updates_cache(games=None):
             versions_cache = json.load(f)
     except Exception:
         versions_cache = {}
+    previous = _CACHE or {}
     out = {}
     with ThreadPoolExecutor(max_workers=WORKERS) as ex:
-        futs = [ex.submit(_build_one, g, today, taptap_map, versions_cache) for g in games]
-        for f in as_completed(futs):
-            try:
-                aid, info = f.result()
-                out[aid] = info
-            except Exception:
+        # 有人工时间线的游戏直接读取时间线，云游戏复用本体数据。
+        futures = {}
+        ids = {g['id'] for g in games}
+        for game in games:
+            aid = game['id']
+            if ALIAS_APPID.get(aid) in ids:
                 continue
+            if _up_change_dates(aid):
+                out[aid] = _filter_by_up_timeline(aid, {})
+            else:
+                futures[ex.submit(_build_one, game, today, taptap_map, versions_cache)] = aid
+        for f in as_completed(futures):
+            aid = futures[f]
+            try:
+                _, info = f.result()
+            except Exception:
+                info = {}
+            old = previous.get(aid) or {}
+            if old.get('latest') and old['latest'] > (info.get('latest') or ''):
+                out[aid] = old
+            elif info:
+                out[aid] = info
     for cid, baseid in ALIAS_APPID.items():
         if baseid in out:
             out[cid] = copy.deepcopy(out[baseid])

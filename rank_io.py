@@ -1,0 +1,94 @@
+"""榜单服务和静态构建共用的文件读写与校验。"""
+import json
+import re
+import os
+from pathlib import Path
+import tempfile
+
+
+BASE = Path(__file__).resolve().parent
+STATIC_DIR = BASE / 'dist_static'
+MAX_UPLOAD = 12 * 1024 * 1024
+TREND_NAME = re.compile(r'([0-9]{1,12})_(cn|jp|kr|tw|us)_(week|month|3m|year|hourly)\.json')
+
+
+def load_cookie():
+    value = (os.getenv('QIMAI_COOKIE') or '').strip()
+    if value:
+        return value
+    try:
+        return (BASE / 'cookie.txt').read_text(encoding='utf-8-sig').strip()
+    except FileNotFoundError:
+        return ''
+
+
+def json_bytes(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
+
+
+def atomic_write_bytes(path, data):
+    """先在目标目录写完，再替换文件。失败时清理临时文件，保留原件。"""
+    path = Path(path)
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + '.', suffix='.tmp', delete=False)
+    try:
+        with tmp:
+            tmp.write(data)
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def atomic_write_json(path, obj):
+    atomic_write_bytes(path, json_bytes(obj))
+
+
+def is_timestamp(value):
+    # 以秒为单位，避免误把毫秒数或无穷大用作缓存时间。
+    return type(value) in (int, float) and 0 < value < 253402300800
+
+
+def has_ranks(data):
+    """允许某个地区全部未上榜，但禁止空快照覆盖有排名的快照。"""
+    if not isinstance(data, dict) or data.get('ok') is not True:
+        return False
+    devices = data.get('devices')
+    iphone = devices.get('iphone') if isinstance(devices, dict) else None
+    if not isinstance(iphone, dict) or not iphone.get('games'):
+        return False
+    countries = data.get('countries', {})
+    if not isinstance(countries, dict):
+        return False
+    found = False
+    for group in [iphone, *countries.values()]:
+        if not isinstance(group, dict) or not isinstance(group.get('games'), list):
+            return False
+        for game in group['games']:
+            if not isinstance(game, dict) or not game.get('id') or not isinstance(game.get('name'), str):
+                return False
+            ranks, cols = game.get('rank'), game.get('cols')
+            if not isinstance(ranks, list) or not isinstance(cols, list) or len(ranks) != len(cols):
+                return False
+            for rank in ranks:
+                if rank is not None:
+                    if type(rank) is not int or rank < 1:
+                        return False
+                    found = True
+    return found
+
+
+def render_index(static=False, hourly_files=()):
+    """运行时页面和静态页面使用同一个模板和 UP 时间线。"""
+    html = (BASE / 'index.html').read_text(encoding='utf-8')
+    timeline = json.loads((BASE / 'up_timeline.json').read_text(encoding='utf-8'))
+    encoded = json_bytes(timeline).decode('utf-8').replace('<', r'\u003c')
+    placeholders = {
+        'const STATIC_SITE = false;': 'const STATIC_SITE = %s;' % ('true' if static else 'false'),
+        'const STATIC_HOURLY = [];': 'const STATIC_HOURLY = %s;' % json.dumps(sorted(
+            name for name in hourly_files if TREND_NAME.fullmatch(name) and name.endswith('_hourly.json'))),
+        'const UP_TIMELINES = {};': 'const UP_TIMELINES = %s;' % encoded,
+    }
+    for marker, replacement in placeholders.items():
+        if html.count(marker) != 1:
+            raise ValueError('index.html 模板缺少唯一标记 ' + marker)
+        html = html.replace(marker, replacement)
+    return html
