@@ -85,7 +85,7 @@ def build_data(serve, out_dir):
 
     # 1) 榜单数据
     t0 = time.time()
-    data = serve.STORE.refresh(update_dates=False)
+    data = serve.STORE.refresh(update_dates=False, for_build=True)
     if not has_ranks(data) or not is_timestamp(data.get('fetched_ts')):
         raise SystemExit('rank data failed')
     ok_rank = data.get('ok_rank', 0) or 0
@@ -93,7 +93,8 @@ def build_data(serve, out_dir):
     if not need_rank or ok_rank * 10 < need_rank * 9:
         raise SystemExit('qimai rate limited: rank data incomplete ok_rank=%s need=%s' % (ok_rank, need_rank))
     (Path(out_dir) / 'data.json').write_bytes(json_bytes(data))
-    print('data.json games=%d ok_rank=%d in %.1fs' % (len(data['devices']['iphone']['games']), data.get('ok_rank', 0), time.time() - t0), flush=True)
+    print('data.json games=%d ok_rank=%d need_rank=%d in %.1fs' % (
+        len(data['devices']['iphone']['games']), ok_rank, need_rank, time.time() - t0), flush=True)
 
     # 2) 全部游戏 × 全部国家/地区 × 全部时间范围的趋势（无海外版本的游戏跳过）
     jobs = []

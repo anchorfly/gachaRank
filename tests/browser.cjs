@@ -99,6 +99,24 @@ async function verify(browser, width) {
   await page.goto(url+'#/game/1467190251');
   await page.reload();
   await chart();
+  await page.click('a.back');
+  await page.waitForSelector('#gameSearch:visible');
+  const group = {games:[
+    {id:'1',name:'当前排名',cols:['总榜','游戏'],rank:[2,1]},
+    {id:'2',name:'缓存排名',cols:['总榜','游戏'],rank:[4,3],rank_status:'cached'},
+    {id:'3',name:'数据暂缺',cols:[],rank:[],rank_status:'unavailable'},
+    {id:'4',name:'真实未上榜',cols:['总榜','游戏'],rank:[null,null]},
+  ]};
+  await page.route(/\/(?:api\/data|data\.json)(?:\?|$)/, route=>route.fulfill({json:{
+    ok:true, fetched_ts:Date.now()/1000+1, need_rank:4, ok_rank:2,
+    devices:{iphone:group}, countries:{cn:group}
+  }}));
+  await page.click('#refreshData');
+  await page.waitForSelector('#syncStatus:text("2 条排名未更新")');
+  assert.deepEqual(await page.locator('.sub-title').allTextContents(), ['未上榜','本次未取得排名']);
+  assert.equal(await page.locator('[data-id="2"] .rkno').getAttribute('title'), '沿用上次排名');
+  assert.equal(await page.locator('[data-id="3"] .rkno').getAttribute('title'), '本次未取得排名');
+  await checkLayout('partial');
   assert.deepEqual(errors, []);
   console.log(width+'px OK, '+total+' games');
   await page.close();

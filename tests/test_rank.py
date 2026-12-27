@@ -180,6 +180,39 @@ class DataTests(Isolated):
         with patch.object(serve.SESSION, 'get', side_effect=requests.Timeout('private')):
             self.assertNotIn('private', str(serve.http_get_json('test')))
 
+    def test_slow_build_only_retries_failed_ranks(self):
+        store = serve.Store()
+        store.meta, store.meta_ts = {GAME: {}}, time.time()
+        success = {'code': 10000, 'realTimeRank': [['', '游戏'], ['畅销', {'ranking': 7}]]}
+        calls = []
+        def fetch(req, timeout=None):
+            country = req['params']['country']
+            calls.append(country)
+            if country == 'cn' or timeout:
+                return success
+            return {'code': -1} if country == 'jp' else {'code': 10000, 'realTimeRank': []}
+        with patch.multiple(serve, GAMES=[{'id': GAME, 'name': '样例'}], COUNTRIES=('cn', 'jp', 'us'),
+                            sign=lambda items: items, http_get_json=fetch), \
+                patch.object(serve, 'time', wraps=time) as clock:
+            clock.monotonic.side_effect = [0, 5, 10, 15, 20, 25]
+            live = store.refresh(update_dates=False)
+            self.assertEqual(live['ok_rank'], 1)
+            self.assertCountEqual(calls, ['cn', 'jp', 'us'])
+            calls.clear()
+            built = store.refresh(update_dates=False, for_build=True)
+        self.assertEqual(built['ok_rank'], 3)
+        self.assertCountEqual(calls, ['cn', 'jp', 'us', 'jp', 'us'])
+
+    def test_build_does_not_retry_rate_limited_requests(self):
+        store = serve.Store()
+        store.meta, store.meta_ts = {GAME: {}}, time.time()
+        with patch.multiple(serve, GAMES=[{'id': GAME, 'name': '样例'}], COUNTRIES=('cn',),
+                            sign=lambda items: items), \
+                patch.object(serve, 'http_get_json', return_value={'code': 429}) as fetch:
+            result = store.refresh(update_dates=False, for_build=True)
+        fetch.assert_called_once()
+        self.assertEqual(result['countries']['cn']['games'][0]['rank_status'], 'unavailable')
+
 
 class TrendTests(Isolated):
     def setUp(self):
@@ -299,10 +332,11 @@ class PublishingTests(Isolated):
                             VERSION_CACHE={GAME:{'ts':time.time()}},
                             sign=lambda items:['mock']*len(items),
                             http_get_json=lambda *a,**k:response), \
-                patch.object(serve.STORE, 'refresh', return_value=snapshot()), \
+                patch.object(serve.STORE, 'refresh', return_value=snapshot()) as refresh, \
                 patch.object(updates, 'updates_due', return_value=False), \
                 patch.object(static_build.shutil, 'copytree'):
             static_build.build_site(target)
+        refresh.assert_called_once_with(update_dates=False, for_build=True)
         self.assertEqual(len(list((target/'trends').glob('*.json'))), 10)
         self.assertIn('const STATIC_SITE = true;', (target/'index.html').read_text(encoding='utf-8'))
         body = upload_snapshot.make_bundle(target)

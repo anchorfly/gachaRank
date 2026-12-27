@@ -225,7 +225,7 @@ class Store:
             LOG.warning('无法保存榜单缓存 (%s)', type(exc).__name__)
 
     # ---------- 实时抓取 ----------
-    def refresh(self, *, update_dates=True):
+    def refresh(self, *, update_dates=True, for_build=False):
         t0 = time.monotonic()
         now = time.time()
         with self.lock:
@@ -258,23 +258,24 @@ class Store:
             for f in as_completed(fmap):
                 results[fmap[f]] = f.result()
 
-            # 失败的并发快速补抓一轮（短超时；仍失败则沿用上次数据）
-            bad = [k for k, v in results.items() if not isinstance(v, dict) or v.get('code') != 10000]
+            # 静态构建允许慢请求结束后再补抓一批；交互刷新仍限制等待时间。
+            bad = [k for k, v in results.items()
+                   if not isinstance(v, dict) or v.get('code') != 10000
+                   or (k[0].startswith('rank:') and parse_rank(v)[0] is None)]
             limited = any(isinstance(v, dict) and (v.get('code') == 429 or '账号异常' in str(v.get('msg'))
                           or '半小时后重试' in str(v.get('msg'))) for v in results.values())
-            if bad and not limited and time.monotonic() - t0 < 3.5:
+            can_retry = len(bad) <= WORKERS if for_build else time.monotonic() - t0 < 3.5
+            if bad and not limited and can_retry:
                 requests_by_key = dict(zip(keys, items))
-                retry_keys = bad
-                retry_items = [requests_by_key[k] for k in retry_keys]
-                if retry_items:
-                    try:
-                        retry_urls = sign(retry_items)
-                    except Exception:
-                        retry_urls = []
-                    if retry_urls:
-                        rfmap = {ex.submit(http_get_json, u, (1.2, 1.2)): k for u, k in zip(retry_urls, retry_keys)}
-                        for f in as_completed(rfmap):
-                            results[rfmap[f]] = f.result()
+                try:
+                    retry_urls = sign([requests_by_key[k] for k in bad])
+                except Exception as exc:
+                    LOG.warning('无法准备补抓请求 (%s)', type(exc).__name__)
+                    retry_urls = []
+                timeout = (3.0, 4.0) if for_build else (1.2, 1.2)
+                rfmap = {ex.submit(http_get_json, u, timeout): k for u, k in zip(retry_urls, bad)}
+                for f in as_completed(rfmap):
+                    results[rfmap[f]] = f.result()
 
         new_meta = {}
         meta_ok = 0

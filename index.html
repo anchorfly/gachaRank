@@ -969,9 +969,10 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     return arr.sort((a,b)=>priority(a) - priority(b));
   }
   const TABLE_HEAD = '<div class="tr rank-tr thead"><div>排名</div><div>游戏</div><div>当期UP</div><div>更新时间</div></div>';
-  function rankTable(games, field, off){
+  function rankTable(games, field, section=''){
     if (!games.length) return '';
-    const title = off ? '<div class="sub-title">未上榜</div>' : '';
+    const off = !!section;
+    const title = off ? '<div class="sub-title">'+esc(section)+'</div>' : '';
     const rows = games.map((g, i)=>{
       const cls = off ? 'rkno-none' : (i < 3 ? 'n'+(i+1) : '');
       const status = g.rank_status === 'cached' ? '沿用上次排名' :
@@ -993,8 +994,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
       return '<div class="table"><div class="empty"><b>没有匹配的游戏</b>试试其他关键词或地区</div></div>';
     }
     const list = all.filter(g=> g[f] != null).sort((a,b)=> a[f] - b[f] || cmpZh(a.name, b.name));
-    const offList = sortOffList(all.filter(g=> g[f] == null));
-    return rankTable(list, f, false) + rankTable(offList, f, true);
+    const offList = sortOffList(all.filter(g=> g[f] == null && g.rank_status !== 'unavailable'));
+    const unavailable = all.filter(g=> g.rank_status === 'unavailable');
+    return rankTable(list, f) + rankTable(offList, f, '未上榜') + rankTable(unavailable, f, '本次未取得排名');
   }
   function renderListSkeleton(){
     let rows = '';
@@ -2511,8 +2513,9 @@ try{ if(localStorage.getItem('qimai-theme')==='dark') document.documentElement.d
     if (!j) return state.loading ? '正在加载榜单…' : '';
     const ts = j.fetched_at || fmtBjDateHour(j.fetched_ts * 1000);
     const old = state.error || j.stale || Date.now() - j.fetched_ts * 1000 > 3600000;
+    const missing = j.need_rank - j.ok_rank;
     const label = j.offline ? '离线快照' : state.loading || j.refreshing ? '更新中' :
-      old ? '上次快照' : j.ok_rank < j.need_rank ? '部分排名沿用缓存' : '榜单更新于';
+      old ? '上次快照' : missing > 0 ? missing + ' 条排名未更新' : '榜单更新于';
     const game = state.detail && state.detail.country !== 'all' ? findGame(state.detail.id) : null;
     const status = game?.rank_status === 'cached' ? ' · 该游戏沿用上次排名' :
       (game?.rank_status === 'unavailable' ? ' · 该游戏本次未取得排名' : '');

@@ -1,6 +1,6 @@
 # 二游畅销榜
 
-Windows 下双击 `启动二游流水榜.bat`。启动器优先使用当前目录的 `.venv`，终端会打印实际监听的本机地址。再次启动时会复用相同模式下的实例。
+从 GitHub 下载源码后，先按下方步骤配置环境和数据源。已有 Windows 本地启动器的用户也可双击 `启动二游流水榜.bat`。终端会打印实际监听的本机地址。再次启动时会复用相同模式下的实例。
 
 ## 环境
 
@@ -17,8 +17,8 @@ python -m venv .venv
 
 | 用途 | PowerShell 命令 |
 | --- | --- |
-| 打开榜单 | `.\启动二游流水榜.bat` |
-| 只看已有快照，关闭联网刷新 | `.\启动二游流水榜.bat --offline` |
+| 打开榜单 | `.\.venv\Scripts\python.exe serve.py` |
+| 只看已有快照，关闭联网刷新 | `.\.venv\Scripts\python.exe serve.py --offline` |
 | 启动本地测试服务 | `.\.venv\Scripts\python.exe serve.py --offline --no-browser` |
 | 同步静态页面和图片，保留原始数据 | `.\.venv\Scripts\python.exe static_build.py --frontend-only` |
 | 从数据源完整构建到独立输出目录 | `.\.venv\Scripts\python.exe static_build.py dist_preview` |
