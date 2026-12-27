@@ -480,18 +480,59 @@ class IncrementTests(Isolated):
         self.assertEqual(saved, serve.LIVE_FILES)
         self.assertEqual(json.loads(saved[name])['series'][0]['points'][-1][1], 4)
 
-    def test_cloud_recovers_if_render_reverts(self):
+    def simulate_cloud(self, minutes, results, *, latency=0, online=None, stale=False):
         clock = [0]
-        with patch.dict(os.environ, {'MAX_LOOP_MINUTES':'3', 'ACTIVE_PROBE_INTERVAL_SECONDS':'60',
-                                     'QUIET_PROBE_INTERVAL_SECONDS':'60'}), patch.multiple(
-                cloud, fetch_current_signature=Mock(side_effect=['same','old','old']),
-                probe_rank_signature=lambda: ('same', {}, ''), log=Mock(), now_bj=lambda: NOW), patch.multiple(
-                cloud.time, monotonic=lambda:clock[0], sleep=lambda n:clock.__setitem__(0,clock[0]+n)), patch.object(
-                rank_list, 'refresh_render_data', side_effect=rank_list.StaleProbe) as publish, patch.object(
+        starts, uploads = [], []
+        def advance(seconds):
+            clock[0] += seconds
+
+        def probe():
+            starts.append(clock[0])
+            advance(latency)
+            sig = next(results)
+            return (sig, {'sample':sig}, '') if sig else ('', None, 'rate limited')
+
+        def publish(maps, **kwargs):
+            uploads.append((clock[0], maps['sample']))
+            if stale:
+                raise rank_list.StaleProbe
+            return snapshot(), {}
+
+        with patch.dict(os.environ, {'MAX_LOOP_MINUTES':str(minutes)}, clear=True), patch.multiple(
+                cloud, fetch_current_signature=online or (lambda:'old'), probe_rank_signature=probe,
+                log=Mock(), now_bj=lambda:NOW + timedelta(seconds=clock[0])), patch.multiple(
+                cloud.time, monotonic=lambda:clock[0], sleep=advance), patch.object(
+                rank_list, 'refresh_render_data', side_effect=publish), patch.object(
                 cloud, 'run_cycle') as build, patch.object(refresh_once, 'LOG_PATH', self.temp/'unused'):
             cloud.main()
-        publish.assert_called_once()
         build.assert_not_called()
+        return starts, uploads
+
+    def test_cloud_24_hours_no_drift(self):
+        starts, uploads = self.simulate_cloud(1440, iter(['old'] * 288), latency=7)
+        self.assertEqual(starts, list(range(0, 86400, 300)))
+        self.assertEqual(uploads, [])
+
+    def test_confirmation_keeps_regular_cadence(self):
+        starts, uploads = self.simulate_cloud(11, iter(['a', 'a', 'old', 'old']))
+        self.assertEqual(starts, [0, 120, 300, 600])
+        self.assertEqual(uploads, [(120, 'a')])
+
+    def test_new_change_needs_full_two_minutes(self):
+        starts, uploads = self.simulate_cloud(7, iter(['a', 'b', 'c', 'c', 'c']))
+        self.assertEqual(starts, [0, 120, 240, 300, 360])
+        self.assertEqual(uploads, [(360, 'c')])
+
+    def test_rate_limit_clears_pending_and_skips_missed_probes(self):
+        starts, uploads = self.simulate_cloud(95, iter(['a', '', '', 'a', 'a']))
+        self.assertEqual(starts, [0, 120, 1920, 5520, 5640])
+        self.assertEqual(uploads, [(5640, 'a')])
+
+    def test_cloud_recovers_if_render_reverts(self):
+        online = Mock(side_effect=['same', 'old', 'old'])
+        starts, uploads = self.simulate_cloud(8, iter(['same'] * 3), online=online, stale=True)
+        self.assertEqual(starts, [0, 300, 420])
+        self.assertEqual(uploads, [(420, 'same')])
 
 
 class ArchiveTests(Isolated):

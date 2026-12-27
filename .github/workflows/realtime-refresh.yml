@@ -13,14 +13,10 @@ on:
         description: Optional cycles per cloud runner
         required: false
         default: '12'
-      active_probe_seconds:
-        description: Optional probe interval during update windows
+      probe_seconds:
+        description: Regular probe interval in seconds (all day)
         required: false
-        default: '600'
-      quiet_probe_seconds:
-        description: Optional probe interval outside update windows
-        required: false
-        default: '1800'
+        default: '300'
       min_build_interval:
         description: Optional minimum seconds between builds
         required: false
@@ -34,8 +30,7 @@ env:
   TZ: Asia/Shanghai
   MAX_LOOP_MINUTES: ${{ github.event.inputs.max_minutes || '330' }}
   MAX_CYCLES_PER_JOB: ${{ github.event.inputs.max_cycles || '12' }}
-  ACTIVE_PROBE_INTERVAL_SECONDS: ${{ github.event.inputs.active_probe_seconds || '600' }}
-  QUIET_PROBE_INTERVAL_SECONDS: ${{ github.event.inputs.quiet_probe_seconds || '1800' }}
+  PROBE_INTERVAL_SECONDS: ${{ github.event.inputs.probe_seconds || '300' }}
   MIN_BUILD_INTERVAL_SECONDS: ${{ github.event.inputs.min_build_interval || '1800' }}
   PROBE_WORKERS: '8'
 

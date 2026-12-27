@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """GitHub Actions 云端监视刷新循环。
 
-按七麦小时榜的更新规律探测：北京时间每天 01/04/07/10/13/16/19/22 点后的
-40 分钟内每 10 分钟探测一次，其余时段每 30 分钟一次。探测改用整榜接口
+全天每 5 分钟探测一次，常规探测按开始时间计时。
+发现变化后独立等待 2 分钟复查，连续两次结果一致才发布。探测使用整榜接口
 /rank/index：每个国家总榜+游戏总榜各最多 4 页，所有地区一轮约 40 次请求，
 替代逐个游戏请求 /app/rank 的 138 次探测。
 
@@ -27,7 +27,8 @@ import refresh_once
 import rank_list
 
 HTTP = requests.Session()
-UPDATE_HOURS = (1, 4, 7, 10, 13, 16, 19, 22)
+DEFAULT_PROBE_SECONDS = 300
+CONFIRM_SECONDS = 120
 
 
 def env_int(name, default):
@@ -43,25 +44,6 @@ def now_bj():
 
 def log(msg):
     print('[cloud] %s' % msg, flush=True)
-
-
-def probe_delay_seconds(dt, active_interval, quiet_interval, window_minutes=40):
-    """返回下一次榜单探测前应等待的秒数，dt 为北京时间。
-
-    七麦小时榜的主要变化集中在每天 01/04/07/10/13/16/19/22 点。更新时段
-    （每小时前 window_minutes 分钟）用较短间隔，其余时段降频；如果下一个
-    更新时段比常规间隔更早到来，则提前到更新时段开始附近探测。
-    """
-    if dt.hour in UPDATE_HOURS and dt.minute < window_minutes:
-        return max(1, active_interval)
-    minute_of_day = dt.hour * 60 + dt.minute + dt.second / 60.0
-    waits = []
-    for hour in UPDATE_HOURS:
-        delta = (hour * 60 - minute_of_day) % 1440
-        if delta <= 0:
-            delta += 1440
-        waits.append(delta * 60)
-    return max(1, min(quiet_interval, min(waits)))
 
 
 def last_refresh_log():
@@ -165,9 +147,7 @@ def is_rate_limit(text):
 def main():
     minutes = env_int('MAX_LOOP_MINUTES', 330)
     max_cycles = env_int('MAX_CYCLES_PER_JOB', 12)
-    active_interval = env_int('ACTIVE_PROBE_INTERVAL_SECONDS', 600)
-    quiet_interval = env_int('QUIET_PROBE_INTERVAL_SECONDS', 1800)
-    active_window = env_int('ACTIVE_WINDOW_MINUTES', 40)
+    interval = env_int('PROBE_INTERVAL_SECONDS', DEFAULT_PROBE_SECONDS)
     min_build = env_int('MIN_BUILD_INTERVAL_SECONDS', 1800)
     base_backoff = env_int('RATE_LIMIT_BACKOFF_SECONDS', 1800)
     rate_backoff = base_backoff
@@ -177,8 +157,10 @@ def main():
     pending_sig = ''
     last_full_build = None
     last_sig = ''
-    log('watch start max_minutes=%s active_probe=%ss quiet_probe=%ss window=%smin min_build=%ss max_cycles=%s now=%s' % (
-        minutes, active_interval, quiet_interval, active_window, min_build, max_cycles,
+    next_probe = start
+    confirm_at = None
+    log('watch start max_minutes=%s probe=%ss confirm=%ss min_build=%ss max_cycles=%s now=%s' % (
+        minutes, interval, CONFIRM_SECONDS, min_build, max_cycles,
         now_bj().strftime('%Y-%m-%d %H:%M:%S')))
 
     def sleep_until_deadline(seconds):
@@ -187,10 +169,15 @@ def main():
         if wait > 0:
             time.sleep(wait)
 
-    def next_probe_wait():
-        return probe_delay_seconds(now_bj(), active_interval, quiet_interval, active_window)
-
     while time.monotonic() < deadline and cycles < max_cycles:
+        # 复查不推迟下一次常规探测；遇到限流或耗时过长则跳过错过的轮次。
+        due = next_probe if confirm_at is None else min(next_probe, confirm_at)
+        sleep_until_deadline(due - time.monotonic())
+        started = time.monotonic()
+        if started >= deadline:
+            break
+        if started >= next_probe:
+            next_probe += (int((started - next_probe) // interval) + 1) * interval
         # 每轮重新核对线上版本，仍只做一次 Render 读取。
         last_sig = fetch_current_signature() or last_sig
         observed_at = time.time()
@@ -200,29 +187,32 @@ def main():
             sig, maps, err = '', None, 'probe error (%s)' % type(exc).__name__
         if not sig:
             pending_sig = ''
+            confirm_at = None
             log('probe failed err=%s' % err)
             if is_rate_limit(err):
                 wait = max(1, min(rate_backoff, int(deadline - time.monotonic())))
                 log('rate limited; backoff %ss' % wait)
                 sleep_until_deadline(wait)
                 rate_backoff = min(rate_backoff * 2, 7200)
-            else:
-                sleep_until_deadline(next_probe_wait())
             continue
         rate_backoff = base_backoff
 
         if last_sig and sig == last_sig:
             pending_sig = ''
+            confirm_at = None
             log('probe unchanged sig=%s' % sig[:12])
-            sleep_until_deadline(next_probe_wait())
             continue
 
         if pending_sig != sig:
             pending_sig = sig
-            log('rank data changed last=%s new=%s; settle wait' % (
-                last_sig[:12] if last_sig else '-', sig[:12]))
-            sleep_until_deadline(min(active_interval, next_probe_wait()))
+            confirm_at = time.monotonic() + CONFIRM_SECONDS
+            log('rank data changed last=%s new=%s; confirm in %ss' % (
+                last_sig[:12] if last_sig else '-', sig[:12], CONFIRM_SECONDS))
             continue
+        if started < confirm_at:
+            # 常规探测与复查相隔不足两分钟时，等待原定确认时间。
+            continue
+        confirm_at = None
 
         log('rank data stable last=%s new=%s; update' % (
             last_sig[:12] if last_sig else '-', sig[:12]))
@@ -233,11 +223,9 @@ def main():
             cycles += 1
             log('rank list increment ok sig=%s cycles=%s fetched_at=%s' % (
                 last_sig[:12], cycles, res.get('data_fetched_at')))
-            sleep_until_deadline(next_probe_wait())
             continue
         except rank_list.StaleProbe:
             log('newer snapshot already published; skip this probe')
-            sleep_until_deadline(next_probe_wait())
             continue
         except Exception as exc:
             log('increment update failed err=%s; try full build' % str(exc)[:160])
@@ -246,7 +234,6 @@ def main():
             cooldown_left = min_build - (time.monotonic() - last_full_build)
             if cooldown_left > 0:
                 log('full build cooldown=%.0fs; wait' % cooldown_left)
-                sleep_until_deadline(min(cooldown_left, next_probe_wait()))
                 continue
 
         ok = run_cycle()
@@ -267,11 +254,7 @@ def main():
                 rate_backoff = min(rate_backoff * 2, 7200)
             elif 'BUILD_TIMEOUT' in tail:
                 sleep_until_deadline(5 * 60)
-            else:
-                sleep_until_deadline(next_probe_wait())
             continue
-
-        sleep_until_deadline(next_probe_wait())
 
     log('watch end cycles=%s last_sig=%s' % (cycles, last_sig[:12] if last_sig else '-'))
     try:
