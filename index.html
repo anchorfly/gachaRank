@@ -481,13 +481,16 @@
   html[data-theme="dark"] .skel-gl{background:#243040}
   html[data-theme="dark"] .chart text.ax,
   html[data-theme="dark"] .chart text.xl{fill:#7f8ca0}
-  html[data-theme="dark"] .chart text.ptlab{fill:#f3f6fb;stroke:rgba(21,27,36,.96)}
+  html[data-theme="dark"] .chart text.ptlab{fill:#f3f6fb}
   html[data-theme="dark"] .chart text.ptlab.cmp{fill:#5eead4}
   html[data-theme="dark"] .cmp-dot.ci0{background:#34d399}
   html[data-theme="dark"] .cmp-dot.ci1{background:#a78bfa}
   html[data-theme="dark"] .cmp-dot.ci2{background:#fb7185}
   html[data-theme="dark"] .cmp-dot.ci3{background:#facc15}
-  html[data-theme="dark"] .chart text.updlab{fill:#7aa7ff;stroke:rgba(21,27,36,.96)}
+  html[data-theme="dark"] .chart text.updlab{fill:#7aa7ff}
+  html[data-theme="dark"] #chart text.ptlab,
+  html[data-theme="dark"] #chart text.updlab,
+  html[data-theme="dark"] #chart circle[fill]:not([fill="none"]){stroke:none!important;stroke-width:0!important;paint-order:normal!important}
   html[data-theme="dark"] .cmp-search:focus{border-color:rgba(255,106,61,.55)}
   html[data-theme="dark"] .cmp-opt:hover{border-color:rgba(255,106,61,.38)}
   html[data-theme="dark"] .cmp-pill.err{border-color:rgba(255,115,115,.4)}
@@ -500,9 +503,9 @@
   .chart{touch-action:pan-y}
   @media (max-width:900px), (hover:none) and (pointer:coarse){
     html:not([data-theme]){color-scheme:only light}
-    /* 手机浏览器强制深色时会把 SVG 描边提亮。保留空心的更新标记。 */
+    /* 手机和强制深色都会提亮 SVG 描边，排名数字与实心圆点彻底不描边；保留空心的更新标记。 */
     #chart text.ptlab,#chart text.updlab,
-    #chart circle[fill]:not([fill="none"]){stroke:none;stroke-width:0}
+    #chart circle[fill]:not([fill="none"]){stroke:none!important;stroke-width:0!important;paint-order:normal!important}
     html,body{scrollbar-width:none;-ms-overflow-style:none}
     html::-webkit-scrollbar,body::-webkit-scrollbar{display:none;width:0;height:0}
     .cmp-list{scrollbar-width:none;-ms-overflow-style:none}
