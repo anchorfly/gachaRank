@@ -710,7 +710,8 @@ def _apply_live_rank_data(data, persist=True):
             hours = data['fetched_ts'] // 3600 - old_data['fetched_ts'] // 3600
             if hours > 0:
                 changed = set(current)
-            if hours >= 2 or old_data.get('hourly_gap'):
+            observed = max(old_data['fetched_ts'], LIVE_META.get('hourly_ok_ts', 0))
+            if data['fetched_ts'] // 3600 - observed // 3600 >= 2 or old_data.get('hourly_gap'):
                 packed['hourly_gap'] = True
                 encoded = json_bytes(packed)
         trend_updates = _update_live_trends(dt, current, changed)
@@ -1409,14 +1410,22 @@ def _repair_hourly(now, retries):
         return
     hour = int((now.timestamp() - 300) // 3600)
     jobs = {}
-    for (country, gid), (appid, total, game) in _rank_state_by_country_id(json.loads(files['data.json'])).items():
+    state = _rank_state_by_country_id(json.loads(files['data.json']))
+    for (country, gid), (appid, total, game) in state.items():
         key = 'trends/%s_%s_hourly.json' % (gid, country)
         if key not in files or str(appid_for(gid, country)) != appid:
             continue
         missing = _missing_hours(json.loads(files[key]), (total, game), hour)
         if missing:
             jobs[key] = (gid, country, missing)
-    due = [key for key in jobs if hour in jobs[key][2] or retries.get(key, 0) <= now.timestamp()]
+    # 仅记住七麦成功返回后仍无名次的历史小时。新时段照常检查，
+    # 下次为新缺口请求两天数据时，也会顺便合并迟到的历史点。
+    for key in list(retries):
+        if key not in jobs:
+            del retries[key]
+    due = [key for key, (_, _, hours) in jobs.items()
+           if hours - retries.get(key, set())]
+    unresolved = set()
     updates = {}
     if due:
         urls = sign([{'path': '/app/rankMore', 'params': hourly_window_request_params(
@@ -1429,20 +1438,41 @@ def _repair_hourly(now, retries):
                     fresh = fut.result()
                     if any(msg in str(fresh.get('error')) for msg in ('rate limited', '账号异常', '半小时后')):
                         raise RuntimeError('hourly rate limited')
+                    if not _valid_trend(fresh, key[7:]):
+                        unresolved.add(key)
+                        continue
                     obj = json.loads(files[key])
-                    if (_valid_trend(fresh, key[7:]) and _fill_hours(obj, fresh, jobs[key][2])
-                            and _valid_trend(obj, key[7:])):
+                    missing = jobs[key][2]
+                    if _fill_hours(obj, fresh, missing):
+                        if not _valid_trend(obj, key[7:]):
+                            unresolved.add(key)
+                            continue
                         updates[key] = json_bytes(obj)
-                    elif hour not in jobs[key][2]:
-                        retries[key] = now.timestamp() + 3600
+                    # 当前小时可能仍在发布，下一轮继续检查。历史空档随窗口退出。
+                    retries[key] = missing - {hour}
+                    if hour in missing:
+                        gid, country, _ = jobs[key]
+                        ranks = state[country, gid][1:]
+                        if hour in _missing_hours(obj, ranks, hour):
+                            unresolved.add(key)
     with LIVE_LOCK:
         # 获取七麦数据期间若有新快照或增量写入，跳过对应文件，下轮重新检查。
+        if LIVE_FILES.get('data.json') is not files['data.json']:
+            retries.clear()
+            return
         updates = {k: v for k, v in updates.items() if LIVE_FILES.get(k) is files[k]}
         if updates:
-            _save_live_snapshot({**LIVE_FILES, **updates})
+            try:
+                _save_live_snapshot({**LIVE_FILES, **updates})
+            except Exception:
+                retries.clear()
+                raise
             LIVE_FILES.update(updates)
             LIVE_META['ts'] = time.time()
+        if not unresolved and state:
+            LIVE_META['hourly_ok_ts'] = now.timestamp()
         LIVE_META.update(hourly_checked_at=now.isoformat(), hourly_candidates=len(jobs),
+                         hourly_requested=len(due), hourly_unresolved=len(unresolved),
                          hourly_repaired=len(updates))
 
 
@@ -1452,6 +1482,7 @@ def _hourly_worker():
         try:
             _repair_hourly(now_bj(), retries)
         except Exception as exc:
+            retries.clear()
             LOG.warning('小时补抓失败 (%s)', type(exc).__name__)
             if 'rate limited' in str(exc):
                 time.sleep(1500)

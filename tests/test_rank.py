@@ -552,6 +552,38 @@ class IncrementTests(Isolated):
         self.assertEqual(original,serve.LIVE_FILES['data.json'])
         self.assertEqual(serve._extract_live_bundle(serve.LIVE_SNAPSHOT_FILE.read_bytes())[0],serve.LIVE_FILES)
 
+    def test_empty_history_skipped_but_new_hour_fetches_late_point(self):
+        now = NOW + timedelta(minutes=7)
+        t = int(NOW.timestamp()*1000)
+        key = 'trends/' + GAME + '_cn_hourly.json'
+        serve._apply_live_bundle(complete_bundle(snapshot(now.timestamp())))
+        obj = json.loads(serve.LIVE_FILES[key])
+        obj['series'] = [{'id':'6014','points':[[t-7200000,9],[t,7]]}]
+        serve.LIVE_FILES[key] = rank_io.json_bytes(obj)
+        fresh = dict(obj, fetched_at='2026-03-01 13:07:00', end='2026-03-01',
+                     series=[{'id':'6014','points':[[t-3600000,8],[t+3600000,5]]}])
+        cache = {}
+        with patch.object(serve,'sign',return_value=['url']), patch.object(
+                serve,'fetch_hourly_window_payload',side_effect=[{'ok':False},obj,fresh]) as fetch:
+            for minutes in (0,5,10,25,45):
+                serve._repair_hourly(now + timedelta(minutes=minutes),cache)
+            self.assertEqual(fetch.call_count,2)
+            self.assertEqual(serve.LIVE_META['hourly_requested'],0)
+            serve._repair_hourly(now + timedelta(hours=1),cache)
+            self.assertEqual(fetch.call_count,3)
+            self.assertEqual(len(json.loads(serve.LIVE_FILES[key])['series'][0]['points']),4)
+
+    def test_no_rank_change_with_successful_hourly_checks(self):
+        stamp = NOW.timestamp()
+        serve._apply_live_bundle(complete_bundle(snapshot(stamp)))
+        serve.LIVE_META['hourly_ok_ts'] = stamp + 10800
+        with patch.object(cloud.HTTP, 'get', return_value=Mock(json=lambda:dict(
+                serve.LIVE_META, ok=True, complete=True, full_ts=stamp))):
+            self.assertEqual(cloud.recovery_reason(NOW + timedelta(hours=3)), '')
+            self.assertIn('hourly',cloud.recovery_reason(NOW + timedelta(hours=5)))
+        serve._apply_live_rank_data(snapshot(stamp+10900))
+        self.assertFalse(json.loads(serve.LIVE_FILES['data.json']).get('hourly_gap'))
+
     def test_internal_hourly_gap(self):
         obj = {'series':[{'id':'36','points':[[3600000,1],[10800000,4]]}]}
         self.assertEqual(serve._missing_hours(obj,(4,None),3),{2})
