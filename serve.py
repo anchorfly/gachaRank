@@ -503,6 +503,7 @@ TREND_RANGES = tuple(TREND_DAYS_AGO)
 LIVE_FILES = {}
 LIVE_META = {'ts': 0, 'data_fetched_at': '', 'count': 0}
 LIVE_LOCK = threading.Lock()
+HOURLY_WAKE = threading.Event()
 _LIVE_API_CACHE = {}
 _STATIC_API_CACHE = {}
 _STATIC_LOCK = threading.Lock()
@@ -786,6 +787,8 @@ def _apply_live_bundle(body, persist=True, *, require_complete=False):
             _clear_live_rank_overrides()
         LIVE_FILES.clear()
         LIVE_FILES.update(files)
+        LIVE_META.clear()
+        HOURLY_WAKE.set()
         LIVE_META.update(ts=time.time(), data_fetched_at=data.get('fetched_at', ''),
                          count=len(files), fetched_ts=data['fetched_ts'])
         _LIVE_API_CACHE.update(data=packed, body=encoded)
@@ -1526,16 +1529,18 @@ def _repair_hourly(now, retries):
 def _hourly_worker():
     retries = {}
     while True:
+        HOURLY_WAKE.clear()
         try:
-            if _repair_hourly(now_bj(), retries):
-                time.sleep(1500)
+            limited = _repair_hourly(now_bj(), retries)
         except Exception as exc:
             LOG.warning('小时补抓失败 (%s)', type(exc).__name__)
-            if 'rate limited' in str(exc):
-                time.sleep(1500)
+            limited = 'rate limited' in str(exc)
+        if limited:
+            time.sleep(1800)
+            continue
         with LIVE_LOCK:
             ready = 'data.json' in LIVE_FILES
-        time.sleep(300 if ready else 20)
+        HOURLY_WAKE.wait(300 if ready else 20)
 
 
 def fetch_today_high(game_id, country='cn', pre_url=None, fresh=False):

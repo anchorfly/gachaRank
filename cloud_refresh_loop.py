@@ -209,6 +209,11 @@ def main():
             next_probe += (int((started - next_probe) // interval) + 1) * interval
         # 不依赖排名是否变化。全量构建重新获取七麦 91 天小时窗口。
         reason = recovery_reason(now_bj())
+        # 推送时 Pages 正在构建并上传。同一次部署先等它发布，超时后再自行重建。
+        if reason and os.environ.get('GITHUB_EVENT_NAME') == 'push' and started - start < 120:
+            log('waiting for deployment snapshot: ' + reason)
+            next_probe = min(start + 120, time.monotonic() + 15)
+            continue
         if reason and (last_full_build is None or started - last_full_build >= min_build):
             log('repair: ' + reason)
             pending_sig = ''

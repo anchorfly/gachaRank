@@ -119,6 +119,13 @@ class DailyTests(Isolated):
             archive_hourly.run_daily(self.temp,NOW)
         run.assert_called_once_with(daily_jobs.LIVE,self.temp,NOW.date(),workers=8,strict=True)
 
+    def test_archive_waits_for_publish(self):
+        with patch.object(daily_jobs, 'fresh_source', side_effect=[False,False,True]), patch.object(
+                archive_hourly, 'run') as run, patch.object(time,'sleep') as sleep:
+            archive_hourly.run_daily(self.temp, NOW, attempts=2)
+        sleep.assert_called_once_with(20)
+        self.assertEqual(run.call_args.args[0], daily_jobs.PAGES)
+
     def test_daily_rejects_stale_and_partial_data(self):
         with patch.object(requests,'get') as get:
             data = snapshot(NOW.timestamp())
@@ -695,6 +702,18 @@ class IncrementTests(Isolated):
             self.assertTrue(json.loads(serve.LIVE_FILES['data.json'])['hourly_gap'])
         serve._apply_live_bundle(complete_bundle(snapshot(stamp + 7600)))
         self.assertNotIn('hourly_gap', json.loads(serve.LIVE_FILES['data.json']))
+
+    def test_push_waits_for_concurrent_pages_upload(self):
+        clock = [0]
+        def advance(seconds):
+            clock[0] += seconds
+        with patch.dict(os.environ, {'MAX_LOOP_MINUTES':'4','GITHUB_EVENT_NAME':'push'}, clear=True), patch.multiple(
+                cloud, recovery_reason=lambda now:'missing' if clock[0]<45 else '',
+                fetch_current_signature=lambda:'same',probe_rank_signature=lambda:('same', {}, ''),
+                log=Mock()), patch.multiple(cloud.time, monotonic=lambda:clock[0], sleep=advance), patch.object(
+                cloud,'run_cycle') as build, patch.object(refresh_once,'LOG_PATH', self.temp/'unused'):
+            cloud.main()
+        build.assert_not_called()
 
     def test_repair_unchanged_with_cooldown(self):
         clock = [0]
