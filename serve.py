@@ -1365,6 +1365,101 @@ def fetch_hourly_window_payload(game_id, country='cn', days=6, pre_url=None):
     return payload
 
 
+def _missing_hours(obj, ranks, hour):
+    # 只检查有在榜记录的区间。暂未上榜的游戏不要求每小时都有名次。
+    missing = set()
+    series = {str(s['id']): s['points'] for s in obj['series'] if s.get('id')}
+    for sid, rank in zip(('36', '6014'), ranks):
+        hours = {t // 3600000 for t, v in series.get(sid, []) if v is not None
+                 and hour - 23 <= t // 3600000 <= hour}
+        if hours or rank is not None:
+            end = hour if rank is not None else max(hours)
+            missing.update(set(range(min(hours, default=hour), end + 1)) - hours)
+    return missing
+
+
+def _fill_hours(obj, fresh, hours):
+    existing = {str(s.get('id')): s for s in obj['series']}
+    changed = False
+    for src in fresh['series']:
+        sid = str(src.get('id'))
+        dst = existing.get(sid)
+        points = dst['points'] if dst else []
+        seen = {t // 3600000 for t, v in points if v is not None}
+        add = [[t, v] for t, v in src['points']
+               if v is not None and t // 3600000 in hours and t // 3600000 not in seen]
+        if not add:
+            continue
+        if dst is None:
+            dst = dict(src)
+            obj['series'].append(dst)
+        times = {t for t, v in add}
+        dst['points'] = sorted([pt for pt in points if pt[0] not in times] + add)
+        changed = True
+    if changed:
+        obj.update(empty_reason='', fetched_at=max(obj.get('fetched_at', ''), fresh['fetched_at']),
+                   end=max(obj.get('end', ''), fresh.get('end', '')))
+    return changed
+
+
+def _repair_hourly(now, retries):
+    with LIVE_LOCK:
+        files = LIVE_FILES.copy()
+    if 'data.json' not in files:
+        return
+    hour = int((now.timestamp() - 300) // 3600)
+    jobs = {}
+    for (country, gid), (appid, total, game) in _rank_state_by_country_id(json.loads(files['data.json'])).items():
+        key = 'trends/%s_%s_hourly.json' % (gid, country)
+        if key not in files or str(appid_for(gid, country)) != appid:
+            continue
+        missing = _missing_hours(json.loads(files[key]), (total, game), hour)
+        if missing:
+            jobs[key] = (gid, country, missing)
+    due = [key for key in jobs if hour in jobs[key][2] or retries.get(key, 0) <= now.timestamp()]
+    updates = {}
+    if due:
+        urls = sign([{'path': '/app/rankMore', 'params': hourly_window_request_params(
+            jobs[key][0], jobs[key][1], 2)} for key in due])
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for start in range(0, len(due), 8):
+                batch = {pool.submit(fetch_hourly_window_payload, *jobs[key][:2], 2, urls[i]): key
+                         for i, key in enumerate(due[start:start + 8], start)}
+                for fut, key in batch.items():
+                    fresh = fut.result()
+                    if any(msg in str(fresh.get('error')) for msg in ('rate limited', '账号异常', '半小时后')):
+                        raise RuntimeError('hourly rate limited')
+                    obj = json.loads(files[key])
+                    if (_valid_trend(fresh, key[7:]) and _fill_hours(obj, fresh, jobs[key][2])
+                            and _valid_trend(obj, key[7:])):
+                        updates[key] = json_bytes(obj)
+                    elif hour not in jobs[key][2]:
+                        retries[key] = now.timestamp() + 3600
+    with LIVE_LOCK:
+        # 获取七麦数据期间若有新快照或增量写入，跳过对应文件，下轮重新检查。
+        updates = {k: v for k, v in updates.items() if LIVE_FILES.get(k) is files[k]}
+        if updates:
+            _save_live_snapshot({**LIVE_FILES, **updates})
+            LIVE_FILES.update(updates)
+            LIVE_META['ts'] = time.time()
+        LIVE_META.update(hourly_checked_at=now.isoformat(), hourly_candidates=len(jobs),
+                         hourly_repaired=len(updates))
+
+
+def _hourly_worker():
+    retries = {}
+    while True:
+        try:
+            _repair_hourly(now_bj(), retries)
+        except Exception as exc:
+            LOG.warning('小时补抓失败 (%s)', type(exc).__name__)
+            if 'rate limited' in str(exc):
+                time.sleep(1500)
+        with LIVE_LOCK:
+            ready = 'data.json' in LIVE_FILES
+        time.sleep(300 if ready else 20)
+
+
 def fetch_today_high(game_id, country='cn', pre_url=None, fresh=False):
     if country not in COUNTRIES:
         country = 'cn'
@@ -2227,6 +2322,8 @@ def main():
         port = int(env_port)
         httpd = ThreadingHTTPServer(('0.0.0.0', port), Handler)
         httpd.daemon_threads = True
+        if COOKIE:
+            threading.Thread(target=_hourly_worker, daemon=True).start()
         print('二游畅销榜云服务已启动: 0.0.0.0:%d' % port, flush=True)
         print('静态数据源:', STATIC_DATA_BASE, flush=True)
         try:

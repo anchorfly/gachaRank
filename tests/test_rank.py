@@ -531,6 +531,32 @@ class IncrementTests(Isolated):
             status.update(count=6, complete=False)
             self.assertIn('incomplete', cloud.recovery_reason(now))
 
+    def test_targeted_hourly_repair(self):
+        now = NOW + timedelta(minutes=7)
+        stamp = int(NOW.timestamp()*1000)
+        key = 'trends/' + GAME + '_cn_hourly.json'
+        serve._apply_live_bundle(complete_bundle(snapshot(now.timestamp())))
+        obj = json.loads(serve.LIVE_FILES[key])
+        obj['series'] = [{'id':'6014','points':[[stamp-7200000,9],[stamp-3600000,7]]}]
+        serve.LIVE_FILES[key] = rank_io.json_bytes(obj)
+        original = serve.LIVE_FILES['data.json']
+        fresh = dict(obj, fetched_at='2026-03-01 12:07:00', end='2026-03-01',
+                     series=[{'id':'6014','points':[[stamp-3600000,1],[stamp,5]]}])
+        with patch.object(serve,'sign',return_value=['url']), patch.object(
+                serve,'fetch_hourly_window_payload',return_value=fresh) as fetch:
+            serve._repair_hourly(now,{})
+            serve._repair_hourly(now,{})
+            fetch.assert_called_once()
+        self.assertEqual(json.loads(serve.LIVE_FILES[key])['series'][0]['points'][-2:],
+                         [[stamp-3600000,7],[stamp,5]])
+        self.assertEqual(original,serve.LIVE_FILES['data.json'])
+        self.assertEqual(serve._extract_live_bundle(serve.LIVE_SNAPSHOT_FILE.read_bytes())[0],serve.LIVE_FILES)
+
+    def test_internal_hourly_gap(self):
+        obj = {'series':[{'id':'36','points':[[3600000,1],[10800000,4]]}]}
+        self.assertEqual(serve._missing_hours(obj,(4,None),3),{2})
+        self.assertEqual(serve._missing_hours({'series':[]},(None,None),3),set())
+
     def test_gap_survives_increment_until_rebuild(self):
         stamp = NOW.timestamp()
         serve._apply_live_bundle(complete_bundle(snapshot(stamp)))
