@@ -13,6 +13,13 @@ TREND_NAME = re.compile(r'([0-9]{1,12})_(cn|jp|kr|tw|us)_(week|month|3m|year|hou
 ARCHIVE_NAME = re.compile(r'([0-9]{1,12})_(cn|jp|kr|tw|us)_(\d{4}-(?:0[1-9]|1[0-2]))\.json')
 
 
+def expected_trends(data):
+    return {'trends/%s_%s_%s.json' % (g['id'], country, rng)
+            for country, group in data.get('countries', {}).items()
+            for g in group['games'] if g.get('appid')
+            for rng in ('week', 'month', '3m', 'year', 'hourly')}
+
+
 def load_cookie():
     value = (os.getenv('QIMAI_COOKIE') or '').strip()
     if value:

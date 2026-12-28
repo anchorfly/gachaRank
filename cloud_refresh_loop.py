@@ -8,7 +8,7 @@
 
 榜单数值变化并稳定后，优先把已拿到的整榜结果增量上传到 Render，只更新
 data.json（并给主站已有趋势补当前点），不再每次变化都全量重抓几百个趋势；
-只有增量上传失败时才回退到全量构建。每日 01:10 的 Pages 构建负责全量刷新趋势。
+每轮检查快照完整性和小时缺口，每日 01:20 起为延迟的 Pages 构建补做 Render 全量刷新。
 遇到限流时指数退避，不再立即结束交接到下一轮而产生连环探测。
 """
 import json
@@ -17,7 +17,7 @@ import signal
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import requests
 
@@ -77,6 +77,31 @@ def fetch_current_signature():
     return ''
 
 
+def recovery_reason(now):
+    base = (os.environ.get('RENDER_BASE_URL') or 'https://gacharank.onrender.com').rstrip('/')
+    try:
+        r = HTTP.get(base + '/live/status?ts=%d' % int(time.time()), timeout=(5, 15))
+        r.raise_for_status()
+        meta = r.json()
+        if meta.get('ok') is not True:
+            raise ValueError
+        if meta.get('complete') is False or meta['count'] <= 1:
+            return 'incomplete snapshot'
+        if meta['count'] != meta.get('expected_count', meta['count']):
+            return 'missing trends'
+        if meta.get('hourly_gap') or now.timestamp() // 3600 - meta['fetched_ts'] // 3600 >= 2:
+            return 'missing hourly observations'
+        # 旧版服务未提供 full_ts，部署过渡期避免反复重建。
+        target = now.replace(hour=1, minute=10, second=0, microsecond=0)
+        if now < target + timedelta(minutes=10):
+            target -= timedelta(days=1)
+        if 'full_ts' in meta and (meta['full_ts'] or 0) < target.timestamp():
+            return 'daily build overdue'
+    except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
+        log('snapshot status unavailable; retry next probe')
+    return ''
+
+
 def read_local_snapshot_sig():
     """读取本轮刚构建完成的 data.json 指纹，避免因探测时个别超时回填旧值导致重复构建。"""
     path = os.path.join(refresh_once.DIST_DIR, 'data.json')
@@ -120,7 +145,7 @@ def run_cycle():
         start_new_session=True,
     )
     try:
-        out, err = p.communicate(timeout=180)
+        out, err = p.communicate(timeout=420)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(os.getpgid(p.pid), signal.SIGKILL)
@@ -178,7 +203,23 @@ def main():
             break
         if started >= next_probe:
             next_probe += (int((started - next_probe) // interval) + 1) * interval
-        # 每轮重新核对线上版本，仍只做一次 Render 读取。
+        # 不依赖排名是否变化。全量构建重新获取七麦 91 天小时窗口。
+        reason = recovery_reason(now_bj())
+        if reason and (last_full_build is None or started - last_full_build >= min_build):
+            log('repair: ' + reason)
+            pending_sig = ''
+            confirm_at = None
+            ok = run_cycle()
+            last_full_build = time.monotonic()
+            if ok:
+                last_sig = read_local_snapshot_sig()
+                cycles += 1
+                continue
+            if is_rate_limit(last_refresh_log()):
+                sleep_until_deadline(rate_backoff)
+                rate_backoff = min(rate_backoff * 2, 7200)
+                continue
+        # 恢复失败或冷却期间仍允许榜单继续更新。
         last_sig = fetch_current_signature() or last_sig
         observed_at = time.time()
         try:

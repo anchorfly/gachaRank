@@ -40,6 +40,12 @@ def snapshot(stamp=None, rank=5):
             'devices': {'iphone': group}, 'countries': {'cn': group}, 'ok_rank': 1, 'need_rank': 1}
 
 
+def complete_bundle(data):
+    return bundle(data, [(name, {'ok':True, 'game_id':GAME, 'country':'cn',
+                                 'range':name.split('_')[-1][:-5], 'series':[]})
+                         for name in rank_io.expected_trends(data)])
+
+
 def bundle(data, files=()):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode='w:gz') as archive:
@@ -351,7 +357,7 @@ class PublishingTests(Isolated):
 
     def test_upload_rejects_invalid_success_and_no_redirects(self):
         with patch.object(upload_snapshot, 'load_cookie', return_value='test'), \
-                patch.object(upload_snapshot, 'make_bundle', return_value=b'data'), \
+                patch.object(upload_snapshot, 'make_bundle', return_value=complete_bundle(snapshot())), \
                 patch.object(requests, 'post', return_value=Mock(status_code=200, json=lambda:{'ok':False})) as post:
             with self.assertRaises(RuntimeError):
                 upload_snapshot.upload('unused', retries=0)
@@ -437,7 +443,10 @@ class IncrementTests(Isolated):
                 rank_list.refresh_render_data(maps, observed_at=100)
             post.assert_not_called()
             post.return_value.status_code = 200
-            post.return_value.json.return_value = {'ok': True}
+            post.return_value.json.return_value = {'ok': True, 'files': 1}
+            with self.assertRaisesRegex(RuntimeError, '趋势不完整'):
+                rank_list.refresh_render_data(maps, observed_at=130)
+            post.return_value.json.return_value = {'ok': True, 'files': 6}
             new, _ = rank_list.refresh_render_data(maps, observed_at=130)
             self.assertEqual(new['fetched_ts'], 130)
             self.assertEqual(post.call_args.args[0], 'https://fixture.invalid/api/ingest-data')
@@ -499,7 +508,7 @@ class IncrementTests(Isolated):
             return snapshot(), {}
 
         with patch.dict(os.environ, {'MAX_LOOP_MINUTES':str(minutes)}, clear=True), patch.multiple(
-                cloud, fetch_current_signature=online or (lambda:'old'), probe_rank_signature=probe,
+                cloud, recovery_reason=lambda now:'', fetch_current_signature=online or (lambda:'old'), probe_rank_signature=probe,
                 log=Mock(), now_bj=lambda:NOW + timedelta(seconds=clock[0])), patch.multiple(
                 cloud.time, monotonic=lambda:clock[0], sleep=advance), patch.object(
                 rank_list, 'refresh_render_data', side_effect=publish), patch.object(
@@ -507,6 +516,43 @@ class IncrementTests(Isolated):
             cloud.main()
         build.assert_not_called()
         return starts, uploads
+
+    def test_recovery_conditions(self):
+        now = NOW.replace(hour=1, minute=19)
+        status = dict(ok=True, count=6, expected_count=6, complete=True,
+                      fetched_ts=now.timestamp(), full_ts=(NOW - timedelta(days=1)).timestamp())
+        with patch.object(cloud.HTTP, 'get', return_value=Mock(json=lambda:status)):
+            self.assertEqual(cloud.recovery_reason(now), '')
+            self.assertIn('daily', cloud.recovery_reason(now + timedelta(minutes=1)))
+            status.update(full_ts=now.timestamp())
+            self.assertIn('hourly', cloud.recovery_reason(now + timedelta(hours=2)))
+            status.update(count=5)
+            self.assertIn('missing', cloud.recovery_reason(now))
+            status.update(count=6, complete=False)
+            self.assertIn('incomplete', cloud.recovery_reason(now))
+
+    def test_gap_survives_increment_until_rebuild(self):
+        stamp = NOW.timestamp()
+        serve._apply_live_bundle(complete_bundle(snapshot(stamp)))
+        for delta in (7200, 7500):
+            serve._apply_live_rank_data(snapshot(stamp + delta))
+            self.assertTrue(json.loads(serve.LIVE_FILES['data.json'])['hourly_gap'])
+        serve._apply_live_bundle(complete_bundle(snapshot(stamp + 7600)))
+        self.assertNotIn('hourly_gap', json.loads(serve.LIVE_FILES['data.json']))
+
+    def test_repair_unchanged_with_cooldown(self):
+        clock = [0]
+        def advance(seconds):
+            clock[0] += seconds
+        with patch.dict(os.environ, {'MAX_LOOP_MINUTES':'31'}, clear=True), patch.multiple(
+                cloud, recovery_reason=lambda now:'missing', fetch_current_signature=lambda:'same',
+                probe_rank_signature=lambda:('same', {}, ''), log=Mock(),
+                read_local_snapshot_sig=lambda:'same', last_refresh_log=lambda:''), patch.multiple(
+                cloud.time, monotonic=lambda:clock[0], sleep=advance), patch.object(
+                cloud, 'run_cycle', side_effect=[False, True]) as build, patch.object(
+                refresh_once, 'LOG_PATH', self.temp/'unused'):
+            cloud.main()
+        self.assertEqual(build.call_count, 2)
 
     def test_cloud_24_hours_no_drift(self):
         starts, uploads = self.simulate_cloud(1440, iter(['old'] * 288), latency=7)
@@ -728,7 +774,8 @@ class HttpTests(Isolated):
         path, key = '/api/ingest', {'X-Ingest-Key':'fixture'}
         self.assertEqual(self.call(path,'POST',{},b'x')[0], 403)
         self.assertEqual(self.call(path,'POST',key,b'xx')[0], 400)
-        self.assertEqual(self.call(path,'POST',key,bundle(snapshot()))[0], 200)
+        self.assertEqual(self.call(path,'POST',key,bundle(snapshot()))[0], 400)
+        self.assertEqual(self.call(path,'POST',key,complete_bundle(snapshot()))[0], 200)
         self.assertEqual(self.call('/live/data.json')[0], 200)
 
     def test_ingest_rank_data(self):
@@ -737,7 +784,7 @@ class HttpTests(Isolated):
         self.assertEqual(self.call(path, 'POST', {}, b'{}')[0], 403)
         self.assertEqual(self.call('/api/ingest', 'POST',
                                    {'X-Ingest-Key': 'fixture'},
-                                   bundle(snapshot()))[0], 200)
+                                   complete_bundle(snapshot()))[0], 200)
         newer = snapshot(stamp=time.time() + 5, rank=3)
         body = json.dumps(newer).encode('utf-8')
         self.assertEqual(self.call(path, 'POST', key, body)[0], 200)

@@ -15,7 +15,7 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from rank_io import atomic_write_bytes, has_ranks, is_timestamp, json_bytes, render_index
+from rank_io import expected_trends, atomic_write_bytes, has_ranks, is_timestamp, json_bytes, render_index
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 HOURLY_DAYS_AGO = 91
@@ -92,6 +92,7 @@ def build_data(serve, out_dir):
     need_rank = data.get('need_rank', 0) or 0
     if not need_rank or ok_rank * 10 < need_rank * 9:
         raise SystemExit('qimai rate limited: rank data incomplete ok_rank=%s need=%s' % (ok_rank, need_rank))
+    data = dict(data, full_ts=data['fetched_ts'])
     (Path(out_dir) / 'data.json').write_bytes(json_bytes(data))
     print('data.json games=%d ok_rank=%d need_rank=%d in %.1fs' % (
         len(data['devices']['iphone']['games']), ok_rank, need_rank, time.time() - t0), flush=True)
@@ -280,6 +281,10 @@ def build_site(out_dir):
         try:
             serve.HOURLY_CACHE_ENABLED = False
             build_data(serve, stage)
+            required = expected_trends(json.loads((stage / 'data.json').read_bytes()))
+            missing = [name for name in required if not (stage / name).is_file()]
+            if not required or missing:
+                raise ValueError('本轮趋势不完整，取消发布 missing=%d' % len(missing))
         finally:
             serve.HOURLY_CACHE_ENABLED = old_setting
         target = out_dir / 'data.json'

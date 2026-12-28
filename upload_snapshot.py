@@ -10,7 +10,7 @@ import tarfile
 import time
 
 import requests
-from rank_io import has_ranks, is_timestamp, load_cookie, TREND_NAME, MAX_UPLOAD
+from rank_io import expected_trends, has_ranks, is_timestamp, load_cookie, TREND_NAME, MAX_UPLOAD
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 RENDER_BASE = (os.environ.get('RENDER_BASE_URL') or 'https://gacharank.onrender.com').rstrip('/')
@@ -37,6 +37,9 @@ def make_bundle(dist_dir):
                 fp = os.path.join(trend_dir, fn)
                 if os.path.isfile(fp) and not os.path.islink(fp):
                     tf.add(fp, arcname='trends/' + fn)
+        required = expected_trends(data)
+        if not required or set(tf.getnames()) != required | {'data.json'}:
+            raise ValueError('趋势文件不完整，取消上传')
     if buf.tell() > MAX_UPLOAD:
         raise ValueError('快照压缩后超过上传上限')
     return buf.getvalue()
@@ -48,6 +51,8 @@ def upload(dist_dir, retries=2, timeout=(5, 60)):
         raise RuntimeError('missing QIMAI_COOKIE / cookie.txt')
     key = hashlib.sha256(cookie.encode('utf-8')).hexdigest()
     body = make_bundle(dist_dir)
+    with tarfile.open(fileobj=io.BytesIO(body), mode='r:gz') as archive:
+        count = len(archive.getnames())
     last_err = None
     for attempt in range(retries + 1):
         try:
@@ -59,7 +64,7 @@ def upload(dist_dir, retries=2, timeout=(5, 60)):
             )
             if r.status_code == 200:
                 result = r.json()
-                if isinstance(result, dict) and result.get('ok') is True and result.get('files'):
+                if isinstance(result, dict) and result.get('ok') is True and result.get('files') == count:
                     return result, len(body)
                 last_err = '服务器未确认保存快照'
             else:

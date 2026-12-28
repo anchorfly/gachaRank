@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
-from rank_io import has_ranks, is_timestamp
+from rank_io import expected_trends, has_ranks, is_timestamp
 
 GENRES = (('36', 'total'), ('6014', 'game'))
 MAX_PAGES = 4
@@ -281,4 +281,6 @@ def refresh_render_data(maps, base_url=None, timeout=(5, 30), *, observed_at=Non
         raise RuntimeError('上传增量榜单响应无效')
     if not isinstance(result, dict) or result.get('ok') is not True:
         raise RuntimeError('服务器未确认增量榜单')
+    if result.get('complete') is False or result.get('files') != 1 + len(expected_trends(new)):
+        raise RuntimeError('增量上传后趋势不完整，需要全量恢复')
     return new, result

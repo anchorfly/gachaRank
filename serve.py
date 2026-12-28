@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone, date
 import requests
 from requests.adapters import HTTPAdapter
 import updates_source as UPDATES
-from rank_io import (ARCHIVE_NAME, MAX_UPLOAD, STATIC_DIR, TREND_NAME, atomic_write_bytes, atomic_write_json, has_ranks,
+from rank_io import (expected_trends, ARCHIVE_NAME, MAX_UPLOAD, STATIC_DIR, TREND_NAME, atomic_write_bytes, atomic_write_json, has_ranks,
                      is_timestamp, json_bytes, load_cookie, render_index)
 
 TZ8 = timezone(timedelta(hours=8))
@@ -706,6 +706,13 @@ def _apply_live_rank_data(data, persist=True):
                 raise ValueError('增量快照不能改变游戏或地区配置')
             if datetime.fromtimestamp(old_data['fetched_ts'], TZ8).date() == dt.date():
                 changed = {k for k in current if current[k] != prev[k]}
+        if old_data:
+            hours = data['fetched_ts'] // 3600 - old_data['fetched_ts'] // 3600
+            if hours > 0:
+                changed = set(current)
+            if hours >= 2 or old_data.get('hourly_gap'):
+                packed['hourly_gap'] = True
+                encoded = json_bytes(packed)
         trend_updates = _update_live_trends(dt, current, changed)
         if persist:
             _save_live_snapshot({**LIVE_FILES, **trend_updates, 'data.json': encoded})
@@ -714,7 +721,8 @@ def _apply_live_rank_data(data, persist=True):
         LIVE_META.update(ts=time.time(), data_fetched_at=data.get('fetched_at', ''),
                          count=len(LIVE_FILES), fetched_ts=data['fetched_ts'])
         _LIVE_API_CACHE.update(data=packed, body=encoded)
-        return dict(LIVE_META)
+        expected = expected_trends(data)
+        return dict(LIVE_META, complete=LIVE_FILES.keys() == expected | {'data.json'})
 
 
 def _load_live_rank_overrides():
@@ -757,10 +765,14 @@ def _load_live_rank_overrides():
         LIVE_META['count'] = len(LIVE_FILES)
 
 
-def _apply_live_bundle(body, persist=True):
+def _apply_live_bundle(body, persist=True, *, require_complete=False):
     if not body or len(body) > MAX_UPLOAD:
         raise ValueError('invalid upload size')
     files, data = _extract_live_bundle(body)
+    if require_complete:
+        required = expected_trends(data)
+        if not required or files.keys() != required | {'data.json'}:
+            raise ValueError('incomplete snapshot')
     packed = dict(data, cached=True, source='live_snapshot')
     encoded = json_bytes(packed)
     with LIVE_LOCK:
@@ -2086,6 +2098,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/live/status' or path == '/api/live/status':
             with LIVE_LOCK:
                 meta = dict(LIVE_META)
+                data = json.loads(LIVE_FILES['data.json']) if 'data.json' in LIVE_FILES else {}
+                expected = expected_trends(data)
+                meta.update(expected_count=1 + len(expected), full_ts=data.get('full_ts'),
+                            hourly_gap=bool(data.get('hourly_gap')),
+                            complete=bool(expected) and LIVE_FILES.keys() == expected | {'data.json'})
             self._send(200, json.dumps({'ok': True, 'has_snapshot': meta.get('count', 0) > 0, **meta}, ensure_ascii=False))
             return
         if path == '/live/data.json':
@@ -2165,14 +2182,14 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/ingest-data':
                 meta = _apply_live_rank_data(json.loads(body))
             else:
-                meta = _apply_live_bundle(body)
+                meta = _apply_live_bundle(body, require_complete=True)
         except (ValueError, EOFError, gzip.BadGzipFile, zlib.error, tarfile.TarError, RecursionError, UnicodeDecodeError):
             self._send(400, json_bytes({'ok': False, 'error': '快照无效、过旧或不完整'}))
             return
         except OSError:
             self._send(503, json_bytes({'ok': False, 'error': '无法接收或保存快照'}))
             return
-        self._send(200, json.dumps({'ok': True, 'files': meta.get('count', 0), 'bytes': length, 'ts': meta.get('ts', 0), 'data_fetched_at': meta.get('data_fetched_at', '')}, ensure_ascii=False))
+        self._send(200, json.dumps({'ok': True, 'files': meta.get('count', 0), 'complete': meta.get('complete', True), 'bytes': length, 'ts': meta.get('ts', 0), 'data_fetched_at': meta.get('data_fetched_at', '')}, ensure_ascii=False))
 
 
 def find_running():
