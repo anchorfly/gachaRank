@@ -83,7 +83,7 @@ jobs:
         continue-on-error: true
         env:
           QIMAI_COOKIE: ${{ secrets.QIMAI_COOKIE }}
-        run: python upload_snapshot.py dist
+        run: python upload_snapshot.py dist --publish-bundle
       - uses: actions/upload-pages-artifact@v3
         if: steps.daily.outputs.skip != 'true'
         with:

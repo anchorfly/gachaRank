@@ -768,17 +768,26 @@ def _load_live_rank_overrides():
         LIVE_META['count'] = len(LIVE_FILES)
 
 
-def _apply_live_bundle(body, persist=True, *, require_complete=False):
+def _apply_live_bundle(body, persist=True, *, require_complete=False, restore=False):
     if not body or len(body) > MAX_UPLOAD:
         raise ValueError('invalid upload size')
     files, data = _extract_live_bundle(body)
-    if require_complete:
+    if restore:
+        configured = {(country, str(g['id'])): str(appid_for(g['id'], country))
+                      for country in COUNTRIES for g in GAMES if appid_for(g['id'], country)}
+        actual = {key: entry[0] for key, entry in _rank_state_by_country_id(data).items()}
+        if (data.get('full_ts') != data['fetched_ts'] or not -60 <= time.time() - data['fetched_ts'] <= 900
+                or actual != configured):
+            raise ValueError('备用快照过旧或游戏配置不符')
+    if require_complete or restore:
         required = expected_trends(data)
         if not required or files.keys() != required | {'data.json'}:
             raise ValueError('incomplete snapshot')
     packed = dict(data, cached=True, source='live_snapshot')
     encoded = json_bytes(packed)
     with LIVE_LOCK:
+        if restore and LIVE_FILES:
+            return dict(LIVE_META)
         if data['fetched_ts'] < LIVE_META.get('fetched_ts', 0):
             raise ValueError('拒绝覆盖较新的快照')
         if persist:
@@ -791,6 +800,8 @@ def _apply_live_bundle(body, persist=True, *, require_complete=False):
         HOURLY_WAKE.set()
         LIVE_META.update(ts=time.time(), data_fetched_at=data.get('fetched_at', ''),
                          count=len(files), fetched_ts=data['fetched_ts'])
+        if restore:
+            LIVE_META['restored_from_pages'] = True
         _LIVE_API_CACHE.update(data=packed, body=encoded)
         return dict(LIVE_META)
 
@@ -1526,10 +1537,34 @@ def _repair_hourly(now, retries):
     return limited
 
 
+def _restore_from_pages():
+    # 启动时上传请求可能仍由上一个实例接收。复用 Pages 发布包，避免重复全量抓取。
+    with LIVE_LOCK:
+        if LIVE_FILES:
+            return
+    with PUBLIC_SESSION.get(STATIC_DATA_BASE + 'snapshot.tar.gz', params={'ts': int(time.time())},
+                            stream=True, timeout=(4, 12), allow_redirects=False) as response:
+        if response.status_code != 200:
+            return
+        body = bytearray()
+        for chunk in response.iter_content(65536):
+            if len(body) + len(chunk) > MAX_UPLOAD:
+                raise ValueError('备用快照过大')
+            body.extend(chunk)
+    _apply_live_bundle(bytes(body), restore=True)
+
+
 def _hourly_worker():
     retries = {}
+    attempts = 0
     while True:
         HOURLY_WAKE.clear()
+        if attempts < 8:
+            attempts += 1
+            try:
+                _restore_from_pages()
+            except Exception as exc:
+                LOG.warning('备用包暂不可用 (%s)', type(exc).__name__)
         try:
             limited = _repair_hourly(now_bj(), retries)
         except Exception as exc:

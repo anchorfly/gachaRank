@@ -45,12 +45,15 @@ def make_bundle(dist_dir):
     return buf.getvalue()
 
 
-def upload(dist_dir, retries=2, timeout=(5, 60)):
+def upload(dist_dir, retries=2, timeout=(5, 60), *, publish_bundle=False):
     cookie = load_cookie()
     if not cookie:
         raise RuntimeError('missing QIMAI_COOKIE / cookie.txt')
     key = hashlib.sha256(cookie.encode('utf-8')).hexdigest()
     body = make_bundle(dist_dir)
+    if publish_bundle:
+        # 只包含已经公开的 data.json 和当前游戏的趋势文件。
+        (Path(dist_dir) / 'snapshot.tar.gz').write_bytes(body)
     with tarfile.open(fileobj=io.BytesIO(body), mode='r:gz') as archive:
         count = len(archive.getnames())
     last_err = None
@@ -80,5 +83,5 @@ def upload(dist_dir, retries=2, timeout=(5, 60)):
 
 if __name__ == '__main__':
     dist = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(BASE, 'dist_static')
-    res, size = upload(dist)
+    res, size = upload(dist, publish_bundle='--publish-bundle' in sys.argv[2:])
     print('uploaded snapshot bytes=%d files=%s fetched_at=%s' % (size, res.get('files'), res.get('data_fetched_at')))

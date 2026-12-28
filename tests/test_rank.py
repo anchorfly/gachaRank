@@ -353,6 +353,30 @@ class TrendTests(Isolated):
 
 
 class PublishingTests(Isolated):
+    def test_pages_restore_requires_recent_complete_and_matching_bundle(self):
+        stamp = time.time()
+        current = dict(snapshot(stamp), full_ts=stamp)
+        old = dict(snapshot(stamp-1800), full_ts=stamp-1800)
+        with patch.multiple(serve, COUNTRIES=('cn',),GAMES=[{'id':GAME}]):
+            for bad in (bundle(current),complete_bundle(old)):
+                with self.assertRaises(ValueError):
+                    serve._apply_live_bundle(bad,restore=True)
+            with patch.object(serve,'appid_for',return_value='1'), self.assertRaises(ValueError):
+                serve._apply_live_bundle(complete_bundle(current),restore=True)
+            with patch.object(serve.PUBLIC_SESSION,'get') as get:
+                response=get.return_value.__enter__.return_value
+                response.status_code=200
+                response.iter_content.return_value=[complete_bundle(current)]
+                serve._restore_from_pages()
+                serve._restore_from_pages()
+                get.assert_called_once()
+            self.assertTrue(serve.LIVE_META['restored_from_pages'])
+            self.assertEqual(serve.LIVE_META['count'],6)
+            serve._apply_live_bundle(complete_bundle(snapshot(stamp+1)))
+            serve._apply_live_bundle(complete_bundle(current),restore=True)
+            self.assertNotIn('restored_from_pages',serve.LIVE_META)
+            self.assertEqual(serve.LIVE_META['fetched_ts'],stamp+1)
+
     def test_bundle_checks_and_order(self):
         serve._apply_live_bundle(bundle(snapshot(200)))
         saved = serve.LIVE_SNAPSHOT_FILE.read_bytes()
