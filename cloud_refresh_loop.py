@@ -90,7 +90,7 @@ def recovery_reason(now):
         if meta['count'] != meta.get('expected_count', meta['count']):
             return 'missing trends'
         # 排名未变化时 fetched_ts 不前进，已完成的小时巡检也可证明趋势正常。
-        observed = max(meta['fetched_ts'], meta.get('hourly_ok_ts') or 0)
+        observed = max(meta['fetched_ts'], meta.get('hourly_ok_ts') or 0, meta.get('hourly_verified_ts') or 0)
         if meta.get('hourly_gap') or now.timestamp() // 3600 - observed // 3600 >= 2:
             return 'missing hourly observations'
         # 旧版服务未提供 full_ts，部署过渡期避免反复重建。
@@ -172,6 +172,8 @@ def is_rate_limit(text):
 
 
 def main():
+    from daily_jobs import start_watch
+    start_watch()
     minutes = env_int('MAX_LOOP_MINUTES', 330)
     max_cycles = env_int('MAX_CYCLES_PER_JOB', 12)
     interval = env_int('PROBE_INTERVAL_SECONDS', DEFAULT_PROBE_SECONDS)

@@ -18,6 +18,7 @@ from unittest.mock import Mock, patch
 
 import requests
 import archive_hourly
+import daily_jobs
 import rank_io
 import refresh_once
 import static_build
@@ -80,6 +81,55 @@ class Isolated(unittest.TestCase):
             sign=Mock(side_effect=AssertionError("不允许调用实际数据源"))))
         self.stack.enter_context(patch.object(
             requests.Session, 'request', side_effect=AssertionError("不允许外部请求")))
+
+
+class DailyTests(Isolated):
+    def test_daily_dispatch_once_and_delayed_cron(self):
+        session = Mock()
+        runs = []
+        session.get.return_value.json.return_value = {'workflow_runs': runs}
+        session.post.return_value.status_code = 204
+        now = NOW.replace(hour=1, minute=10)
+        self.assertEqual(daily_jobs.target(now, 'archive-hourly.yml'), now + timedelta(minutes=30))
+        def check():
+            return daily_jobs.ensure_run(session, 'a/b', 'pages.yml', now, now)
+        self.assertEqual(check(),180)
+        self.assertEqual(session.get.call_args.kwargs['params']['created'], '>=2026-02-28T17:10:00Z')
+        runs.append({'conclusion':None,'status':'in_progress'})
+        self.assertEqual(check(),180)
+        runs[0].update(status='completed',conclusion='success')
+        self.assertIsNone(check())
+        session.post.assert_called_once()
+
+    def test_retry_delay_and_cap(self):
+        session = Mock()
+        runs = [dict(conclusion='failure',status='completed',event='workflow_dispatch',
+                     updated_at=NOW.isoformat())]
+        session.get.return_value.json.return_value = {'workflow_runs':runs}
+        args = (session,'a/b','pages.yml',NOW,NOW)
+        self.assertEqual(daily_jobs.ensure_run(*args),300)
+        runs.extend([runs[0]] * 2)
+        self.assertIsNone(daily_jobs.ensure_run(*args))
+        session.post.assert_not_called()
+
+    def test_daily_archive_fallback_and_marker(self):
+        with patch.object(daily_jobs, 'fresh_source', side_effect=[False,True]), patch.object(
+                archive_hourly, 'run') as run:
+            archive_hourly.run_daily(self.temp,NOW)
+            archive_hourly.run_daily(self.temp,NOW)
+        run.assert_called_once_with(daily_jobs.LIVE,self.temp,NOW.date(),workers=8,strict=True)
+
+    def test_daily_rejects_stale_and_partial_data(self):
+        with patch.object(requests,'get') as get:
+            data = snapshot(NOW.timestamp())
+            get.return_value.json.return_value = data
+            data['full_ts'] = (NOW - timedelta(days=1)).timestamp()
+            self.assertFalse(daily_jobs.fresh_source('mock',NOW))
+            data['full_ts'] = NOW.timestamp()
+            self.assertTrue(daily_jobs.fresh_source('mock',NOW))
+        with patch.object(daily_jobs,'fresh_source',return_value=False), self.assertRaises(SystemExit):
+            archive_hourly.run_daily(self.temp,NOW)
+        self.assertFalse((self.temp/'.archived-through').exists())
 
 
 class DataTests(Isolated):
@@ -583,6 +633,54 @@ class IncrementTests(Isolated):
             self.assertIn('hourly',cloud.recovery_reason(NOW + timedelta(hours=5)))
         serve._apply_live_rank_data(snapshot(stamp+10900))
         self.assertFalse(json.loads(serve.LIVE_FILES['data.json']).get('hourly_gap'))
+
+    def test_current_hour_backoff_and_new_hour(self):
+        now = NOW + timedelta(minutes=6)
+        key = 'trends/' + GAME + '_cn_hourly.json'
+        serve._apply_live_bundle(complete_bundle(snapshot(now.timestamp())))
+        empty = json.loads(serve.LIVE_FILES[key])
+        cache = {}
+        with patch.object(serve, 'sign', return_value=['url']), patch.object(
+                serve, 'fetch_hourly_window_payload', return_value=empty) as fetch:
+            for minute in range(0, 55, 5):
+                serve._repair_hourly(now + timedelta(minutes=minute), cache)
+                self.assertEqual(serve.LIVE_META['hourly_unresolved'], 1)
+                self.assertEqual(serve.LIVE_META['hourly_requested'], int(minute in (0, 5, 15, 35)))
+            self.assertEqual(fetch.call_count, 4)
+            self.assertEqual(serve.LIVE_META['hourly_deferred'], 1)
+            self.assertEqual(cache[key].after, now.timestamp() + 65 * 60)
+            serve._repair_hourly(now + timedelta(minutes=60), cache)
+            self.assertEqual(fetch.call_count, 5)
+            self.assertEqual(cache[key].attempt, 1)
+
+    def test_category_only_repair(self):
+        now = NOW + timedelta(minutes=6)
+        t = int(NOW.timestamp()*1000)
+        key = 'trends/' + GAME + '_cn_hourly.json'
+        serve._apply_live_bundle(complete_bundle(snapshot(now.timestamp())))
+        obj = json.loads(serve.LIVE_FILES[key])
+        obj['series'] = [{'id':'6014','points':[[t,5]]},
+                         {'id':'7014','points':[[t-3600000,90]]}]
+        serve.LIVE_FILES[key] = rank_io.json_bytes(obj)
+        fresh = dict(obj, fetched_at='2026-03-01 12:06:00', end='2026-03-01',
+                     series=[{'id':'7014','points':[[t,89]]}])
+        cache = {}
+        with patch.object(serve,'sign',return_value=['url']), patch.object(
+                serve,'fetch_hourly_window_payload',return_value=fresh) as fetch:
+            serve._repair_hourly(now,cache)
+            serve._repair_hourly(now,cache)
+            fetch.assert_called_once()
+        self.assertEqual(json.loads(serve.LIVE_FILES[key])['series'][1]['points'][-1],[t,89])
+        self.assertFalse(cache)
+
+    def test_limit_does_not_advance_health(self):
+        now = NOW + timedelta(minutes=7)
+        serve._apply_live_bundle(complete_bundle(snapshot(now.timestamp())))
+        with patch.object(serve,'sign',return_value=['url']), patch.object(
+                serve,'fetch_hourly_window_payload',return_value={'ok':False,'error':'rate limited'}):
+            self.assertTrue(serve._repair_hourly(now,{}))
+        self.assertNotIn('hourly_verified_ts',serve.LIVE_META)
+        self.assertEqual(serve.LIVE_META['hourly_unresolved'],1)
 
     def test_internal_hourly_gap(self):
         obj = {'series':[{'id':'36','points':[[3600000,1],[10800000,4]]}]}

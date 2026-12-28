@@ -274,7 +274,7 @@ def active_pairs(data):
     return sorted(pairs)
 
 
-def run(source_url, out_dir, today, workers=8):
+def run(source_url, out_dir, today, workers=8, *, strict=False):
     src = Source(source_url)
     data = json.loads(src.read('data.json'))
     pairs = active_pairs(data)
@@ -306,6 +306,8 @@ def run(source_url, out_dir, today, workers=8):
                 changed.update(files)
             except Exception as exc:
                 failed.append((pair, str(exc)[:160]))
+    if strict and (missing or failed):
+        raise SystemExit('归档未完成 failed=%d missing=%d' % (len(failed), len(missing)))
     if len(missing) + len(failed) == len(pairs) or len(missing) + len(failed) > max(3, int(len(pairs) * 0.05)):
         raise SystemExit('小时文件不完整 failed=%d missing=%d total=%d' % (len(failed), len(missing), len(pairs)))
     manifest, manifest_changed = build_manifest(out_dir)
@@ -316,6 +318,23 @@ def run(source_url, out_dir, today, workers=8):
         print('failed sample:', failed[:5], flush=True)
 
 
+def run_daily(out_dir, now, workers=8):
+    from daily_jobs import PAGES, LIVE, fresh_source
+    marker = out_dir / '.archived-through'
+    through = (now.date() - timedelta(days=1)).isoformat()
+    if marker.exists() and marker.read_text('utf8').strip() == through:
+        print('已完成归档', through)
+        return
+    for base in (PAGES, LIVE):
+        if not fresh_source(base, now):
+            continue
+        print('归档数据源', base, flush=True)
+        run(base, out_dir, now.date(), workers=workers, strict=True)
+        marker.write_text(through + '\n', encoding='utf8')
+        return
+    raise SystemExit('等待今日完整快照，暂缓归档')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', default=DEFAULT_SOURCE, help='已发布站点地址或本地静态目录')
@@ -324,7 +343,10 @@ def main():
     parser.add_argument('--workers', type=int, default=8)
     args = parser.parse_args()
     today = date.fromisoformat(args.today) if args.today else datetime.now(TZ8).date()
-    run(args.source, args.output, today, workers=args.workers)
+    if os.environ.get('DAILY_ARCHIVE') == 'true':
+        run_daily(args.output, datetime.now(TZ8), workers=args.workers)
+    else:
+        run(args.source, args.output, today, workers=args.workers)
 
 
 if __name__ == '__main__':

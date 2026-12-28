@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/realtime-refresh.yml'
       - 'cloud_refresh_loop.py'
+      - 'daily_jobs.py'
   schedule:
     - cron: '0 * * * *'
   workflow_dispatch:
@@ -110,4 +111,6 @@ jobs:
               print('using restored updates_cache', cur.get('updated_at'))
           PY
       - name: Run cloud refresh loop
+        env:
+          DAILY_ACTIONS_TOKEN: ${{ github.token }}
         run: python cloud_refresh_loop.py

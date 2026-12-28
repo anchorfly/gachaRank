@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '40 17 * * *'
   workflow_dispatch:
+    inputs:
+      daily:
+        description: Skip duplicate daily work
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -39,7 +44,9 @@ jobs:
         run: pip install -r main/requirements.txt
 
       - name: Merge completed hours into monthly archive
-        run: python main/archive_hourly.py --source https://anchorfly.github.io/gachaRank/ --output history/history/hourly
+        env:
+          DAILY_ARCHIVE: ${{ github.event_name == 'schedule' || inputs.daily }}
+        run: python main/archive_hourly.py --output history/history/hourly
 
       - name: Commit archive changes
         working-directory: history

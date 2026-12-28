@@ -7,6 +7,11 @@ on:
     # 北京时间每天 01:10 刷新 GitHub Pages 备用站，供 01:40 的小时归档读取；其余时间由实时刷新链上传 Render。
     - cron: '10 17 * * *'
   workflow_dispatch:
+    inputs:
+      daily:
+        description: Skip duplicate daily work
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,7 +20,7 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   TZ: Asia/Shanghai
@@ -23,6 +28,8 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.daily.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -62,21 +69,29 @@ jobs:
           else:
               print('using restored updates_cache', cur.get('updated_at'))
           PY
+      - name: Check whether today's snapshot is published
+        id: daily
+        if: github.event_name == 'schedule' || inputs.daily
+        run: python daily_jobs.py
       - name: Build static files
+        if: steps.daily.outputs.skip != 'true'
         env:
           QIMAI_COOKIE: ${{ secrets.QIMAI_COOKIE }}
         run: python static_build.py dist
       - name: Upload live snapshot to Render
+        if: steps.daily.outputs.skip != 'true'
         continue-on-error: true
         env:
           QIMAI_COOKIE: ${{ secrets.QIMAI_COOKIE }}
         run: python upload_snapshot.py dist
       - uses: actions/upload-pages-artifact@v3
+        if: steps.daily.outputs.skip != 'true'
         with:
           path: dist
 
   deploy:
     needs: build
+    if: needs.build.outputs.skip != 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
