@@ -1385,24 +1385,6 @@
     }
     fetchTrend();
   }
-  const dayTodayWarmMap = new Map();
-  function preloadDetailHourly(dt){
-    if (!dt || !state.cd || navigator.connection?.saveData) return;
-    const ctry = dt.country || curCountry();
-    const def = defaultHourlyRange();
-    const dstr = hourlyRangeKey(def);
-    const list = ctry === 'all' ? COUNTRIES.map(x=>x[0]) : [ctry];
-    const now = Date.now();
-    list.forEach(c=>{
-      if (!gameCountryAppid(dt.id, c)) return;
-      const key = dt.id + '|' + c;
-      const prev = dayTodayWarmMap.get(key);
-      if (prev && now - prev < 60000) return;
-      dayTodayWarmMap.set(key, now);
-      // 打开详情时预加载最近三天（含今天）的小时级曲线，点击“按小时变化”直接命中缓存
-      loadTrend(dt.id, 'hourly', c, false, dstr).catch(()=>{});
-    });
-  }
   function renderDetailView(){
     const dt = state.detail;
     const g = findGame(dt.id);
@@ -2572,12 +2554,48 @@
     document.getElementById('refreshData').disabled = state.loading;
   }
   let preferStaticTrends = false;
+  function unpackRanks(packet, prev){
+    if (!packet.rankVersion) return packet; // 兼容旧服务和未分地区的快照
+    const {catalog, ranks, ...data} = packet;
+    if (!catalog && (!prev || prev.rankBase !== data.rankBase)) throw new Error('游戏目录版本不匹配');
+    const countries = {};
+    for (const [country, rows] of Object.entries(ranks)){
+      const games = catalog ? catalog[country] : prev.countries[country]?.games;
+      if (!Array.isArray(games) || rows.length !== games.length) throw new Error('榜单行数不符');
+      countries[country] = {games:games.map((g,i)=>{
+        const [id, rank, rank_status] = rows[i];
+        if (id !== g.id || !Array.isArray(rank) || rank.length !== g.cols.length) throw new Error('榜单行不匹配');
+        return {...g, rank, rank_status};
+      })};
+    }
+    if (!countries.cn?.games.length ||
+        Object.keys(countries).length !== Object.keys(catalog || prev.countries).length) throw new Error('榜单地区不完整');
+    return {...data, countries, devices:{iphone:countries.cn}};
+  }
+  async function fetchRanks(force, prev, timeout){
+    const params = new URLSearchParams({compact:'1'});
+    if (force && !STATIC_SITE) params.set('fresh','1');
+    const reuse = prev?.rankBase && prev.rankVersion;
+    if (reuse){
+      params.set('base', prev.rankBase);
+      params.set('v', prev.rankVersion);
+    }
+    const packet = await fetchJson(API_BASE + '/api/data?' + params, timeout, reuse ? prev : null);
+    if (packet === prev) return prev;
+    try {
+      return unpackRanks(packet, prev);
+    } catch (e){
+      // 仅在复用目录失败时补取一次完整榜单。网络超时不重复请求。
+      if (!reuse || packet.catalog) throw e;
+      return fetchJson(API_BASE + '/api/data', timeout);
+    }
+  }
   async function requestRankData(force, prev){
-    if (!STATIC_SITE) return fetchJson('/api/data' + (force ? '?fresh=1' : ''), 20000);
+    if (!STATIC_SITE) return fetchRanks(force, prev, 20000);
     if (!API_BASE) return fetchJson('data.json', 20000);
     // Pages 只做每日构建。榜单与趋势优先用同一个实时站，失败时仍可读静态文件。
-    const live = fetchJson(API_BASE + '/api/data', 4000).then(j=>{
-      validateRankData(j);
+    const live = fetchRanks(force, prev, 4000).then(j=>{
+      if (j !== prev) validateRankData(j);
       return j;
     });
     if (prev && !force){
@@ -2603,9 +2621,10 @@
     if (!prev || newest.fetched_ts >= prev.fetched_ts) preferStaticTrends = newest === b.value;
     return newest;
   }
-  let revalidateTimer;
+  let revalidateTimer, lastCheck = 0;
   async function loadData(force){
     if (state.loading) return;
+    lastCheck = Date.now();
     clearTimeout(revalidateTimer);
     const prev = state.data;
     state.loading = true;
@@ -2618,7 +2637,8 @@
         state.error = '保留较新的缓存';
         return prev;
       }
-      const changed = !prev || prev.fetched_ts !== j.fetched_ts || prev.offline !== j.offline;
+      const changed = !prev || prev.fetched_ts !== j.fetched_ts || prev.offline !== j.offline ||
+        prev.rankVersion !== j.rankVersion;
       if (changed){
         applyData(j);
         saveDataCache(j);
@@ -2630,8 +2650,8 @@
         if (!state.detail){
           render();
         } else if (!state.detail.pickerOpen && !state.detail.dateOpen && !state.detail.dayOpen){
-          fetchTrend(!!prev);
-          preloadDetailHourly(state.detail);
+          // 新版本会自然切换缓存键，自动更新不强制服务端重新抓取历史数据。
+          fetchTrend(!!prev && (force || !j.rankVersion));
         }
       }
       if (!j.refreshing) state.revalidateTries = 0;
@@ -2655,20 +2675,21 @@
   const TREND_STORE_KEY = 'qimai-trends-v3:' + location.pathname;
   const TREND_STORE_MAX = 24;
   const trendCache = new Map(); // key -> {ts, data, promise}
-  const hourlyRawCache = new Map(); // id|country -> {ts, data, promise}
+  const hourlyRawCache = new Map(); // 版本、游戏、地区和请求时段共同限定原始数据
   let historyManifest = null;
   let historyManifestPromise = null;
-  function hourlyRawKey(id, country){
-    return id + '|' + (country || 'cn');
+  function trendPrefix(id, country){
+    return (state.data?.rankVersion || '') + '|' + id + '|' + (country || 'cn');
   }
   function trendKey(id, range, country, date){
-    return id + '|' + (country || 'cn') + '|' + range + ((range === 'hourly' && date) ? '|' + date : '');
+    return trendPrefix(id, country) + '|' + range + ((range === 'hourly' && date) ? '|' + date : '');
   }
-  async function fetchJson(url, timeout=15000){
+  async function fetchJson(url, timeout=15000, unchanged=null){
     const ctl = new AbortController();
     const timer = setTimeout(()=>ctl.abort(), timeout);
     try {
       const res = await fetch(url, {cache:'no-cache', signal:ctl.signal});
+      if (res.status === 204 && unchanged) return unchanged;
       const data = await res.json().catch(()=>null);
       if (!res.ok || data?.ok !== true) throw new Error(data?.error || '无法加载数据（HTTP ' + res.status + '）');
       return data;
@@ -2679,14 +2700,15 @@
       clearTimeout(timer);
     }
   }
-  async function requestTrend(id, country, range, fresh){
+  async function requestTrend(id, country, range, fresh, windowKey=''){
+    const slice = windowKey ? 'window=' + encodeURIComponent(windowKey) : '';
     const name = [id, country, range].map(encodeURIComponent).join('_') + '.json';
     const api = (range === 'hourly' ? '/api/hourly?' : '/api/trend?') +
-      new URLSearchParams({id, country, range, fresh:fresh?'1':'0'});
+      new URLSearchParams({id, country, range, fresh:fresh?'1':'0'}) + (slice ? '&' + slice : '');
     const bundled = range !== 'hourly' || STATIC_HOURLY.includes(name);
     const sources = STATIC_SITE ? (bundled ? ['trends/' + name] : []) : [api];
     if (STATIC_SITE && API_BASE){
-      const live = API_BASE + '/live/trends/' + name;
+      const live = API_BASE + '/live/trends/' + name + (slice ? '?' + slice : '');
       if (preferStaticTrends) sources.push(live); else sources.unshift(live);
     }
     if (!sources.length) return {ok:true, game_id:String(id), country, range, series:[],
@@ -2764,11 +2786,12 @@
       empty_reason: series.length ? '' : (raw.empty_reason || '所选时段暂无小时排名数据'),
     });
   }
-  function loadHourlyRaw(id, country, fresh){
-    const key = hourlyRawKey(id, country);
+  function loadHourlyRaw(id, country, fresh, dates){
+    const windowKey = STATIC_SITE && !API_BASE ? '' : dates;
+    const key = trendPrefix(id, country) + '|' + windowKey;
     const prev = hourlyRawCache.get(key);
     if (!fresh && prev?.data && Date.now() - prev.ts < TREND_TTL_MS) return Promise.resolve(prev.data);
-    return cacheRequest(hourlyRawCache, key, 12, ()=>requestTrend(id, country, 'hourly', fresh));
+    return cacheRequest(hourlyRawCache, key, 12, ()=>requestTrend(id, country, 'hourly', fresh, windowKey));
   }
   let trendStoreMem = null;
   function readTrendStore(){
@@ -2845,7 +2868,7 @@
       const max = todayDateStr();
       const localFloor = addDaysStr(max, (STATIC_SITE && !API_BASE) || ctry === 'cn' ? -91 : -6);
       if (hr.start >= localFloor){
-        const raw = await loadHourlyRaw(id, ctry, fresh);
+        const raw = await loadHourlyRaw(id, ctry, fresh, dstr);
         return filterHourlyRange(raw, hr.start, hr.end);
       }
       const j = await requestHourlyRange(id, ctry, hr.start, hr.end, fresh);
@@ -2856,7 +2879,9 @@
     if (!dt || !item) return Promise.resolve();
     const cid = item.id, rng = dt.range, baseRng = baseTrendRange(rng), ctry = dt.country || curCountry();
     const dstr = rng === 'hourly' ? detailHourlyKey(dt) : '';
-    const alive = ()=> state.detail === dt && dt.country === ctry && (dt.cmps || []).indexOf(item) >= 0 && dt.range === rng &&
+    const version = state.data?.rankVersion;
+    const alive = ()=> version === state.data?.rankVersion && state.detail === dt &&
+      dt.country === ctry && (dt.cmps || []).indexOf(item) >= 0 && dt.range === rng &&
       (rng !== 'hourly' || detailHourlyKey(dt) === dstr);
     if (!fresh){
       const c = peekTrend(cid, baseRng, ctry, dstr);
@@ -2941,7 +2966,8 @@
     const rng = dt.range, baseRng = baseTrendRange(rng), ctry = dt.country || curCountry();
     const dstr = rng === 'hourly' ? detailHourlyKey(dt) : '';
     const isAll = ctry === 'all';
-    const alive = ()=> state.detail === dt && dt.range === rng && dt.country === ctry &&
+    const version = state.data?.rankVersion;
+    const alive = ()=> version === state.data?.rankVersion && state.detail === dt && dt.range === rng && dt.country === ctry &&
       (rng !== 'hourly' || detailHourlyKey(dt) === dstr);
     if (!fresh){
       const c = isAll ? peekAllTrends(dt.id, baseRng, dstr) : peekTrend(dt.id, baseRng, ctry, dstr);
@@ -2994,7 +3020,6 @@
         state.view = 'detail';
         if (state.d){
           fetchTrend();
-          preloadDetailHourly(state.detail);
           return;
         }
       } else {
@@ -3165,23 +3190,6 @@
     if (state.view === 'detail' && state.detail && state.detail.data && !state.detail.loading) safeDrawChart();
   });
 
-  /* 悬停游戏行 140ms 后预取近一周趋势，点击进入详情近乎即时 */
-  let prefetchTimer = null;
-  const mainEl = document.getElementById('main');
-  mainEl.addEventListener('pointerover', e=>{
-    if (e.pointerType === 'touch' || navigator.connection?.saveData) return;
-    const row = e.target.closest('.rank-tr.row[data-id]');
-    if (!row || (e.relatedTarget && row.contains(e.relatedTarget))) return;
-    clearTimeout(prefetchTimer);
-    prefetchTimer = setTimeout(()=>{
-      loadTrend(row.dataset.id, 'week', curCountry(), false).catch(()=>{});
-    }, 140);
-  });
-  mainEl.addEventListener('pointerout', e=>{
-    const row = e.target.closest('.rank-tr.row[data-id]');
-    if (row && !(e.relatedTarget && row.contains(e.relatedTarget))) clearTimeout(prefetchTimer);
-  });
-
   /* 窗口尺寸变化时重画折线图 */
   let rTimer = null;
   window.addEventListener('resize', function(){
@@ -3198,6 +3206,7 @@
   loadData(false);
   function refreshVisibleView(){
     const dt = state.detail;
+    if (!state.error && Date.now() - lastCheck < 10000) return;
     if (document.hidden || state.data?.offline || dt?.loading || dt?.pickerOpen || dt?.dayOpen || dt?.dateOpen) return;
     loadData(false);
   }

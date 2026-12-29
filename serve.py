@@ -28,6 +28,7 @@ from datetime import datetime, timedelta, timezone, date
 import requests
 from requests.adapters import HTTPAdapter
 import updates_source as UPDATES
+from rank_list import data_rank_sig
 from rank_io import (expected_trends, ARCHIVE_NAME, MAX_UPLOAD, STATIC_DIR, TREND_NAME, atomic_write_bytes, atomic_write_json, has_ranks,
                      is_timestamp, json_bytes, load_cookie, render_index)
 
@@ -2176,9 +2177,51 @@ def _live_snapshot_entry():
             return entry.get('data'), entry.get('body')
 
 
-@lru_cache(maxsize=12)
+def _digest(body):
+    return hashlib.sha256(body).hexdigest()[:24]
+
+
+def _hourly_slice(data, window):
+    """只裁剪现成的小时曲线，不额外请求历史库或数据源。"""
+    start, end = window.split('~')
+    first, last = date.fromisoformat(start), date.fromisoformat(end)
+    if first > last or first.year < 2000 or last.year > 9998:
+        raise ValueError('日期范围无效')
+    lo = int(datetime.combine(first, datetime.min.time(), TZ8).timestamp()) * 1000
+    hi = lo + ((last - first).days + 1) * 86400000
+    return dict(data, start=start, end=end, series=[
+        dict(s, points=[p for p in s['points'] if lo <= p[0] < hi]) for s in data['series']
+    ])
+
+
+@lru_cache(maxsize=4)
+def _rank_packets(body, generation):
+    """每版快照只生成一次。目录包含地区、顺序和列名，只有完全一致才复用。"""
+    data = json.loads(body)
+    groups = data.pop('countries', {})
+    if not groups.get('cn', {}).get('games'):
+        return None
+    data.pop('devices', None)  # 页面用 cn 还原 iphone，旧版 API 仍提供完整数据
+    fields = ('id', 'appid', 'name', 'appname', 'icon', 'version', 'update_date', 'cols')
+    catalog, ranks = {}, {}
+    for country, group in groups.items():
+        catalog[country] = [{k: g[k] for k in fields if k in g} for g in group['games']]
+        ranks[country] = [[g['id'], g['rank'], g.get('rank_status', '')] for g in group['games']]
+    # 小时补点也会改变 generation，榜单时间相同仍需通知正在看曲线的页面。
+    version = _digest(json_bytes([_digest(body), generation]))
+    base = _digest(json_bytes(catalog))
+    data.update(rankVersion=version, rankBase=base, ranks=ranks)
+    return version, base, json_bytes(dict(data, catalog=catalog)), json_bytes(data)
+
+
+@lru_cache(maxsize=16)
 def _compress(body):
-    return gzip.compress(body, compresslevel=3, mtime=0)
+    return gzip.compress(body, compresslevel=6, mtime=0)
+
+
+@lru_cache(maxsize=64)
+def _validator(body):
+    return 'W/"%s"' % _digest(body)
 
 
 def accepts_gzip(header):
@@ -2201,6 +2244,40 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    def _send_ranks(self, body, query):
+        if query.get('compact') == ['1']:
+            with LIVE_LOCK:
+                generation = LIVE_META.get('ts', 0) if _LIVE_API_CACHE.get('body') is body else 0
+            packets = _rank_packets(body, generation)
+            if packets:
+                version, base, full, changes = packets
+                if query.get('base') == [base]:
+                    if query.get('v') == [version]:
+                        self._send(204, b'')
+                        return
+                    body = changes
+                else:
+                    body = full
+        self._send(200, body)
+
+    def _send_cacheable(self, body, ctype='application/json; charset=utf-8'):
+        # 要求每次复核，浏览器可复用未改变的页面和曲线。压缩与原文共享弱验证器。
+        tag = _validator(body) if len(body) <= 512 * 1024 else 'W/"%s"' % _digest(body)
+        extra = {'ETag': tag, 'Cache-Control': 'private, no-cache'}
+        tags = self.headers.get('If-None-Match', '').split(',')
+        if any(t.strip() in ('*', tag, tag[2:]) for t in tags):
+            self._send(304, b'', ctype, dict(extra, Vary='Accept-Encoding'))
+        else:
+            self._send(200, body, ctype, extra)
+
+    def _send_window(self, data, window):
+        try:
+            part = _hourly_slice(data, window)
+        except ValueError:
+            self._send(400, json_bytes({'ok': False, 'error': '日期范围无效'}))
+            return
+        self._send_cacheable(json_bytes(part))
+
     def _send(self, code, body, ctype='application/json; charset=utf-8', extra=None):
         if isinstance(body, str):
             body = body.encode('utf-8')
@@ -2212,7 +2289,7 @@ class Handler(BaseHTTPRequestHandler):
             if accepts_gzip(self.headers.get('Accept-Encoding', '')):
                 body = _compress(body) if len(body) <= 512 * 1024 else gzip.compress(body, compresslevel=3)
                 self.send_header('Content-Encoding', 'gzip')
-        if code != 204:
+        if code not in (204, 304):
             self.send_header('Content-Length', str(len(body)))
         self.send_header('Access-Control-Allow-Origin', '*')
         if not (extra and 'Cache-Control' in extra):
@@ -2247,7 +2324,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = p.path
         if path == '/' or path == '/index.html':
-            self._send(200, public_index_html(), 'text/html; charset=utf-8')
+            self._send_cacheable(public_index_html(), 'text/html; charset=utf-8')
             return
         force = q.get('fresh', ['0'])[0] == '1'
         if path == '/api/data':
@@ -2255,20 +2332,25 @@ class Handler(BaseHTTPRequestHandler):
             if cloud:
                 _, body = _live_snapshot_entry()
                 if body is not None:
-                    self._send(200, body)
+                    self._send_ranks(body, q)
                     return
             data = STORE._result() if cloud else STORE.get(force=force)
             if not data.get('ok') and not cloud:
                 _, body = _live_snapshot_entry()
                 if body is not None:
-                    self._send(200, body)
+                    self._send_ranks(body, q)
                     return
             if cloud and data.get('ok'):
                 data.update(stale=True, source='local_snapshot')
-            self._send(200 if data.get('ok') else 503, json_bytes(data))
+            if data.get('ok'):
+                if q.get('compact') == ['1']:
+                    data.pop('age_ms', None)  # 页面自行根据 fetched_ts 算年龄，避免每次检查都改变版本
+                self._send_ranks(json_bytes(data), q)
+            else:
+                self._send(503, json_bytes(data))
             return
         if path in ('/api/history', '/api/history/bounds'):
-            self._send(200, json_bytes(history_public_manifest()))
+            self._send_cacheable(json_bytes(history_public_manifest()))
             return
         if path in ('/api/trend', '/api/day', '/api/hourly'):
             appid = (q.get('id') or q.get('appid') or [''])[0].strip()
@@ -2303,7 +2385,12 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(400, json_bytes({'ok': False, 'error': '时间范围无效'}))
                     return
                 data = resolve_trend(appid, rng, country, force)
-            self._send(200 if data.get('ok') else 503, json_bytes(data))
+            if not data.get('ok'):
+                self._send(503, json_bytes(data))
+            elif path == '/api/hourly' and q.get('window'):
+                self._send_window(data, q['window'][0])
+            else:
+                self._send_cacheable(json_bytes(data))
             return
         if path == '/api/ping':
             self._send(200, json_bytes({'ok': True, 'app': 'qimai-live', 'offline': OFFLINE, 'time': time.time()}))
@@ -2311,11 +2398,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/live/status' or path == '/api/live/status':
             with LIVE_LOCK:
                 meta = dict(LIVE_META)
-                data = json.loads(LIVE_FILES['data.json']) if 'data.json' in LIVE_FILES else {}
-                expected = expected_trends(data)
-                meta.update(expected_count=1 + len(expected), full_ts=data.get('full_ts'),
-                            hourly_gap=bool(data.get('hourly_gap')),
-                            complete=bool(expected) and LIVE_FILES.keys() == expected | {'data.json'})
+                raw = LIVE_FILES.get('data.json')
+                names = set(LIVE_FILES)
+            data = json.loads(raw) if raw else {}
+            expected = expected_trends(data)
+            meta.update(expected_count=1 + len(expected), full_ts=data.get('full_ts'),
+                        hourly_gap=bool(data.get('hourly_gap')), rank_sig=data_rank_sig(data),
+                        complete=bool(expected) and names == expected | {'data.json'})
             self._send(200, json.dumps({'ok': True, 'has_snapshot': meta.get('count', 0) > 0, **meta}, ensure_ascii=False))
             return
         if path == '/live/data.json':
@@ -2338,11 +2427,14 @@ class Handler(BaseHTTPRequestHandler):
             with LIVE_LOCK:
                 buf = LIVE_FILES.get(rel)
             if buf is not None:
-                self._send(200, buf)
+                if name.endswith('_hourly.json') and q.get('window'):
+                    self._send_window(json.loads(buf), q['window'][0])
+                else:
+                    self._send_cacheable(buf)
             elif OFFLINE:
                 file = STATIC_DIR / rel
                 if file.is_file():
-                    self._send(200, file.read_bytes())
+                    self._send_cacheable(file.read_bytes())
                 else:
                     self._send(404, json_bytes({'ok': False, 'error': '暂无本地数据'}))
             else:

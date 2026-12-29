@@ -10,14 +10,16 @@ async function verify(browser, width) {
   const page = await browser.newPage({viewport:{width, height:850}, hasTouch:width<600});
   page.setDefaultTimeout(5000);
   const errors = [];
-  let hourlyRequests = 0;
+  let hourlyRequests = 0, weeklyRequests = 0, windowKey = '';
   page.on('pageerror', error=> errors.push(error.message));
   page.on('console', message=>{ if (message.type()==='error') errors.push(message.text()); });
   await page.route('**/*', async route=>{
     const u = new URL(route.request().url());
     if (u.origin !== origin) return route.fulfill({status:204});
+    if (u.pathname === '/api/trend' || u.pathname.endsWith('_week.json')) weeklyRequests++;
     if (u.pathname === '/api/hourly' || u.pathname.endsWith('_hourly.json')){
       hourlyRequests++;
+      if (u.pathname === '/api/hourly') windowKey = u.searchParams.get('window');
       const id = u.searchParams.get('id') || u.pathname.split('/').pop().split('_')[0];
       const country = u.searchParams.get('country') || u.pathname.split('_').at(-2);
       const points = Array.from({length:36}, (_,i)=>[Date.now()-(36-i)*3600000, 10+i%6]);
@@ -49,8 +51,14 @@ async function verify(browser, width) {
   await page.fill('#gameSearch','无匹配测试123');
   await page.waitForSelector('.empty');
   await page.fill('#gameSearch','原神');
+  if (width === 1280){
+    await page.hover('[data-id="1467190251"] a.gname');
+    await page.waitForTimeout(250);
+    assert.equal(weeklyRequests,0);
+  }
   await page.click('[data-id="1467190251"] a.gname');
   await chart();
+  assert.equal(hourlyRequests,0);
   await checkLayout('detail');
   await page.hover('#chHit');
   await page.waitForSelector('#chtip:visible');
@@ -70,6 +78,7 @@ async function verify(browser, width) {
   }
   await page.click('[data-range="hourly"]');
   await page.waitForSelector('#chart svg, #chart .chempty');
+  if (windowKey !== '') assert.match(windowKey,/^\d{4}-\d\d-\d\d~\d{4}-\d\d-\d\d$/);
   if (hourlyRequests) await chart();
   else assert.match(await page.locator('#chart').innerText(), /未收录小时排名/);
   await page.click('[data-range="hourly"]');
@@ -177,6 +186,59 @@ async function verifyUma(browser, width) {
   console.log('Uma JP OK',width);
 }
 
+async function verifyPolling(browser){
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  const html = await (await page.request.get(url)).text();
+  const pages = html.includes('const STATIC_SITE = true;');
+  const stamp = Date.now()/1000;
+  const calls = [];
+  let backup = 0, version = 1;
+  const game = {id:'1',name:'测试',appid:'1',cols:['总榜','游戏']};
+  await page.clock.install();
+  await page.route('**/*', route=>{
+    const u = new URL(route.request().url());
+    if (route.request().isNavigationRequest()) return route.fulfill({contentType:'text/html', body:html});
+    if (u.pathname.endsWith('data.json')){
+      backup++;
+      const group = {games:[{...game,rank:[9,9]}]};
+      return route.fulfill({json:{ok:true,fetched_ts:stamp-5,devices:{iphone:group},countries:{cn:group}}});
+    }
+    if (u.pathname !== '/api/data') return route.fulfill({status:204});
+    const q = u.searchParams;
+    calls.push(Object.fromEntries(q));
+    if (q.get('v') === String(version)) return route.fulfill({status:204});
+    if (!q.has('compact')){
+      const group = {games:[{...game,rank:[4,4]}]};
+      return route.fulfill({json:{ok:true,fetched_ts:stamp+1,devices:{iphone:group},countries:{cn:group}}});
+    }
+    return route.fulfill({json:{ok:true, fetched_ts:stamp,rankBase:'games',rankVersion:String(version),
+      catalog:q.has('base') ? undefined : {cn:[game]},ranks:{cn:[[version === 3 ? 'wrong' : '1',[version,version],'']]}}});
+  });
+  await page.goto(pages ? 'https://anchorfly.github.io/gachaRank/' : url);
+  const check = n=>page.waitForFunction(rank=>document.querySelector('.rkno')?.textContent === String(rank) &&
+    !document.querySelector('#refreshData').disabled, n);
+  await check(1);
+  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  await page.clock.fastForward(61000);
+  await page.waitForFunction(()=>!document.querySelector('#refreshData').disabled);
+  assert.deepEqual(calls,[{compact:'1'},{compact:'1',base:'games',v:'1'}]);
+  assert.equal(backup, pages ? 1 : 0);
+  await check(1);
+  version = 2;
+  await page.clock.fastForward(61000);
+  await check(2);
+  await page.reload();
+  await check(2);
+  assert.equal(calls.at(-1).v,'2');
+  version = 3;
+  await page.clock.fastForward(61000);
+  await check(4);
+  assert.deepEqual(calls.at(-1),{});
+  await page.close();
+  console.log('Polling / delta / cache recovery OK',pages ? 'Pages' : 'Render');
+}
+
 // 用本地生成的页面模拟 Pages 域名，拦截全部请求，不访问线上服务。
 async function verifyPages(browser) {
   const page = await browser.newPage();
@@ -219,6 +281,7 @@ async function verifyPages(browser) {
   ];
   const browser = await chromium.launch({executablePath:paths.find(p=>p && existsSync(p))});
   try {
+    await verifyPolling(browser);
     for (const width of [1280,390,320]) await verifyUma(browser,width);
     for (const width of [1280,390,320]) await verify(browser,width);
     await verifyPages(browser);

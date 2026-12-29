@@ -77,7 +77,7 @@ def fetch_current_signature():
     return ''
 
 
-def recovery_reason(now):
+def fetch_status():
     base = (os.environ.get('RENDER_BASE_URL') or 'https://gacharank.onrender.com').rstrip('/')
     try:
         r = HTTP.get(base + '/live/status?ts=%d' % int(time.time()), timeout=(5, 15))
@@ -85,6 +85,18 @@ def recovery_reason(now):
         meta = r.json()
         if meta.get('ok') is not True:
             raise ValueError
+        return meta
+    except (requests.RequestException, ValueError, AttributeError):
+        log('snapshot status unavailable; retry next probe')
+        return {}
+
+
+def recovery_reason(now, meta=None):
+    if meta is None:
+        meta = fetch_status()
+    if not meta:
+        return ''
+    try:
         if meta.get('complete') is False or meta['count'] <= 1:
             return 'incomplete snapshot'
         if meta['count'] != meta.get('expected_count', meta['count']):
@@ -99,7 +111,7 @@ def recovery_reason(now):
             target -= timedelta(days=1)
         if 'full_ts' in meta and (meta['full_ts'] or 0) < target.timestamp():
             return 'daily build overdue'
-    except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError, AttributeError):
         log('snapshot status unavailable; retry next probe')
     return ''
 
@@ -208,7 +220,8 @@ def main():
         if started >= next_probe:
             next_probe += (int((started - next_probe) // interval) + 1) * interval
         # 不依赖排名是否变化。全量构建重新获取七麦 91 天小时窗口。
-        reason = recovery_reason(now_bj())
+        status = fetch_status()
+        reason = recovery_reason(now_bj(), status)
         # 推送时 Pages 正在构建并上传。同一次部署先等它发布，超时后再自行重建。
         if reason and os.environ.get('GITHUB_EVENT_NAME') == 'push' and started - start < 120:
             log('waiting for deployment snapshot: ' + reason)
@@ -229,7 +242,8 @@ def main():
                 rate_backoff = min(rate_backoff * 2, 7200)
                 continue
         # 恢复失败或冷却期间仍允许榜单继续更新。
-        last_sig = fetch_current_signature() or last_sig
+        # 同一响应同时提供完整性与榜单指纹。旧服务或状态不可用时才下载榜单。
+        last_sig = status.get('rank_sig') or fetch_current_signature() or last_sig
         observed_at = time.time()
         try:
             sig, maps, err = probe_rank_signature()

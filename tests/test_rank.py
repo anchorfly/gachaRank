@@ -611,7 +611,9 @@ class IncrementTests(Isolated):
             return snapshot(), {}
 
         with patch.dict(os.environ, {'MAX_LOOP_MINUTES':str(minutes)}, clear=True), patch.multiple(
-                cloud, recovery_reason=lambda now:'', fetch_current_signature=online or (lambda:'old'), probe_rank_signature=probe,
+                cloud, fetch_status=lambda:dict(rank_sig=online() if online else 'old'),
+                recovery_reason=lambda now,meta:'', fetch_current_signature=Mock(side_effect=AssertionError('重复下载榜单')),
+                probe_rank_signature=probe,
                 log=Mock(), now_bj=lambda:NOW + timedelta(seconds=clock[0])), patch.multiple(
                 cloud.time, monotonic=lambda:clock[0], sleep=advance), patch.object(
                 rank_list, 'refresh_render_data', side_effect=publish), patch.object(
@@ -754,7 +756,7 @@ class IncrementTests(Isolated):
         def advance(seconds):
             clock[0] += seconds
         with patch.dict(os.environ, {'MAX_LOOP_MINUTES':'4','GITHUB_EVENT_NAME':'push'}, clear=True), patch.multiple(
-                cloud, recovery_reason=lambda now:'missing' if clock[0]<45 else '',
+                cloud, fetch_status=lambda:{}, recovery_reason=lambda now,meta:'missing' if clock[0]<45 else '',
                 fetch_current_signature=lambda:'same',probe_rank_signature=lambda:('same', {}, ''),
                 log=Mock()), patch.multiple(cloud.time, monotonic=lambda:clock[0], sleep=advance), patch.object(
                 cloud,'run_cycle') as build, patch.object(refresh_once,'LOG_PATH', self.temp/'unused'):
@@ -766,7 +768,7 @@ class IncrementTests(Isolated):
         def advance(seconds):
             clock[0] += seconds
         with patch.dict(os.environ, {'MAX_LOOP_MINUTES':'31'}, clear=True), patch.multiple(
-                cloud, recovery_reason=lambda now:'missing', fetch_current_signature=lambda:'same',
+                cloud, fetch_status=lambda:{}, recovery_reason=lambda now,meta:'missing', fetch_current_signature=lambda:'same',
                 probe_rank_signature=lambda:('same', {}, ''), log=Mock(),
                 read_local_snapshot_sig=lambda:'same', last_refresh_log=lambda:''), patch.multiple(
                 cloud.time, monotonic=lambda:clock[0], sleep=advance), patch.object(
@@ -954,6 +956,60 @@ class HttpTests(Isolated):
         self.assertEqual(body, b'')
         self.assertEqual(int(headers['Content-Length']), len(serve.public_index_html()))
         self.assertTrue(json.loads(self.call('/api/data?fresh=1')[2])['offline'])
+
+    def test_rank_version_and_catalog(self):
+        path = '/api/data?compact=1'
+        with patch.dict(os.environ, PORT='8000'), patch.object(serve, 'OFFLINE', False):
+            serve._apply_live_bundle(complete_bundle(snapshot(100)), persist=False)
+            first = json.loads(self.call(path)[2])
+            self.assertEqual(first['catalog']['cn'][0]['id'], GAME)
+            self.assertEqual(first['ranks']['cn'], [[GAME, [5], '']])
+            check = path + '&base=' + first['rankBase'] + '&v=' + first['rankVersion']
+            status, headers, body = self.call(check)
+            self.assertEqual((status, body), (204, b''))
+            self.assertEqual(headers['Access-Control-Allow-Origin'], '*')
+            self.assertNotIn('Content-Length', headers)
+            self.assertIn('catalog', json.loads(self.call(path + '&v=' + first['rankVersion'])[2]))
+            # 小时巡检仅修复曲线时，客户端仍应得到新的版本。
+            serve.LIVE_META['ts'] += 1
+            repaired = json.loads(self.call(check)[2])
+            self.assertNotEqual(repaired['rankVersion'], first['rankVersion'])
+            self.assertNotIn('catalog', repaired)
+            update = snapshot(200, rank=4)
+            update['countries']['cn']['games'][0]['rank_status'] = 'cached'
+            serve._apply_live_rank_data(update, persist=False)
+            delta = json.loads(self.call(check)[2])
+            self.assertEqual(json.loads(self.call('/live/status')[2])['rank_sig'], rank_list.data_rank_sig(update))
+            self.assertEqual(delta['rankBase'], first['rankBase'])
+            self.assertEqual(delta['ranks']['cn'], [[GAME, [4], 'cached']])
+            self.assertNotIn('catalog', delta)
+            update['countries']['cn']['games'][0]['name'] = '新名称'
+            serve._apply_live_bundle(complete_bundle(update), persist=False)
+            revised = json.loads(self.call(check)[2])
+            self.assertNotEqual(revised['rankBase'], first['rankBase'])
+            self.assertEqual(revised['catalog']['cn'][0]['name'], '新名称')
+            self.assertIn('devices', json.loads(self.call('/api/data')[2]))
+
+    def test_revalidation_and_hourly_window(self):
+        tag = self.call('/')[1]['ETag']
+        status, headers, body = self.call('/', headers={'If-None-Match':tag, 'Accept-Encoding':'gzip'})
+        self.assertEqual((status, body, headers['ETag']), (304, b'', tag))
+        self.assertNotIn('Content-Length', headers)
+        self.assertEqual(self.call('/', headers={'If-None-Match':'"old"'})[0], 200)
+        start = int(datetime(2026, 3, 1, tzinfo=serve.TZ8).timestamp()*1000)
+        pts = [[start-1, 1], [start, 2], [start+86399999, 3], [start+86400000, 4]]
+        key = 'trends/' + GAME + '_cn_hourly.json'
+        serve.LIVE_FILES[key] = rank_io.json_bytes(dict(ok=True, game_id=GAME, country='cn',
+            range='hourly', series=[dict(id='36', points=pts)]))
+        for path in ['/api/hourly?id=' + GAME + '&', '/live/' + key + '?']:
+            url = path + 'window=2026-03-01~2026-03-01'
+            status, headers, body = self.call(url)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)['series'][0]['points'], pts[1:3])
+            self.assertEqual(json.loads(self.call(path)[2])['series'][0]['points'], pts)
+            self.assertEqual(self.call(path + 'window=bad')[0], 400)
+            tag = self.call(url)[1]['ETag']
+            self.assertEqual(self.call(url, headers={'If-None-Match':tag})[0], 304)
 
     def test_hourly_missing_offline(self):
         status, _, body = self.call('/api/hourly?id=' + GAME)
