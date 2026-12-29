@@ -150,7 +150,7 @@ def _read_games():
 def updates_due(games):
     with _LOCK:
         return (not _CACHE or not 0 <= time.time() - _CACHE_TS < TTL
-                or any(str(g['id']) not in _CACHE for g in games))
+                or any(str(g['id']) not in _CACHE for g in games if g.get('kind') != 'app'))
 
 
 def refresh_updates(games):
@@ -651,6 +651,8 @@ def build_updates_cache(games=None):
         futures = {}
         ids = {g['id'] for g in games}
         for game in games:
+            if game.get('kind') == 'app':
+                continue
             aid = game['id']
             if ALIAS_APPID.get(aid) in ids:
                 continue

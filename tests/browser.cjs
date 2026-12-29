@@ -141,6 +141,77 @@ async function verify(browser, width) {
   await page.close();
 }
 
+async function verifyApps(browser, width) {
+  const page = await browser.newPage({viewport:{width,height:850},hasTouch:width<600});
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', e=>errors.push(e.message));
+  const now = Date.now();
+  const game = {name:'原神',id:'1467190251',appid:'1467190251',cols:['游戏','总榜'],rank:[3,9]};
+  const app = (id,name,rank,total)=>({id,appid:id,name,kind:'app',cols:['应用','总榜'],rank:[rank,total],update_date:'2026-12-28'});
+  const cn = {games:[game,app('1160172628','夸克',21,34),app('1142110895','抖音',1,2),app('887314963','BOSS直聘',12,17)]};
+  const jp = {games:[game]};
+  const html = await (await page.request.get(url)).text();
+  let calls = 0;
+  await page.route('**/*', route=>{
+    const u = new URL(route.request().url());
+    if (route.request().isNavigationRequest()) return route.fulfill({contentType:'text/html',body:html});
+    if (u.pathname.endsWith('data.json') || u.pathname==='/api/data'){
+      calls++;
+      return route.fulfill({json:{ok:true,fetched_ts:now/1000,devices:{iphone:cn},countries:{cn,jp}}});
+    }
+    if (u.pathname.includes('/trends/') || u.pathname==='/api/trend'){
+      const id = u.searchParams.get('id') || u.pathname.split('/').pop().split('_')[0];
+      return route.fulfill({json:{ok:true,game_id:id,country:'cn',range:'week',
+        series:[{id:'36',name:'总榜',points:[[now-86400000,19],[now,34]]}]}});
+    }
+    return route.fulfill({status:204});
+  });
+  await page.goto(url);
+  const toggle = page.getByRole('switch',{name:'显示应用'});
+  const names = ()=>page.locator('.row .gname .nm').allTextContents();
+  await page.waitForSelector('.row');
+  assert.deepEqual(await names(),['原神']);
+  const before = calls;
+  await toggle.click();
+  assert.equal(calls,before);
+  assert.equal(await toggle.getAttribute('aria-checked'),'true');
+  assert.deepEqual(await names(),['抖音','原神','BOSS直聘','夸克']);
+  assert.deepEqual(await page.locator('.row .rkno').allTextContents(),['2','9','17','34']);
+  assert.equal(await page.locator('.row-app .tag').count(),3);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+  if (process.env.QA_DIR) await page.screenshot({path:process.env.QA_DIR+'/'+width+'-apps.png'});
+  await page.reload();
+  await page.waitForSelector('.row-app');
+  await page.click('#chartSeg [data-chart="game"]');
+  assert.deepEqual(await names(),['原神']);
+  assert.equal(await toggle.count(),0);
+  await page.click('#chartSeg [data-chart="ios"]');
+  await page.click('#countrySeg [data-country="jp"]');
+  assert.equal(await toggle.count(),0);
+  await page.click('#countrySeg [data-country="cn"]');
+  assert.equal(await toggle.getAttribute('aria-checked'),'true');
+  await page.fill('#gameSearch','夸克');
+  assert.deepEqual(await names(),['夸克']);
+  await page.click('.row-app .gname');
+  await page.waitForSelector('#chart svg path');
+  assert.match(await page.locator('.dstats').innerText(), /应用总榜\s*#21/);
+  assert.equal(await page.locator('#dCountry').count(),0);
+  await page.click('#cmpBtn');
+  await page.click('.cmp-opt[data-cmp-id="1467190251"]');
+  await page.waitForFunction(()=>document.querySelectorAll('#chart svg path').length===2);
+  await page.click('a.back');
+  await page.fill('#gameSearch','');
+  await toggle.click();
+  await page.reload();
+  await page.waitForSelector('.row');
+  assert.deepEqual(await names(),['原神']);
+  assert.equal(await toggle.getAttribute('aria-checked'),'false');
+  assert.deepEqual(errors,[]);
+  await page.close();
+  console.log('App filter / persistence / comparison OK', width);
+}
+
 async function verifyUma(browser, width) {
   const page = await browser.newPage({viewport:{width,height:850}});
   page.setDefaultTimeout(5000);
@@ -367,6 +438,7 @@ async function verifyPages(browser) {
   ];
   const browser = await chromium.launch({executablePath:paths.find(p=>p && existsSync(p))});
   try {
+    for (const width of [1280,390,320]) await verifyApps(browser,width);
     for (const width of [1280,390,320]) await verifyHourlyUpdates(browser,width);
     await verifyPolling(browser);
     for (const width of [1280,390,320]) await verifyUma(browser,width);

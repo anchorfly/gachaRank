@@ -270,6 +270,29 @@ class DataTests(Isolated):
         with patch.object(serve.SESSION, 'get', side_effect=requests.Timeout('private')):
             self.assertNotIn('private', str(serve.http_get_json('test')))
 
+    def test_app_catalog_and_compact_data(self):
+        apps = [g for g in serve.GAMES if g.get('kind') == 'app']
+        self.assertEqual(len({g['id'] for g in apps}), 21)
+        self.assertEqual([apps[0]['name'], apps[-1]['name']], ['抖音', '夸克'])
+        self.assertNotIn('QQ', [g['name'] for g in apps])
+        store = serve.Store()
+        store.meta = {g['id']: {'version':'2026-12-22'} for g in apps}
+        store.meta_ts = time.time()
+        response = {'code':10000, 'realTimeRank':[['','应用','总榜(iOS10)'],
+                    ['畅销',{'ranking':1},{'ranking':2}]]}
+        with patch.multiple(serve, GAMES=apps, sign=lambda items:items), \
+                patch.object(serve, 'http_get_json', return_value=response) as fetch:
+            data = store.refresh(update_dates=False)
+        self.assertEqual(fetch.call_count, 21)
+        self.assertEqual(len(rank_io.expected_trends(data)), 105)
+        self.assertTrue(all(not group['games'] for c,group in data['countries'].items() if c!='cn'))
+        _, _, full, delta = serve._rank_packets(rank_io.json_bytes(data), 1)
+        first = json.loads(full)['catalog']['cn'][0]
+        self.assertEqual(first['kind'], 'app')
+        self.assertEqual(first['update_date'], '2026-12-22')
+        self.assertEqual(json.loads(delta)['ranks']['cn'][0][1], [1,2])
+        self.assertEqual(rank_list.pairs_from_data(data)['cn',first['id']], (2,1))
+
     def test_slow_build_only_retries_failed_ranks(self):
         store = serve.Store()
         store.meta, store.meta_ts = {GAME: {}}, time.time()
@@ -547,6 +570,25 @@ class IncrementTests(Isolated):
         self.fetch.reset_mock()
         self.assertEqual(rank_list.fetch_rank_maps(), (None, 'rate limited'))
         self.assertEqual(self.fetch.call_count, 1)
+
+    def test_apps_reuse_existing_total_pages_and_keep_category_separate(self):
+        app = {'id':'37','kind':'app','name':'应用样例'}
+        serve.GAMES.append(app)
+        old = snapshot(90)
+        old['countries']['cn']['games'].append(dict(app, appid='37', cols=['应用','总榜'], rank=[2,4]))
+        maps, err = rank_list.fetch_rank_maps()
+        self.assertFalse(err)
+        self.assertEqual(self.fetch.call_count, 2)
+        self.assertEqual(maps['cn']['app'], {'37':1})
+        new = rank_list.apply_rank_maps(old, maps, now_ts=100)
+        self.assertEqual(new['countries']['cn']['games'][1]['rank'], [1,1])
+        self.assertEqual(rank_list.pairs_from_maps(maps), rank_list.pairs_from_data(new))
+        self.assertEqual(serve._rank_state_by_country_id(new)['cn','37'], ('37',1,None))
+        self.pages['cn','36',1]['rankInfo'][0]['rank_b']['genre'] = '游戏'
+        changed, _ = rank_list.fetch_rank_maps()
+        updated = rank_list.apply_rank_maps(new, changed, now_ts=120)
+        self.assertEqual(updated['countries']['cn']['games'][1]['rank'], [None,1])
+        self.assertNotEqual(rank_list.data_rank_sig(new), rank_list.data_rank_sig(updated))
 
     def test_increment_uses_observation_time_and_configured_host(self):
         maps, _ = rank_list.fetch_rank_maps()

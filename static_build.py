@@ -87,6 +87,8 @@ def build_data(serve, out_dir):
     now = time.time()
     stale_versions = []
     for g in games:
+        if g.get('kind') == 'app':  # 应用直接使用 appinfo 中的版本日期。
+            continue
         aid = g['id']
         c = serve.VERSION_CACHE.get(aid)
         if not serve.version_is_current(c, now):

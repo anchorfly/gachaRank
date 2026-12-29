@@ -75,13 +75,13 @@ def _fetch_pages(country_genre_pages, date_s, workers):
 
 
 def fetch_rank_maps(date_s=None, countries=None, workers=8):
-    """读取所有地区整榜，返回 ({country: {'total': {appid: rank}, 'game': {...}}}, err)。"""
+    """读取总榜、游戏榜，并复用总榜中明确标为应用的分类排名。"""
     import serve
     countries = tuple(countries or serve.COUNTRIES)
     date_s = date_s or serve.now_bj().strftime(RANK_DATE_FORMAT)
     workers = max(1, min(int(workers or 8), 12))
 
-    maps = {c: {'total': {}, 'game': {}} for c in countries}
+    maps = {c: {'total': {}, 'game': {}, 'app': {}} for c in countries}
     # 首轮先检查授权与限流。整榜必须覆盖 1..200，部分返回不能当作掉榜。
     for pages in ((1,), range(2, MAX_PAGES + 1)):
         keys = [(c, g, p) for c in countries for g, _ in GENRES for p in pages]
@@ -101,7 +101,7 @@ def fetch_rank_maps(date_s=None, countries=None, workers=8):
             if (str(resp.get('maxPage')) != str(MAX_PAGES)
                     or not isinstance(items, list) or len(items) != PAGE_SIZE):
                 return None, 'incomplete list %s/%s p%s' % key
-            # 总榜中的 rank_b 可能是“应用”榜，只使用当前榜单自己的名次。
+            # 游戏排名只取游戏榜。应用排名随总榜返回，无需再请求一套分页。
             target, field = ('total', 'rank_a') if genre == '36' else ('game', 'rank_b')
             ranks = maps[country][target]
             for expected, item in enumerate(items, (page - 1) * PAGE_SIZE + 1):
@@ -110,22 +110,27 @@ def fetch_rank_maps(date_s=None, countries=None, workers=8):
                         or aid in ranks or _rank_value(item.get(field)) != expected):
                     return None, 'invalid list entry %s/%s p%s' % key
                 ranks[aid] = expected
+                secondary = item.get('rank_b')
+                if genre == '36' and isinstance(secondary, dict) and secondary.get('genre') == '应用':
+                    value = _rank_value(secondary)
+                    if value and value <= expected:
+                        maps[country]['app'][aid] = value
     return maps, ''
 
 
 def pairs_from_maps(maps):
-    """把整榜映射整理为与 data.json 一致的 (country, appid) -> (总榜, 游戏) 对照。"""
+    """按条目类型生成 (country, appid) -> (总榜, 游戏榜或应用榜)。"""
     import serve
     pairs = {}
     for country in serve.COUNTRIES:
         cm = maps.get(country) or {}
         total = cm.get('total') or {}
-        game = cm.get('game') or {}
         for g in serve.GAMES:
             rid = serve.appid_for(g['id'], country)
             if not rid:
                 continue
-            pairs[(country, str(rid))] = (total.get(str(rid)), game.get(str(rid)))
+            category = cm.get(g.get('kind', 'game')) or {}
+            pairs[(country, str(rid))] = (total.get(str(rid)), category.get(str(rid)))
     return pairs
 
 
@@ -143,14 +148,15 @@ def pairs_from_data(data):
                 continue
             cols = g.get('cols') or []
             vals = g.get('rank') or []
-            total, game = None, None
+            category = '应用' if g.get('kind') == 'app' else '游戏'
+            total, secondary = None, None
             for i, col in enumerate(cols):
                 val = vals[i] if i < len(vals) else None
-                if col == '游戏':
-                    game = val
+                if col == category:
+                    secondary = val
                 elif isinstance(col, str) and col.startswith('总榜'):
                     total = val
-            pairs[(str(country), rid)] = (total, game)
+            pairs[(str(country), rid)] = (total, secondary)
     return pairs
 
 
@@ -171,7 +177,7 @@ def data_rank_sig(data):
 
 
 def apply_rank_maps(data, maps, now_ts=None, now_str=None):
-    """用整榜映射更新 data.json 的总榜/游戏榜排名（保留其他字段与分类列）。"""
+    """用整榜映射更新总榜和对应分类榜排名，保留其余字段。"""
     import serve
     new = json.loads(json.dumps(data, ensure_ascii=False))
     new['countries'] = new.get('countries') or {}
@@ -185,27 +191,28 @@ def apply_rank_maps(data, maps, now_ts=None, now_str=None):
         checked += 1
         cm = maps.get(country) or {}
         total_map = cm.get('total') or {}
-        game_map = cm.get('game') or {}
+        kind = g.get('kind', 'game')
+        category = '应用' if kind == 'app' else '游戏'
         total = total_map.get(rid)
-        game = game_map.get(rid)
+        secondary = (cm.get(kind) or {}).get(rid)
         cols = list(g.get('cols') or [])
         vals = list(g.get('rank') or [])
         if len(vals) < len(cols):
             vals.extend([None] * (len(cols) - len(vals)))
         elif len(vals) > len(cols):
             vals = vals[:len(cols)]
-        has_game_col = False
+        has_category_col = False
         has_total_col = False
         for i, col in enumerate(cols):
-            if col == '游戏':
-                vals[i] = game
-                has_game_col = True
+            if col == category:
+                vals[i] = secondary
+                has_category_col = True
             elif isinstance(col, str) and col.startswith('总榜'):
                 vals[i] = total
                 has_total_col = True
-        if not has_game_col and game is not None:
-            cols.append('游戏')
-            vals.append(game)
+        if not has_category_col and secondary is not None:
+            cols.append(category)
+            vals.append(secondary)
         if not has_total_col and total is not None:
             cols.append('总榜(iOS10)')
             vals.append(total)

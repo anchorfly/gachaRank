@@ -587,6 +587,15 @@
   .list-search{flex:1;min-width:0;max-width:240px;border-radius:12px;border:1px solid var(--line);
     padding:9px 12px;background:var(--surface);color:var(--ink);font:inherit;font-size:14px}
   .list-search:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+  .app-toggle{display:inline-flex;align-items:center;gap:7px;padding:0 3px;height:38px;flex:none;
+    background:none;border:0;cursor:pointer;color:var(--ink-2);font:inherit;font-size:13px;font-weight:600}
+  .app-toggle[hidden]{display:none}
+  .app-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
+  .app-toggle i{display:block;width:32px;height:19px;border-radius:20px;background:var(--faint);transition:background .16s}
+  .app-toggle i::after{content:"";display:block;width:15px;height:15px;border-radius:50%;margin:2px;
+    background:#fff;box-shadow:0 1px 3px #0003;transition:transform .16s}
+  .app-toggle[aria-checked="true"] i{background:var(--accent)}
+  .app-toggle[aria-checked="true"] i::after{transform:translateX(13px)}
   .sync-status{margin-left:auto;color:var(--muted);font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums}
   .list-tools .btn{flex:none}
   .detail .sync-status{margin:8px 0 0}
@@ -594,6 +603,12 @@
     .list-tools{gap:8px;flex-wrap:wrap}
     .list-search{max-width:none;font-size:16px}
     .list-tools .sync-status{width:100%;order:3;text-align:center}
+  }
+  @media(max-width:380px){
+    .list-tools .btn{padding:0 9px}
+    .list-search{padding:9px 8px}
+    .app-toggle{gap:5px;font-size:12px;padding:0}
+    .row-app .gname{flex-wrap:wrap;gap:3px 5px}
   }
 </style>
 </head>
@@ -621,6 +636,7 @@
 
   <div class="list-tools" id="listTools">
     <input type="search" class="list-search" id="gameSearch" placeholder="搜索游戏" aria-label="搜索游戏" autocomplete="off">
+    <button type="button" class="app-toggle" id="appToggle" role="switch" aria-checked="false" hidden><i aria-hidden="true"></i>显示应用</button>
     <span class="sync-status" id="syncStatus" role="status"></span>
     <button type="button" class="btn" id="refreshData">刷新</button>
   </div>
@@ -736,9 +752,13 @@
     });
     return out;
   }
+  const APP_PREF = 'qimai-show-apps';
+  function readAppPref(){
+    try { return localStorage.getItem(APP_PREF) === '1'; } catch { return false; }
+  }
   const state = {
     data: null, d: null, cd: null, loading: false, error: null,
-    chart: 'ios', country: 'cn', q: '',
+    chart: 'ios', country: 'cn', q: '', showApps: readAppPref(),
     view: 'list', detail: null, revalidateTries: 0
   };
 
@@ -884,11 +904,12 @@
       if (!g || !g.id || typeof g.name !== 'string' || !Array.isArray(g.cols) || !Array.isArray(g.rank)){
         throw new Error('榜单数据格式错误');
       }
-      let ios = null, game = null;
+      let ios = null, game = null, app = null;
       (g.cols || []).forEach((c, i)=>{
         const v = g.rank ? g.rank[i] : null;
         if (!Number.isSafeInteger(v) || v <= 0 || typeof c !== 'string') return;
         if (c === '游戏' && game == null) game = v;
+        else if (c === '应用' && app == null) app = v;
         else if (c.indexOf('总榜') === 0 && ios == null) ios = v;
       });
       let age = null;
@@ -897,7 +918,7 @@
       const ud = banner ? banner.date : (g.update_date || g.version);
       if (validSnap && ud && /^\d{4}-\d{2}-\d{2}$/.test(ud)) age = daysBetweenStr(ud, snapDayStr);
       const searchText = (g.name + ' ' + (g.appname || '')).toLowerCase();
-      return Object.assign({}, g, {ios, game, age, searchText, update_date:ud});
+      return Object.assign({}, g, {ios, game, app, age, searchText, update_date:ud});
     });
     return {list, byId: new Map(list.map(g=>[String(g.id), g]))};
   }
@@ -913,7 +934,15 @@
       opts.map(c=>'<button type="button" data-country="'+c[0]+'"'+(cur===c[0]?' class="on"':'')+'>'+c[1]+'</button>').join('')+
       '</div>';
   }
+  function canShowApps(chart=state.chart){ return curCountry() === 'cn' && chart === 'ios'; }
+  function appsVisible(chart=state.chart){ return state.showApps && canShowApps(chart); }
   function syncSegs(){
+    const toggle = document.getElementById('appToggle');
+    toggle.hidden = !canShowApps();
+    toggle.setAttribute('aria-checked', String(state.showApps));
+    const search = document.getElementById('gameSearch');
+    search.placeholder = appsVisible() ? '搜索游戏或应用' : '搜索游戏';
+    search.setAttribute('aria-label', search.placeholder);
     document.querySelectorAll('#chartSeg button').forEach(b=> b.classList.toggle('on', b.dataset.chart === state.chart));
     document.querySelectorAll('#countrySeg button').forEach(b=> b.classList.toggle('on', b.dataset.country === curCountry()));
     const dc = (state.view === 'detail' && state.detail) ? (state.detail.country || curCountry()) : curCountry();
@@ -924,10 +953,11 @@
   function chooseAvailableChart(){
     if (!state.d) return;
     const other = state.chart === 'game' ? 'ios' : 'game';
-    const hasRank = chart=>curDev().list.some(g=> g[rankField(chart)] != null && matchQ(g));
+    const hasRank = chart=>curDev().list.some(g=> g[rankField(chart)] != null && matchQ(g, chart));
     if (!hasRank(state.chart) && hasRank(other)) state.chart = other;
   }
-  function matchQ(g){
+  function matchQ(g, chart){
+    if (g.kind === 'app' && !appsVisible(chart)) return false;
     const q = state.q;
     if (!q) return true;
     return g.searchText.includes(q);
@@ -968,7 +998,10 @@
       img+
       '<strong>'+esc(up.name)+'</strong></span></span>';
   }
-  function gameTag(g){ return /^云/.test(g.name) ? '<span class="tag">云</span>' : ''; }
+  function gameTag(g){
+    if (g.kind === 'app') return '<span class="tag">应用</span>';
+    return /^云/.test(g.name) ? '<span class="tag">云</span>' : '';
+  }
 
   /* ===== 列表视图 ===== */
   // 未上榜排序：重点3D二游靠前，普通游戏居中，云游戏统一排最后
@@ -985,7 +1018,9 @@
       (OFF_PRIORITY_MAP.get(String(g.id)) ?? OFF_PRIORITY_MAP.size);
     return arr.sort((a,b)=>priority(a) - priority(b));
   }
-  const TABLE_HEAD = '<div class="tr rank-tr thead"><div>排名</div><div>游戏</div><div>当期UP</div><div>更新时间</div></div>';
+  function tableHead(){
+    return '<div class="tr rank-tr thead"><div>排名</div><div>'+(appsVisible()?'游戏 / 应用':'游戏')+'</div><div>当期UP</div><div>更新时间</div></div>';
+  }
   function rankTable(games, field, section=''){
     if (!games.length) return '';
     const off = !!section;
@@ -994,7 +1029,7 @@
       const cls = off ? 'rkno-none' : (i < 3 ? 'n'+(i+1) : '');
       const status = g.rank_status === 'cached' ? '沿用上次排名' :
         (g.rank_status === 'unavailable' ? '本次未取得排名' : '');
-      return '<div class="tr rank-tr row'+(off?' row-off':'')+'" data-id="'+esc(g.id)+'" style="--d:'+Math.min(i,14)+'">'+
+      return '<div class="tr rank-tr row'+(g.kind==='app'?' row-app':'')+(off?' row-off':'')+'" data-id="'+esc(g.id)+'" style="--d:'+Math.min(i,14)+'">'+
         '<div class="c-rk"><span class="rkno '+cls+'" title="'+status+'">'+(g[field] ?? '—')+'</span></div>'+
         '<div class="c-gm"><div class="gm">'+avatarHtml(g)+
           '<div class="gmeta"><a class="gname" href="#/game/'+esc(g.id)+'" title="查看排名趋势"><span class="nm">'+esc(g.name)+'</span>'+gameTag(g)+'</a></div></div></div>'+
@@ -1002,13 +1037,13 @@
         '<div class="c-upd">'+updateHtml(g)+'</div>'+
       '</div>';
     });
-    return title+'<div class="table'+(off?' table-off':'')+'">'+TABLE_HEAD+rows.join('')+'</div>';
+    return title+'<div class="table'+(off?' table-off':'')+'">'+tableHead()+rows.join('')+'</div>';
   }
   function renderListView(){
     const f = rankField(state.chart);
-    const all = curDev().list.filter(matchQ);
+    const all = curDev().list.filter(g=>matchQ(g, state.chart));
     if (!all.length){
-      return '<div class="table"><div class="empty"><b>没有匹配的游戏</b>试试其他关键词或地区</div></div>';
+      return '<div class="table"><div class="empty"><b>没有匹配的游戏'+(appsVisible()?'或应用':'')+'</b>试试其他关键词或地区</div></div>';
     }
     // 旧快照不一定带 appid。只有明确为空才表示该地区没有对应版本。
     const available = all.filter(g=>g.appid !== '' && g.rank_status !== 'unavailable');
@@ -1030,7 +1065,7 @@
         '<div class="c-upd"><div class="skel-upd"><span class="skel skel-date"></span><span class="skel skel-chip"></span></div></div>'+
       '</div>';
     }
-    return '<div class="table">'+TABLE_HEAD+rows+'</div>';
+    return '<div class="table">'+tableHead()+rows+'</div>';
   }
   function renderChartSkeleton(){
     let gl = '';
@@ -1047,15 +1082,16 @@
     if (!state.d) return '';
     const q = (dt.cmpQ || '').trim().toLowerCase();
     const added = new Set((dt.cmps || []).map(c=> String(c.id)));
-    const list = sortOffList(curDev().list.filter(g=> String(g.id) !== String(dt.id) && !added.has(String(g.id)) &&
+    const list = sortOffList(curDev().list.filter(g=> (g.kind !== 'app' || appsVisible()) &&
+      String(g.id) !== String(dt.id) && !added.has(String(g.id)) &&
       (!q || g.searchText.includes(q))
     ));
-    if (!list.length) return '<div class="cmp-empty">没有匹配的游戏</div>';
+    if (!list.length) return '<div class="cmp-empty">没有匹配的游戏'+(appsVisible()?'或应用':'')+'</div>';
     return list.map(g=> '<button type="button" class="cmp-opt" data-cmp-id="'+esc(g.id)+'">'+
-      avatarHtml(g)+'<span class="nm">'+esc(g.name)+'</span></button>').join('');
+      avatarHtml(g)+'<span class="nm">'+esc(g.name)+'</span>'+(g.kind==='app'?gameTag(g):'')+'</button>').join('');
   }
   function cmpPickerHtml(dt){
-    return '<div class="cmp-picker"><input class="cmp-search" id="cmpSearch" type="text" placeholder="搜索游戏" autocomplete="off" value="'+esc(dt.cmpQ || '')+'">'+
+    return '<div class="cmp-picker"><input class="cmp-search" id="cmpSearch" type="text" placeholder="搜索游戏'+(appsVisible()?'或应用':'')+'" autocomplete="off" value="'+esc(dt.cmpQ || '')+'">'+
       '<div class="cmp-list" id="cmpList">'+cmpOptionsHtml(dt)+'</div></div>';
   }
   function renderCmpPicker(dt){
@@ -1396,13 +1432,14 @@
       return '<div class="detail"><div class="dtop"><a class="back" href="#/">← 返回榜单</a>'+countrySegHtml('dCountry', true, dt.country || curCountry())+'</div>'+
         '<div class="table"><div class="empty"><b>找不到这款游戏</b>它可能不在当前收录的二游名单中</div></div></div>';
     }
-    const rks = g;
+    const isApp = g.kind === 'app';
+    const categoryRank = isApp ? g.app : g.game;
     const statsHtml = dt.country === 'all' ? '' : '<div class="dstats">'+
       upStatHtml(g, dt.country || curCountry())+
       '<span class="stat updated"><span class="sl">最近更新</span><strong>'+esc(g.update_date || g.version || '—')+'</strong>'+
       '<span class="u-aged '+ageClass(g.age)+'">'+ageText(g.age)+'</span></span>'+
-      '<span class="stat"><span class="sl">iOS 总榜</span><strong class="rk">'+(rks.ios!=null?'#'+rks.ios:'未上榜')+'</strong></span>'+
-      '<span class="stat"><span class="sl">游戏总榜</span><strong class="rk">'+(rks.game!=null?'#'+rks.game:'未上榜')+'</strong></span>'+
+      '<span class="stat"><span class="sl">iOS 总榜</span><strong class="rk">'+(g.ios!=null?'#'+g.ios:'未上榜')+'</strong></span>'+
+      '<span class="stat"><span class="sl">'+(isApp?'应用':'游戏')+'总榜</span><strong class="rk">'+(categoryRank!=null?'#'+categoryRank:(isApp?'暂无数据':'未上榜'))+'</strong></span>'+
       '</div>';
     const cmps = dt.cmps || [];
     let cmpHtml = '';
@@ -1426,7 +1463,7 @@
       [['week','近一周'],['month','近一个月'],['3m','近三个月'],['year','近一年']].map(x=>
       '<button type="button" class="chip'+((dt.range===x[0] && !dt.dateOpen && !dt.dayOpen)?' on':'')+'" data-range="'+x[0]+'">'+x[1]+'</button>').join('')+
       '<button type="button" class="chip chip-custom'+((dt.range==='custom'||dt.dateOpen)?' on':'')+'" data-range="custom">'+esc(rangeChipLabel(dt))+'<span class="car">▾</span></button>';
-    let html = '<div class="detail"><div class="dtop"><a class="back" href="#/">← 返回榜单</a>'+countrySegHtml('dCountry', true, dt.country || curCountry())+'</div>'+
+    let html = '<div class="detail"><div class="dtop"><a class="back" href="#/">← 返回榜单</a>'+(isApp?'':countrySegHtml('dCountry', true, dt.country || curCountry()))+'</div>'+
       '<div class="dcard"><div class="dhead">'+avatarHtml(g,'big')+
       '<div class="dinfo"><div class="dname">'+esc(g.name)+gameTag(g)+'</div>'+
       statsHtml+'<div class="sync-status" id="detailStatus">'+esc(syncText())+'</div></div></div>'+
@@ -2591,8 +2628,8 @@
     const label = j.offline ? '离线快照' : state.loading || j.refreshing ? '更新中' :
       missing > 0 ? missing + ' 条排名未更新' : old ? '上次快照' : '榜单更新于';
     const game = state.detail && state.detail.country !== 'all' ? findGame(state.detail.id) : null;
-    const status = game?.rank_status === 'cached' ? ' · 该游戏沿用上次排名' :
-      (game?.rank_status === 'unavailable' ? ' · 该游戏本次未取得排名' : '');
+    const status = game?.rank_status === 'cached' ? ' · 沿用上次排名' :
+      (game?.rank_status === 'unavailable' ? ' · 本次未取得排名' : '');
     return label + ' ' + ts + status;
   }
   function syncStatus(){
@@ -3124,11 +3161,19 @@
     if (!dt) return;
     if (c !== 'all' && !COUNTRY_LABEL[c]) return;
     if (dt.country === c && (c === 'all' || state.country === c)) return;
-    if (c !== 'all') state.country = c;
+    if (c !== 'all'){
+      if (c !== 'cn') dt.cmps = dt.cmps.filter(item=>findGame(item.id)?.kind !== 'app');
+      state.country = c;
+    }
     dt.country = c;
     resetDetail(dt);
   }
   document.getElementById('refreshData').addEventListener('click', ()=>loadData(true));
+  document.getElementById('appToggle').addEventListener('click', ()=>{
+    state.showApps = !state.showApps;
+    try { localStorage.setItem(APP_PREF, state.showApps ? '1' : '0'); } catch {}
+    render();
+  });
   document.getElementById('gameSearch').addEventListener('input', e=>{
     state.q = e.target.value.trim().toLowerCase();
     if (state.view === 'list' && state.d) render();

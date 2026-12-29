@@ -333,9 +333,11 @@ class Store:
             arr = []
             for g in GAMES:
                 aid = g['id']
+                rid = appid_for(aid, country) or ''
+                if g.get('kind') == 'app' and not rid:
+                    continue
                 m = meta.get(aid) or {}
                 upd = UPDATES.get_update(aid, country) or {}
-                rid = appid_for(aid, country) or ''
                 cols, vals = None, None
                 rank_status = ''
                 for dev in DEVICES:
@@ -357,6 +359,7 @@ class Store:
                             rank_status = 'unavailable'
                 arr.append({
                     'id': aid,
+                    **({'kind': 'app'} if g.get('kind') == 'app' else {}),
                     'appid': rid,
                     'name': g['name'],
                     'appname': m.get('appname') or g['name'],
@@ -2216,7 +2219,7 @@ def _rank_packets(body, generation):
     if not groups.get('cn', {}).get('games'):
         return None
     data.pop('devices', None)  # 页面用 cn 还原 iphone，旧版 API 仍提供完整数据
-    fields = ('id', 'appid', 'name', 'appname', 'icon', 'version', 'update_date', 'cols')
+    fields = ('id', 'appid', 'kind', 'name', 'appname', 'icon', 'version', 'update_date', 'cols')
     catalog, ranks = {}, {}
     for country, group in groups.items():
         catalog[country] = [{k: g[k] for k in fields if k in g} for g in group['games']]
