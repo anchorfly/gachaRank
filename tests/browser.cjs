@@ -222,7 +222,9 @@ async function verifyPolling(browser){
   await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
   await page.clock.fastForward(61000);
   await page.waitForFunction(()=>!document.querySelector('#refreshData').disabled);
-  assert.deepEqual(calls,[{compact:'1'},{compact:'1',base:'games',v:'1'}]);
+  assert.match(calls[0].visit,/^[0-9a-f]{24}$/);
+  assert.deepEqual(calls,[{compact:'1',visit:calls[0].visit,region:'cn',open:'1'},
+    {compact:'1',base:'games',v:'1',visit:calls[0].visit,region:'cn'}]);
   assert.equal(backup, pages ? 1 : 0);
   await check(1);
   version = 2;

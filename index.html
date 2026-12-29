@@ -2572,8 +2572,30 @@
         Object.keys(countries).length !== Object.keys(catalog || prev.countries).length) throw new Error('榜单地区不完整');
     return {...data, countries, devices:{iphone:countries.cn}};
   }
+  // 仅随现有榜单请求带上当日随机值。次日换新，不使用设备指纹。
+  let visitDay = '', visitId = '', opening = true;
+  function visitParams(params){
+    try {
+      const today = todayDateStr();
+      if (visitDay !== today){
+        visitDay = today;
+        visitId = Array.from(crypto.getRandomValues(new Uint8Array(12)), b=>b.toString(16).padStart(2,'0')).join('');
+        try {
+          const key = 'rank-visit:' + location.pathname;
+          const [day, id] = (localStorage.getItem(key)||'').split('|');
+          if (day === today && /^[0-9a-f]{24}$/.test(id)) visitId = id;
+          else localStorage.setItem(key, today + '|' + visitId);
+        } catch(e){}
+      }
+      if (!visitId || document.hidden) return;
+      params.set('visit', visitId);
+      params.set('region', state.detail?.country || curCountry());
+      if (opening) params.set('open', '1');
+    } catch(e){}
+  }
   async function fetchRanks(force, prev, timeout){
     const params = new URLSearchParams({compact:'1'});
+    visitParams(params);
     if (force && !STATIC_SITE) params.set('fresh','1');
     const reuse = prev?.rankBase && prev.rankVersion;
     if (reuse){
@@ -2581,6 +2603,7 @@
       params.set('v', prev.rankVersion);
     }
     const packet = await fetchJson(API_BASE + '/api/data?' + params, timeout, reuse ? prev : null);
+    if (params.has('open')) opening = false;
     if (packet === prev) return prev;
     try {
       return unpackRanks(packet, prev);

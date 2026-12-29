@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -28,6 +29,7 @@ from datetime import datetime, timedelta, timezone, date
 import requests
 from requests.adapters import HTTPAdapter
 import updates_source as UPDATES
+import owner_stats
 from rank_list import data_rank_sig
 from rank_io import (expected_trends, ARCHIVE_NAME, MAX_UPLOAD, STATIC_DIR, TREND_NAME, atomic_write_bytes, atomic_write_json, has_ranks,
                      is_timestamp, json_bytes, load_cookie, render_index)
@@ -45,6 +47,9 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(BASE, 'games.json'), encoding='utf-8') as _f:
     GAMES = json.load(_f)
 PRIMARY_COUNTRY = {str(g['id']): (g.get('primary') or 'cn') for g in GAMES}
+OWNER = owner_stats.Auth(os.environ.pop('OWNER_AUTH', ''))
+STATS = owner_stats.Traffic(GAMES)
+STATS_KEY = os.environ.pop('STATS_DEPLOY_KEY', '')
 COUNTRIES = ('cn', 'jp', 'kr', 'tw', 'us')
 try:
     with open(os.path.join(BASE, 'country_appids.json'), encoding='utf-8') as _f:
@@ -2291,7 +2296,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header('Content-Encoding', 'gzip')
         if code not in (204, 304):
             self.send_header('Content-Length', str(len(body)))
-        self.send_header('Access-Control-Allow-Origin', '*')
+        if not self.path.startswith('/admin') and not (extra and 'X-Frame-Options' in extra):
+            self.send_header('Access-Control-Allow-Origin', '*')
         if not (extra and 'Cache-Control' in extra):
             self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
         if extra:
@@ -2302,6 +2308,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != 'HEAD':
             self.wfile.write(body)
+        if OWNER.enabled and self.command == 'GET':
+            try:
+                STATS.record(self.path, code, len(body))
+            except Exception:
+                LOG.warning('跳过无法统计的响应')
 
     def do_HEAD(self):
         self.do_GET()
@@ -2323,6 +2334,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, json_bytes({'ok': False, 'error': '请求参数无效'}))
             return
         path = p.path
+        if path == '/admin' or path.startswith('/admin/'):
+            owner_stats.handle(self, path, OWNER, STATS)
+            return
         if path == '/' or path == '/index.html':
             self._send_cacheable(public_index_html(), 'text/html; charset=utf-8')
             return
@@ -2465,6 +2479,9 @@ class Handler(BaseHTTPRequestHandler):
         # 拒绝上传时请求体可能尚未消费，不能复用该连接。
         self.close_connection = True
         path = self.path.partition('?')[0]
+        if path.startswith('/admin/'):
+            owner_stats.handle(self, path, OWNER, STATS)
+            return
         if path not in ('/api/ingest', '/api/ingest-data'):
             self._send(404, json.dumps({'ok': False, 'error': 'not found'}))
             return
@@ -2532,6 +2549,11 @@ def main():
         port = int(env_port)
         httpd = ThreadingHTTPServer(('0.0.0.0', port), Handler)
         httpd.daemon_threads = True
+        archive = owner_stats.start_archive(STATS, STATS_KEY) if OWNER.enabled else None
+        if archive:
+            def shutdown_stats(*_):
+                threading.Thread(target=httpd.shutdown, daemon=True).start()
+            signal.signal(signal.SIGTERM, shutdown_stats)
         if COOKIE:
             threading.Thread(target=_hourly_worker, daemon=True).start()
         print('二游畅销榜云服务已启动: 0.0.0.0:%d' % port, flush=True)
@@ -2542,6 +2564,10 @@ def main():
             pass
         finally:
             httpd.server_close()
+            if archive:
+                STATS.stopping.set()
+                STATS.signal.set()
+                archive.join(timeout=18)
         return
     runp = find_running()
     if runp:

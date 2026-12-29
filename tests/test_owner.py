@@ -1,0 +1,112 @@
+import base64
+import hashlib
+import http.client
+import json
+import os
+import secrets
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from contextlib import ExitStack
+from unittest.mock import patch
+
+import owner_stats as owner
+
+with patch.dict(os.environ, GACHARANK_OFFLINE='1', PORT=''):
+    import serve
+
+
+class TestOwner(unittest.TestCase):
+    def setUp(self):
+        self.stats = owner.Traffic([{'id':'123', 'name':'样例'}])
+
+    def test_timeline(self):
+        now = 1798556000
+        for i in [1, 1, 2]:
+            self.stats.record('/api/data?region=jp&visit=%06x%s&open=1' % (i*16, 'a'*18), 200, 120, now)
+        self.stats.record('/api/data?region=jp&visit=000010'+'a'*18, 204, 0, now)
+        self.stats.record('/admin/stats', 200, 12345, now)
+        self.stats.record('/live/trends/123_jp_week.json', 200, 20, now)
+        self.stats.record('/api/hourly?id=123', 304, 0, now)
+        self.stats.record('/bad', 404, 10, now)
+        data = self.stats.report(now)
+        self.assertEqual(data['today'], [3,390,2,7,1,1])
+        self.assertEqual(data['regions'], {'jp':4})
+        self.assertEqual(data['games'], [['样例',2]])
+        self.assertEqual((data['visitors'],data['online']), (2,2))
+        self.assertEqual(self.stats.report(now+120)['online'], 0)
+        self.assertEqual(self.stats.report(now+86400)['today'], [0]*6)
+        self.assertEqual(self.stats.report(now+86400)['peak'], 2)
+        self.assertEqual(self.stats.report(now+4*86400)['month'], 0)
+
+    def test_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = owner.Archive(self.stats, tmp, 'YWJj')
+            archive.repo.mkdir()
+            self.stats.record('/api/data?open=1&region=us&visit='+'a'*24, 200, 20)
+            with patch.object(owner.Archive, 'git', return_value=b''):
+                archive.sync()
+                files = list(archive.repo.glob('*.json'))
+                self.assertEqual(len(files), 1)
+                self.assertNotIn('a'*24, files[0].read_text())
+                next_stats = owner.Traffic([])
+                next_stats.record('/api/data?open=1&region=jp&visit='+'a'*24, 200, 10)
+                another = owner.Archive(next_stats, tmp, 'YWJj')
+                another.restore()
+                another.sync()
+                another.restore()
+                self.assertEqual(next_stats.report()['visitors'], 1)
+                self.assertEqual(next_stats.report()['today'][:2],[2,30])
+                self.assertEqual(next_stats.report()['regions'], {'jp':1,'us':1})
+
+    def test_login_and_logout(self):
+        password = secrets.token_hex()
+        salt = os.urandom(20)
+        cfg = base64.b64encode(salt + hashlib.pbkdf2_hmac('sha256',password.encode(),salt,600000)+os.urandom(32))
+        auth = owner.Auth(cfg)
+        with patch.multiple(serve, OWNER=auth, STATS=self.stats), ExitStack() as stack:
+            srv = stack.enter_context(serve.ThreadingHTTPServer(('127.0.0.1',0),serve.Handler))
+            threading.Thread(target=srv.serve_forever,kwargs={'poll_interval':0.02},daemon=True).start()
+            stack.callback(srv.shutdown)
+            def call(path, body=None, headers=None):
+                conn = http.client.HTTPConnection('127.0.0.1',srv.server_port, timeout=5)
+                try:
+                    conn.request('POST' if body is not None else 'GET', '/admin'+path,
+                                 body=json.dumps(body) if body is not None else None,headers=headers or {})
+                    res = conn.getresponse()
+                    self.assertNotIn('Access-Control-Allow-Origin',res.headers)
+                    self.assertIn('no-store', res.headers['Cache-Control'])
+                    return res.status,res.headers,res.read()
+                finally:
+                    conn.close()
+            headers = {'Content-Type':'application/json','X-Owner-Request':'1',
+                       'Origin':'http://127.0.0.1:%d'%srv.server_port}
+            self.assertEqual(call('/stats')[0],401)
+            self.assertEqual(call('/panel.js')[0],401)
+            self.assertNotIn(b'panel.js',call('')[2])
+            self.assertEqual(call('/login',{'password':password})[0],403)
+            self.assertEqual(call('/login',{'password':'wrong'},headers)[0],401)
+            for remember in (True,False):
+                status,h,_=call('/login',dict(password=password,remember=remember),headers)
+                self.assertEqual(status,200)
+                raw=h['Set-Cookie']
+                for flag in ['HttpOnly','Secure','SameSite=Strict','Path=/']:
+                    self.assertIn(flag,raw)
+                self.assertEqual('Max-Age=2592000' in raw,remember)
+                cookie=raw.split(';')[0]
+                session=dict(headers,Cookie=cookie)
+                self.assertEqual(call('/stats',headers=session)[0],200)
+                self.assertIn(b'panel.js',call('',headers=session)[2])
+                self.assertFalse(owner.Auth(cfg).valid(cookie.split('=')[1]+'0'))
+                self.assertTrue(owner.Auth(cfg).valid(cookie.split('=')[1]))
+                with patch.object(time,'time',return_value=time.time()+owner.MAX_AGE+10):
+                    self.assertFalse(auth.valid(cookie.split('=')[1]))
+                self.assertEqual(call('/logout',{},session)[0],200)
+                self.assertEqual(call('/stats',headers=session)[0],401)
+            with patch.object(hashlib,'pbkdf2_hmac',return_value=b'bad'):
+                for _ in range(5):
+                    self.assertEqual(auth.login('bad',False,'rate')[0],401)
+                self.assertEqual(auth.login('bad',False,'rate')[0],429)
+            self.assertEqual(owner.Auth('').login('x',False,'')[0],503)
