@@ -1598,6 +1598,26 @@
     const p = bjParts(ts);
     return p.y + '-' + pad2(p.mo) + '-' + pad2(p.d) + ' ' + pad2(p.hh) + ':' + pad2(p.mm);
   }
+  // 小时图复用已加载的日趋势和榜单日期，不额外请求版本历史。
+  function hourlyEvents(id, country, data, dates){
+    if (upHasTimeline(id, country)) return upEventsOnDates(id, country, dates);
+    const events = new Map();
+    const add = ds=>{ if (dates.has(ds)) events.set(ds, null); };
+    const byCountry = data.by_country || data.byCountry || {};
+    const codes = country === 'all' ? Object.keys(byCountry) : [country];
+    codes.forEach(code=>{
+      const game = state.cd?.[code]?.byId.get(String(id));
+      const hourly = country === 'all' ? byCountry[code] : data;
+      for (const source of [hourly, trendCache.get(trendKey(id, 'week', code))?.data]){
+        if (!source) continue;
+        if (Array.isArray(source.update_dates)) source.update_dates.forEach(add);
+        else if (Array.isArray(source.versions)) source.versions.forEach(v=>add(v?.date));
+        add(source.update_date);
+      }
+      add(game?.update_date || game?.version);
+    });
+    return events;
+  }
   function drawDayChart(box, dt, legendEl){
     const d = dt.data || {};
     const dCountry = dt.country || curCountry();
@@ -1617,7 +1637,7 @@
       const pts = keys.map(k=> map.get(k));
       entries.push({
         name: meta.name, label: meta.label || picked.label || '总榜', color: meta.color,
-        isMain: !!meta.isMain, map: map, pts: pts, keys: keys,
+        isMain: !!meta.isMain, id: meta.id || dt.id, data: meta.data || d, map: map, pts: pts, keys: keys,
       });
     }
     if (dCountry === 'all'){
@@ -1639,7 +1659,7 @@
         const game = findGame(c.id);
         if (!game || !c.data || !c.data.ok) return;
         const cpObj = pickRankSeries(c.data, dCountry, dt);
-        if (cpObj) addEntry(cpObj, {name: game.name, label: cpObj.label, color: cmpLineColor(c.ci, dark), isMain: false});
+        if (cpObj) addEntry(cpObj, {id: c.id, data: c.data, name: game.name, label: cpObj.label, color: cmpLineColor(c.ci, dark), isMain: false});
       });
     }
     if (!entries.length){
@@ -1690,8 +1710,8 @@
     const baseH = Math.max(360, Math.round(box.getBoundingClientRect().height || (W < 560 ? 500 : 680)));
     const H = baseH;
     const narrow = W < 320;
-    const ml = narrow ? 42 : 58, mr = narrow ? 18 : 30, mb = 42, mt = 26;
-    const iw = W - ml - mr, ih = H - mt - mb;
+    const ml = narrow ? 42 : 58, mr = narrow ? 18 : 30, mb = 42;
+    const iw = W - ml - mr;
     const hr = (dt.range === 'hourly' && dt.hourly) ? dt.hourly : defaultHourlyRange();
     const rangeStartTs = Date.parse(hr.start + 'T00:00:00+08:00');
     const lastTs = keys.length ? keys[keys.length - 1] : rangeStartTs;
@@ -1699,6 +1719,20 @@
     const spanMs = Math.max(3600000, rangeEndTs - rangeStartTs);
     const xAtTs = ts => ml + iw * ((ts - rangeStartTs) / spanMs);
     const xAt = i => xAtTs(keys[i]);
+    // 只有日期，按北京时间的日界线定位。没有零点实测排名时只画线，不补造数据点。
+    const dates = new Set();
+    for (let ts = rangeStartTs; ts <= lastTs; ts += 86400000) dates.add(fmtFullDate(ts));
+    const compare = hasMain && entries.length > 1;
+    const events = [];
+    for (const e of (compare ? entries : [mainEntry])){
+      hourlyEvents(e.id, dCountry, e.data, dates).forEach((up, ds)=>{
+        const ts = Date.parse(ds + 'T00:00:00+08:00');
+        events.push({ts, ds, ux:xAtTs(ts), up, gid:e.id, color:e.color, entry:e});
+      });
+    }
+    events.sort((a,b)=>a.ts-b.ts);
+    const mt = !events.length ? 26 : events.length === 1 ? 66 : events.length <= 3 ? 94 : 122;
+    const ih = H - mt - mb;
     let maxRank = 0;
     entries.forEach(e=> e.vals.forEach(v=>{ if (v != null && v > maxRank) maxRank = v; }));
     const yMax = niceRankMax(Math.max(maxRank, 10));
@@ -1808,10 +1842,25 @@
       });
     });
 
+    let updLine = '';
+    const updStroke = dark ? '#5b9bff' : '#2563eb';
+    events.forEach(ev=>{
+      const x = ev.ux.toFixed(1);
+      const color = compare ? ev.color : updStroke;
+      updLine += '<g class="hourly-update" data-date="'+ev.ds+'"><title>'+ev.ds+' 更新日（北京时间，仅标注日期）</title>'+
+        '<line x1="'+x+'" y1="'+mt+'" x2="'+x+'" y2="'+(mt+ih)+'" stroke="'+color+'" stroke-opacity=".65" stroke-dasharray="4 4" stroke-width="1.1"></line>';
+      const v = ev.entry.map.get(ev.ts)?.v;
+      if (hasMain && v > 0){
+        updLine += '<circle cx="'+x+'" cy="'+yAt(v).toFixed(1)+'" r="6.6" fill="none" stroke="'+color+'" stroke-width="2"></circle>';
+      }
+      updLine += '</g>';
+    });
+    const updTag = compare ? updTagsPoolSvg(events, mt, ml, W-mr)
+      : updTagsSvg(events, ev=>ev.ux, ev=>ev.up, mt, ml, W-mr, false);
     const aria = hasMain ? (mainEntry.label + '小时排名变化折线图') : '各地区小时排名变化折线图';
     const svg =
       '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" role="img" aria-label="'+aria+'">'+
-      grid + xlab + paths + dots + labels +
+      grid + xlab + updLine + paths + dots + labels + updTag +
       '<g id="chFocus" style="display:none"><line id="chLine" y1="'+mt+'" y2="'+(mt+ih)+'" stroke="'+focusStroke+'" stroke-dasharray="3 3"></line><g id="chDots"></g></g>'+
       '<rect id="chHit" x="'+ml+'" y="'+mt+'" width="'+iw+'" height="'+ih+'" fill="transparent"></rect>'+
       '</svg><div class="chtip" id="chtip"></div>';
@@ -1855,6 +1904,7 @@
       });
       fdots.innerHTML = fd;
       let tipHtml = '<b>'+fmtBjDateHour(ts)+'</b>';
+      if (events.some(ev=> ev.ds === fmtFullDate(ts))) tipHtml += '<div>更新日（仅标注日期）</div>';
       entries.forEach(e=>{
         const v = e.vals[i];
         const nm = e.isMain && entries.length > 1 ? (gNow.name || '本游戏') : (e.isMain ? e.label : e.name);

@@ -971,15 +971,22 @@ def _archived_months(gid, country, manifest):
         return set()
 
 
+def _window_updates(dates, start, end):
+    return sorted({ds for ds in dates or [] if isinstance(ds, str) and start <= ds <= end})
+
+
 def merge_hourly_payloads(gid, country, recent, archives, start_d, end_d):
     names = {}
     maps = {}
+    updates = list(UPDATES.get_update_dates(gid, country))
     sources = list(archives)
     if recent:
         sources.append(recent)
     for payload in sources:
         if not isinstance(payload, dict) or payload.get('ok') is not True or not isinstance(payload.get('series'), list):
             continue
+        if isinstance(payload.get('update_dates'), list):
+            updates.extend(payload['update_dates'])
         for s in payload['series']:
             if not isinstance(s, dict):
                 continue
@@ -1013,6 +1020,7 @@ def merge_hourly_payloads(gid, country, recent, archives, start_d, end_d):
     return {
         'ok': True, 'appid': appid_for(gid, country) or '', 'game_id': gid, 'country': country,
         'range': 'hourly', 'start': start_d.isoformat(), 'end': end_d.isoformat(),
+        'update_dates': _window_updates(updates, start_d.isoformat(), end_d.isoformat()),
         'fetched_at': fetched_at, 'step': 3600, 'series': series, 'source': 'history',
         'empty_reason': '' if series else '所选时段暂无历史小时排名数据',
     }
@@ -1326,6 +1334,7 @@ def _build_hourly_payload_from_map(gid_en, appid, country, order, by_ts, step):
     if ts_list:
         out['start'] = datetime.fromtimestamp(ts_list[0] / 1000.0, TZ8).strftime('%Y-%m-%d')
         out['end'] = datetime.fromtimestamp(ts_list[-1] / 1000.0, TZ8).strftime('%Y-%m-%d')
+        out['update_dates'] = _window_updates(UPDATES.get_update_dates(gid_en, country), out['start'], out['end'])
     return out
 
 
@@ -2194,9 +2203,9 @@ def _hourly_slice(data, window):
         raise ValueError('日期范围无效')
     lo = int(datetime.combine(first, datetime.min.time(), TZ8).timestamp()) * 1000
     hi = lo + ((last - first).days + 1) * 86400000
-    return dict(data, start=start, end=end, series=[
-        dict(s, points=[p for p in s['points'] if lo <= p[0] < hi]) for s in data['series']
-    ])
+    series = [dict(s, points=[p for p in s['points'] if lo <= p[0] < hi]) for s in data['series']]
+    return dict(data, start=start, end=end, series=series,
+                update_dates=_window_updates(data.get('update_dates'), start, end))
 
 
 @lru_cache(maxsize=4)

@@ -309,6 +309,17 @@ class TrendTests(Isolated):
         super().setUp()
         self.stack.enter_context(patch.object(serve, 'now_bj', return_value=NOW))
 
+    def test_hourly_update_dates_follow_beijing_window(self):
+        dates = ['2026-02-27', '2026-02-28', '2026-03-01', '2026-03-01', '2026-03-02']
+        by_ts = {bj_ms(2026, 2, 28, 23): {'36': 35}, bj_ms(2026, 3, 1, 0): {'36': 19}}
+        with patch.object(serve.UPDATES, 'get_update_dates', return_value=dates) as read:
+            payload = serve._build_hourly_payload_from_map(GAME, GAME, 'jp', [('36', '总榜')], by_ts, 3600)
+        read.assert_called_once_with(GAME, 'jp')
+        self.assertEqual(payload['update_dates'], ['2026-02-28', '2026-03-01'])
+        selected = serve._hourly_slice(payload, '2026-03-01~2026-03-01')
+        self.assertEqual(selected['update_dates'], ['2026-03-01'])
+        self.assertEqual(len(selected['series'][0]['points']), 1)
+
     def test_beijing_buckets_and_hourly_cache(self):
         midnight = NOW.replace(hour=0)
         response = ranks((midnight-timedelta(minutes=1), 9), (midnight, 8), (NOW, 4))
@@ -900,6 +911,7 @@ class ArchiveTests(Isolated):
                     'keys': {GAME + '_cn': {'months': ['2026-01'], 'min': '2026-01-31'}}}
         (hist / 'index.json').write_text(json.dumps(manifest), 'utf-8')
         recent = {'ok': True, 'game_id': GAME, 'country': 'cn', 'range': 'hourly',
+                  'update_dates': ['2026-02-28', '2026-03-01'],
                   'fetched_at': '2026-03-01 12:00:00', 'series': [
                       {'id': '7002', 'name': '游戏-冒险(畅销)', 'points': [[ts_feb, 1], [ts_mar, 1]]},
                       {'id': '36', 'name': '总榜', 'points': [[ts_feb, 7], [ts_mar, 6]]},
@@ -908,7 +920,9 @@ class ArchiveTests(Isolated):
         self.stack.enter_context(patch.multiple(
             serve, now_bj=lambda: NOW, appid_for=lambda gid, country: GAME,
             fetch_precomputed_trend=lambda gid, rng='week', country='cn', fresh=False: recent))
-        res = serve.resolve_hourly_range(GAME, 'cn', '2026-01-31', '2026-02-28')
+        with patch.object(serve.UPDATES, 'get_update_dates', return_value=['2026-01-31','2026-02-28']):
+            res = serve.resolve_hourly_range(GAME, 'cn', '2026-01-31', '2026-02-28')
+        self.assertEqual(res['update_dates'], ['2026-01-31', '2026-02-28'])
         self.assertTrue(res['ok'])
         self.assertEqual((res['start'], res['end'], res['source']), ('2026-01-31', '2026-02-28', 'history'))
         self.assertEqual(res['fetched_at'], '2026-03-01 12:00:00')

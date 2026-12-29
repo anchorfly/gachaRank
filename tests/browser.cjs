@@ -153,6 +153,11 @@ async function verifyUma(browser, width) {
   await page.route('**/*', route=>{
     const u = new URL(route.request().url());
     if (u.origin !== origin) return route.fulfill({status:204});
+    if (u.pathname === '/api/hourly' || u.pathname.endsWith('_hourly.json')){
+      const points = Array.from({length:48}, (_,i)=>[Date.UTC(2026,11,26,16+i),60-i]);
+      return route.fulfill({json:{ok:true,game_id:gid,country:'jp',range:'hourly',
+        update_dates:['2026-12-27'],series:[{id:'36',name:'总榜',points}]}});
+    }
     if (u.pathname.includes('/trends/') || u.pathname.startsWith('/api/trend')){
       const points = Array.from({length:7}, (_,i)=>[Date.UTC(2026,11,23+i,4),30-i]);
       return route.fulfill({json:{ok:true,game_id:gid,country:'jp',range:'week',
@@ -181,9 +186,88 @@ async function verifyUma(browser, width) {
   assert.equal(await page.locator('#chart .updname').textContent(),title);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
   if (process.env.QA_DIR) await page.screenshot({path:process.env.QA_DIR+'/'+width+'-uma-detail.png'});
+  if (!(await page.request.get(url).then(r=>r.text())).includes('const STATIC_SITE = true;')){
+    await page.click('#dRange [data-range="hourly"]');
+    await page.waitForSelector('.hourly-update');
+    assert.equal(await page.locator('.hourly-update').getAttribute('data-date'),'2026-12-28');
+    await checkIcons('#chart .updtag image');
+    assert.equal(await page.locator('#chart .updname').textContent(),title);
+  }
   assert.deepEqual(errors,[]);
   await page.close();
   console.log('Uma JP OK',width);
+}
+
+async function verifyHourlyUpdates(browser, width){
+  const page = await browser.newPage({viewport:{width,height:850}, timezoneId:'America/Los_Angeles'});
+  page.setDefaultTimeout(5000);
+  const gid = '1108397779', ds = '2026-12-29';
+  const start = Date.parse('2026-12-28T00:00:00+08:00');
+  const now = start + 48*3600000 + 17*60000;
+  await page.clock.setFixedTime(new Date(now));
+  const html = await (await page.request.get(url)).text();
+  const base = html.includes('const STATIC_SITE = true;') ? 'https://anchorfly.github.io/gachaRank/' : url;
+  const group = {games:[{id:gid,appid:gid,name:'命运-冠位指定',cols:['总榜','游戏'],rank:[21,6],update_date:ds}]};
+  group.games.push({id:'2',appid:'2',name:'测试对比',cols:['总榜','游戏'],rank:[22,7],update_date:'2026-12-20'});
+  const jp = {games:[{...group.games[0],update_date:'2026-12-28'}]};
+  const calls = [];
+  await page.route('**/*', route=>{
+    const u = new URL(route.request().url());
+    if (route.request().isNavigationRequest()) return route.fulfill({contentType:'text/html',body:html});
+    if (u.pathname === '/api/data' || u.pathname.endsWith('data.json')){
+      return route.fulfill({json:{ok:true,fetched_ts:now/1000,devices:{iphone:group},countries:{cn:group,jp}}});
+    }
+    if (u.pathname.includes('/trends/') || ['/api/trend','/api/hourly'].includes(u.pathname)){
+      const hourly = u.pathname.includes('hourly');
+      const range = hourly ? 'hourly' : 'week';
+      const id = u.searchParams.get('id') || u.pathname.split('/').pop().split('_')[0];
+      const country = u.searchParams.get('country') || u.pathname.split('_').at(-2);
+      calls.push(range);
+      const points = hourly ? Array.from({length:48},(_,i)=>[start+i*3600000,i<7 ? null : 192-i])
+        : [[start,173],[start+86400000,151],[start+172800000,21]];
+      return route.fulfill({json:{ok:true,game_id:id,country,range,
+        update_dates:hourly ? (id==='2' ? ['2026-12-28'] : undefined) : ['2026-12-27',ds,ds],
+        series:[{id:'36',name:'总榜',points}]}});
+    }
+    return route.fulfill({status:204});
+  });
+  await page.goto(base+'#/game/'+gid);
+  await page.waitForSelector('#chart .updlab');
+  await page.click('#dRange [data-range="hourly"]');
+  const mark = page.locator('#chart .hourly-update');
+  await mark.waitFor();
+  assert.equal(await mark.getAttribute('data-date'),ds);
+  assert.equal(await page.locator('#chart .updlab').textContent(),'更新');
+  assert.equal(await mark.locator('line').getAttribute('stroke-dasharray'),'4 4');
+  const x = Number(await mark.locator('line').getAttribute('x1'));
+  const hit = page.locator('#chHit');
+  const left = Number(await hit.getAttribute('x'));
+  assert.ok(Math.abs(x-left-Number(await hit.getAttribute('width'))*24/49)<0.1);
+  assert.equal(Number(await mark.locator('circle').getAttribute('cx')),x);
+  assert.equal(await page.locator('#chart .ptlab').first().textContent(),'21');
+  await page.click('#themeToggle');
+  assert.equal(await mark.count(),1);
+  if (process.env.QA_DIR) await page.locator('#chart').screenshot({path:process.env.QA_DIR+'/'+width+'-hourly-update.png'});
+  await page.click('#dRange [data-range="week"]');
+  await page.waitForSelector('#chart .updlab');
+  assert.equal(await mark.count(),0);
+  assert.deepEqual(calls,['week','hourly']);
+  await page.click('#dRange [data-range="hourly"]');
+  await page.click('#cmpBtn');
+  await page.click('.cmp-opt[data-cmp-id="2"]');
+  // 没有零点排名时只剩一条竖线，SVG 的几何宽度为零。
+  await page.waitForSelector('.hourly-update[data-date="2026-12-28"] line',{state:'attached'});
+  assert.equal(await mark.count(),2);
+  assert.equal(await mark.locator('circle').count(),1);
+  await page.click('.cmp-remove');
+  await page.click('#dCountry [data-country="all"]');
+  await page.waitForSelector('.hourly-update[data-date="2026-12-28"] line',{state:'attached'});
+  assert.equal(await mark.count(),2);
+  await page.click('#dCountry [data-country="jp"]');
+  await page.waitForFunction(()=>document.querySelectorAll('.hourly-update').length===1);
+  assert.equal(await mark.getAttribute('data-date'),'2026-12-28');
+  await page.close();
+  console.log('FGO hourly date marker OK',width);
 }
 
 async function verifyPolling(browser){
@@ -283,6 +367,7 @@ async function verifyPages(browser) {
   ];
   const browser = await chromium.launch({executablePath:paths.find(p=>p && existsSync(p))});
   try {
+    for (const width of [1280,390,320]) await verifyHourlyUpdates(browser,width);
     await verifyPolling(browser);
     for (const width of [1280,390,320]) await verifyUma(browser,width);
     for (const width of [1280,390,320]) await verify(browser,width);
