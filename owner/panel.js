@@ -48,11 +48,11 @@ function plot(){
     svg.append(n);return n;
   }
   function axis(x,y,t,anchor='middle'){
-    add('text',{x,y,fill:'#607887','font-size':10,'text-anchor':anchor},t);
+    add('text',{x,y,fill:'var(--muted)','font-size':10,'text-anchor':anchor},t);
   }
   for(let i=0;i<=4;i++){
     const y=14+height*(1-i/4);
-    add('line',{x1:left,x2:w,y1:y,y2:y,stroke:'#e4edef'});
+    add('line',{x1:left,x2:w,y1:y,y2:y,stroke:'var(--grid)'});
     axis(left-7,y+3,unit(top*i/4),'end');
   }
   function describe(i){
@@ -61,7 +61,7 @@ function plot(){
   }
   rows.forEach(([time,row],i)=>{
     const n=row?.[metric]||0,x=left+step*i,bh=n?Math.max(3,height*n/top):0;
-    if(row)add('rect',{x:x+step*.14,y:14+height-bh,width:step*.72,height:bh,rx:Math.min(4,step/3),fill:i===rows.length-1?'#037463':'#37b39d'});
+    if(row)add('rect',{x:x+step*.14,y:14+height-bh,width:step*.72,height:bh,rx:Math.min(4,step/3),fill:i===rows.length-1?'var(--current)':'var(--bars)'});
     if(i%Math.ceil(rows.length/(w>430?6:4))===0)axis(x+step/2,h-8,mode==='hours'?time.slice(-2)+'时':time.slice(5));
     const hit=add('rect',{x,y:0,width:step,height:h,fill:'transparent'});
     hit.onpointerenter=hit.onclick=()=>describe(i);

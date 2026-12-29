@@ -359,6 +359,8 @@ def handle(handler, path, auth, stats):
             return send(200, asset('panel.html' if logged else 'login.html'), 'text/html')
         if path == '/admin/style.css':
             return send(200, asset('style.css'), 'text/css')
+        if path == '/admin/theme.js':
+            return send(200, asset('theme.js'), 'text/javascript')
         if path == '/admin/login.js':
             return send(200, asset('login.js'), 'text/javascript')
         if not logged:
