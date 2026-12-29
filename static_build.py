@@ -7,6 +7,7 @@
 仅更新页面时不会请求网络或改写榜单和趋势快照。
 """
 import argparse
+from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,29 @@ def _copy_if_changed(src, dst):
     return shutil.copy2(src, dst)
 
 
+def check_timelines(timelines, icon_dir, today):
+    # 对应前端按日期查找的有序数组。多角色同池共享日期，后面可列出多张图。
+    for gid, raw in timelines.items():
+        regions = raw if isinstance(raw, dict) else {'all':raw}
+        for region, entries in regions.items():
+            prev = date.min
+            for ds, name, *icons in entries:
+                current = date.fromisoformat(ds)
+                if current <= prev or not name or not icons:
+                    raise ValueError(f'卡池日期重复、乱序或缺少信息 {gid}/{region} {ds}')
+                prev = current
+                for icon in icons:
+                    if not icon or Path(icon).name != icon or not (icon_dir / icon).is_file():
+                        raise ValueError(f'缺少卡池图标 {gid}/{region} {ds} {icon}')
+    uma = timelines.get('1544031895')
+    if uma:
+        if uma['jp'] != uma['default']:
+            raise ValueError('赛马娘日服与默认卡池记录不一致')
+        latest = max((row[0] for row in uma['jp'] if row[0] <= today.isoformat()), default='')
+        if not latest or today - date.fromisoformat(latest) >= timedelta(days=14):
+            print(f'::warning file=up_timeline.json::赛马娘日服卡池已两周未更新，请核对官方公告。最近记录 {latest}')
+
+
 def write_frontend(out_dir, stage=None):
     out_dir = Path(out_dir)
     if out_dir.resolve() == Path(BASE).resolve():
@@ -41,6 +65,8 @@ def write_frontend(out_dir, stage=None):
         hourly.update(p.name for p in (stage / 'trends').glob('*_hourly.json'))
     html = render_index(static=True, hourly_files=hourly)
     up_src = Path(BASE) / 'up'
+    check_timelines(json.loads((Path(BASE) / 'up_timeline.json').read_bytes()), up_src,
+                    datetime.now(timezone(timedelta(hours=8))).date())
     if up_src.is_dir():
         shutil.copytree(up_src, out_dir / 'up', dirs_exist_ok=True, copy_function=_copy_if_changed)
     atomic_write_bytes(out_dir / 'index.html', html.encode('utf-8'))

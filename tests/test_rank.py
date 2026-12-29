@@ -165,6 +165,28 @@ class DataTests(Isolated):
         self.assertEqual(updates.parse_update_date(post), date(2026, 1, 1))
         self.assertIsNone(updates.parse_update_date(dict(post, ct='bad')))
 
+    def test_uma_jp_new_year_banner(self):
+        # https://umamusume.jp/steam-news/detail?id=3628
+        gid = '1544031895'
+        timelines = json.loads((rank_io.BASE / 'up_timeline.json').read_bytes())
+        static_build.check_timelines(timelines,rank_io.BASE / 'up',date(2026,12,29))
+        entry = next(row for row in timelines[gid]['jp'] if row[0]=='2026-12-28')
+        self.assertEqual(entry[1:], ['维尔西纳 / 胜利变奏','uma_109002.png','uma_111702.png'])
+        with patch.object(updates,'_UP_TIMELINES',timelines):
+            for when, expected in [(27,'2026-11-30'), (28,'2026-12-28')]:
+                with patch.object(updates,'now_bj',return_value=datetime(2026,12,when,14)):
+                    self.assertEqual(updates.get_update(gid,'jp')['latest'],expected)
+                    self.assertEqual(updates.get_update(gid,'cn')['latest'],'2026-12-23')
+
+    def test_timeline_validation(self):
+        row = ['2026-12-28','A / B','a.png','b.png']
+        (self.temp/'a.png').touch()
+        with self.assertRaisesRegex(ValueError, 'b.png'):
+            static_build.check_timelines({'1':[row]},self.temp,NOW.date())
+        (self.temp/'b.png').touch()
+        with self.assertRaisesRegex(ValueError, '日期'):
+            static_build.check_timelines({'1':[row,row]},self.temp,NOW.date())
+
     def test_timeline_does_not_mark_future_as_latest(self):
         with patch.object(updates, '_UP_TIMELINES', {GAME: [['2099-01-01', '角色']]}):
             self.assertEqual(updates.get_update(GAME)['latest'], '')

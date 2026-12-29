@@ -132,6 +132,51 @@ async function verify(browser, width) {
   await page.close();
 }
 
+async function verifyUma(browser, width) {
+  const page = await browser.newPage({viewport:{width,height:850}});
+  page.setDefaultTimeout(5000);
+  await page.clock.setFixedTime(new Date('2026-12-29T04:00:00Z'));
+  const gid = '1544031895';
+  const title = '维尔西纳 / 胜利变奏';
+  const icons = ['uma_109002.png', 'uma_111702.png'];
+  const errors = [];
+  page.on('pageerror', error=>errors.push(error.message));
+  await page.route('**/*', route=>{
+    const u = new URL(route.request().url());
+    if (u.origin !== origin) return route.fulfill({status:204});
+    if (u.pathname.includes('/trends/') || u.pathname.startsWith('/api/trend')){
+      const points = Array.from({length:7}, (_,i)=>[Date.UTC(2026,11,23+i,4),30-i]);
+      return route.fulfill({json:{ok:true,game_id:gid,country:'jp',range:'week',
+        sdate:'2026-12-23',edate:'2026-12-29',series:[{id:'36',name:'总榜',points}]}});
+    }
+    return route.continue();
+  });
+  await page.goto(url);
+  await page.click('#countrySeg [data-country="jp"]');
+  const row = page.locator('.row[data-id="'+gid+'"]');
+  await row.scrollIntoViewIfNeeded();
+  assert.equal(await row.locator('.cup-nm').textContent(),title);
+  assert.equal(await row.locator('.u-date').textContent(),'2026-12-28');
+  const checkIcons = async selector=>{
+    const loaded = page.locator(selector);
+    await loaded.first().waitFor();
+    assert.deepEqual(await loaded.evaluateAll(xs=>xs.map(x=>x.dataset.ic)),icons);
+  };
+  await checkIcons('.row[data-id="'+gid+'"] .cup-ic');
+  await row.locator('.cup-ic').evaluateAll(imgs=>Promise.all(imgs.map(img=>img.decode())));
+  if (process.env.QA_DIR) await row.screenshot({path:process.env.QA_DIR+'/'+width+'-uma-row.png'});
+  await row.locator('a.gname').click();
+  await page.click('#dRange [data-range="week"]');
+  await checkIcons('.stat.up .up-ic');
+  await checkIcons('#chart .updtag image');
+  assert.equal(await page.locator('#chart .updname').textContent(),title);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+  if (process.env.QA_DIR) await page.screenshot({path:process.env.QA_DIR+'/'+width+'-uma-detail.png'});
+  assert.deepEqual(errors,[]);
+  await page.close();
+  console.log('Uma JP OK',width);
+}
+
 // 用本地生成的页面模拟 Pages 域名，拦截全部请求，不访问线上服务。
 async function verifyPages(browser) {
   const page = await browser.newPage();
@@ -174,6 +219,7 @@ async function verifyPages(browser) {
   ];
   const browser = await chromium.launch({executablePath:paths.find(p=>p && existsSync(p))});
   try {
+    for (const width of [1280,390,320]) await verifyUma(browser,width);
     for (const width of [1280,390,320]) await verify(browser,width);
     await verifyPages(browser);
   } finally { await browser.close(); }
