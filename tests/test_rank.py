@@ -583,12 +583,70 @@ class IncrementTests(Isolated):
         new = rank_list.apply_rank_maps(old, maps, now_ts=100)
         self.assertEqual(new['countries']['cn']['games'][1]['rank'], [1,1])
         self.assertEqual(rank_list.pairs_from_maps(maps), rank_list.pairs_from_data(new))
-        self.assertEqual(serve._rank_state_by_country_id(new)['cn','37'], ('37',1,None))
+        self.assertEqual(serve._rank_state_by_country_id(new)['cn','37'], ('37',{'36':1,'5000':1}))
         self.pages['cn','36',1]['rankInfo'][0]['rank_b']['genre'] = '游戏'
         changed, _ = rank_list.fetch_rank_maps()
         updated = rank_list.apply_rank_maps(new, changed, now_ts=120)
         self.assertEqual(updated['countries']['cn']['games'][1]['rank'], [None,1])
         self.assertNotEqual(rank_list.data_rank_sig(new), rank_list.data_rank_sig(updated))
+
+    def test_app_increment_reuses_total_and_both_categories_across_hours(self):
+        app = {'id':'37', 'kind':'app', 'name':'应用样例'}
+        serve.GAMES.append(app)
+        item = self.pages['cn','36',1]['rankInfo'][0]
+        item.update(genre_sub_id='6002', rank_c={'genre':'工具', 'ranking':1})
+        before = NOW - timedelta(hours=1)
+        old = snapshot(before.timestamp())
+        old['countries']['cn']['games'].append(dict(app, appid='37',
+            cols=['应用','工具','总榜'], rank=[3,2,4]))
+        key = 'trends/37_cn_hourly.json'
+        raw = dict(ok=True, game_id='37', country='cn', range='hourly',
+                   series=[{'id':sid, 'points':[[int(before.timestamp()*1000), rank]]}
+                           for sid, rank in [('36',4), ('5000',3), ('6002',2)]])
+        serve._apply_live_bundle(bundle(old, [(key, raw)]))
+        maps, err = rank_list.fetch_rank_maps()
+        self.assertFalse(err)
+        new = rank_list.apply_rank_maps(old, maps, now_ts=NOW.timestamp())
+        self.assertEqual(new['countries']['cn']['games'][1]['rank'], [1,1,1])
+        serve._apply_live_rank_data(new)
+        self.assertEqual({s['id']: s['points'][-1] for s in json.loads(serve.LIVE_FILES[key])['series']},
+                         {k:[int(NOW.timestamp()*1000),1] for k in ('36','5000','6002')})
+        serve._repair_hourly(NOW + timedelta(minutes=7), {})
+        serve.sign.assert_not_called()
+        self.assertEqual(serve.LIVE_META['hourly_requested'], 0)
+        # 下次整榜没有细分类时，不能复制上轮的名次；只为真实缺口发一次补抓。
+        del item['rank_c']
+        later = NOW + timedelta(hours=1)
+        maps, _ = rank_list.fetch_rank_maps()
+        missing = rank_list.apply_rank_maps(new, maps, now_ts=later.timestamp())
+        self.assertNotIn('app_genre', missing['countries']['cn']['games'][1])
+        self.assertEqual(missing['countries']['cn']['games'][1]['rank'], [1,None,1])
+        serve._apply_live_rank_data(missing)
+        fresh = dict(raw, fetched_at='2026-03-01 13:07:00', end='2026-03-01',
+                     series=[{'id':'6002','points':[[int(later.timestamp()*1000),2]]}])
+        with patch.object(serve,'sign',return_value=['url']), patch.object(
+                serve,'fetch_hourly_window_payload',return_value=fresh) as fetch:
+            serve._repair_hourly(later + timedelta(minutes=7), {})
+            serve._repair_hourly(later + timedelta(minutes=12), {})
+            fetch.assert_called_once()
+        self.assertEqual(json.loads(serve.LIVE_FILES[key])['series'][2]['points'][-1][1], 2)
+
+    def test_app_bad_genre_and_missing_total_do_not_fabricate_ranks(self):
+        app = dict(id='37', appid='37', kind='app', cols=['应用','工具','总榜'], rank=[1,1,1])
+        old = snapshot()
+        old['countries']['cn']['games'].append(app)
+        item = self.pages['cn','36',1]['rankInfo'][0]
+        for sid, name, val in [('6014','工具',1),('6002','音乐',1),('6002','工具',2),
+                               (None,'工具',1),('36','工具',1)]:
+            item.update(genre_sub_id=sid, rank_c={'genre':name, 'ranking':val})
+            maps, _ = rank_list.fetch_rank_maps()
+            updated = rank_list.apply_rank_maps(old, maps)
+            self.assertEqual(rank_list.trend_ranks(updated['countries']['cn']['games'][1]),
+                             {'36':1,'5000':1})
+        item['app_id'] = '99999'
+        maps, _ = rank_list.fetch_rank_maps()
+        updated = rank_list.apply_rank_maps(old, maps)
+        self.assertEqual(rank_list.trend_ranks(updated['countries']['cn']['games'][1]), {'36':None})
 
     def test_increment_uses_observation_time_and_configured_host(self):
         maps, _ = rank_list.fetch_rank_maps()
@@ -792,8 +850,8 @@ class IncrementTests(Isolated):
 
     def test_internal_hourly_gap(self):
         obj = {'series':[{'id':'36','points':[[3600000,1],[10800000,4]]}]}
-        self.assertEqual(serve._missing_hours(obj,(4,None),3),{2})
-        self.assertEqual(serve._missing_hours({'series':[]},(None,None),3),set())
+        self.assertEqual(serve._missing_hours(obj,{'36':4,'6014':None},3),{2})
+        self.assertEqual(serve._missing_hours({'series':[]},{'36':None,'6014':None},3),set())
 
     def test_gap_survives_increment_until_rebuild(self):
         stamp = NOW.timestamp()

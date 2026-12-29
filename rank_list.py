@@ -42,6 +42,11 @@ def _rank_value(v):
     return None
 
 
+def _app_genre_id(value):
+    sid = _rank_value(value)
+    return str(sid) if sid and 6000 <= sid < 7000 and sid != 6014 else None
+
+
 def _page_params(country, genre, page, date_s):
     return {
         'brand': 'grossing',
@@ -81,7 +86,7 @@ def fetch_rank_maps(date_s=None, countries=None, workers=8):
     date_s = date_s or serve.now_bj().strftime(RANK_DATE_FORMAT)
     workers = max(1, min(int(workers or 8), 12))
 
-    maps = {c: {'total': {}, 'game': {}, 'app': {}} for c in countries}
+    maps = {c: {'total': {}, 'game': {}, 'app': {}, 'app_genre': {}} for c in countries}
     # 首轮先检查授权与限流。整榜必须覆盖 1..200，部分返回不能当作掉榜。
     for pages in ((1,), range(2, MAX_PAGES + 1)):
         keys = [(c, g, p) for c in countries for g, _ in GENRES for p in pages]
@@ -115,6 +120,12 @@ def fetch_rank_maps(date_s=None, countries=None, workers=8):
                     value = _rank_value(secondary)
                     if value and value <= expected:
                         maps[country]['app'][aid] = value
+                        detail = item.get('rank_c')
+                        sid = _app_genre_id(item.get('genre_sub_id'))
+                        label = detail.get('genre') if isinstance(detail, dict) else None
+                        rank = _rank_value(detail)
+                        if sid and isinstance(label, str) and label and rank and rank <= value:
+                            maps[country]['app_genre'][aid] = (sid, label, rank)
     return maps, ''
 
 
@@ -134,6 +145,24 @@ def pairs_from_maps(maps):
     return pairs
 
 
+def trend_ranks(g):
+    """只返回本次观测到的榜单。应用未进入总榜时无法推断其应用榜排名。"""
+    is_app = g.get('kind') == 'app'
+    ranks = {'36': None} if is_app else {'36': None, '6014': None}
+    genre = g.get('app_genre') if is_app else None
+    sid = _app_genre_id(genre.get('id')) if isinstance(genre, dict) else None
+    for col, val in zip(g.get('cols') or [], g.get('rank') or []):
+        if isinstance(col, str) and col.startswith('总榜'):
+            ranks['36'] = val
+        elif col == '游戏' and not is_app:
+            ranks['6014'] = val
+        elif col == '应用' and is_app and val is not None:
+            ranks['5000'] = val
+        elif sid and col == genre.get('name') and val is not None:
+            ranks[sid] = val
+    return ranks
+
+
 def pairs_from_data(data):
     pairs = {}
     cs = (data or {}).get('countries')
@@ -146,17 +175,9 @@ def pairs_from_data(data):
             rid = str(g.get('appid') or '')
             if not rid:
                 continue
-            cols = g.get('cols') or []
-            vals = g.get('rank') or []
-            category = '应用' if g.get('kind') == 'app' else '游戏'
-            total, secondary = None, None
-            for i, col in enumerate(cols):
-                val = vals[i] if i < len(vals) else None
-                if col == category:
-                    secondary = val
-                elif isinstance(col, str) and col.startswith('总榜'):
-                    total = val
-            pairs[(str(country), rid)] = (total, secondary)
+            ranks = trend_ranks(g)
+            category = '5000' if g.get('kind') == 'app' else '6014'
+            pairs[(str(country), rid)] = (ranks['36'], ranks.get(category))
     return pairs
 
 
@@ -203,6 +224,9 @@ def apply_rank_maps(data, maps, now_ts=None, now_str=None):
             vals = vals[:len(cols)]
         has_category_col = False
         has_total_col = False
+        # 仅用当轮整榜明确返回且与快照列匹配的细分类补点，避免沿用旧名次。
+        g.pop('app_genre', None)
+        genre = (cm.get('app_genre') or {}).get(rid) if kind == 'app' else None
         for i, col in enumerate(cols):
             if col == category:
                 vals[i] = secondary
@@ -210,6 +234,11 @@ def apply_rank_maps(data, maps, now_ts=None, now_str=None):
             elif isinstance(col, str) and col.startswith('总榜'):
                 vals[i] = total
                 has_total_col = True
+            elif genre and col == genre[1]:
+                vals[i] = genre[2]
+                g['app_genre'] = {'id': genre[0], 'name': col}
+            elif kind == 'app':
+                vals[i] = None
         if not has_category_col and secondary is not None:
             cols.append(category)
             vals.append(secondary)

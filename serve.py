@@ -30,7 +30,7 @@ import requests
 from requests.adapters import HTTPAdapter
 import updates_source as UPDATES
 import owner_stats
-from rank_list import data_rank_sig
+from rank_list import data_rank_sig, trend_ranks
 from rank_io import (expected_trends, ARCHIVE_NAME, MAX_UPLOAD, STATIC_DIR, TREND_NAME, atomic_write_bytes, atomic_write_json, has_ranks,
                      is_timestamp, json_bytes, load_cookie, render_index)
 
@@ -593,18 +593,10 @@ def _rank_state_by_country_id(data):
             gid = str(g.get('id') or '')
             if not gid:
                 continue
-            cols, vals = g.get('cols') or [], g.get('rank') or []
-            total, game = None, None
-            for i, col in enumerate(cols):
-                val = vals[i] if i < len(vals) else None
-                if col == '游戏':
-                    game = val
-                elif isinstance(col, str) and col.startswith('总榜'):
-                    total = val
             rid = str(g.get('appid') or '')
             if not rid:
                 continue
-            state[(str(country), gid)] = (rid, total, game)
+            state[(str(country), gid)] = (rid, trend_ranks(g))
     return state
 
 
@@ -633,10 +625,10 @@ def _patch_trend(obj, rng, values, dt):
     floor_ms = int(floor.timestamp() * 1000)
     series = {str(s.get('id')): s for s in obj['series']}
     touched = False
-    for sid, name in (('36', '总榜'), ('6014', '游戏(总榜)')):
-        val = values[sid]
+    for sid, val in values.items():
         if sid not in series:
-            if val is None:
+            name = {'36': '总榜', '6014': '游戏(总榜)', '5000': '应用(总榜)'}.get(sid)
+            if val is None or not name:
                 continue
             series[sid] = {'id': sid, 'name': name, 'points': []}
             obj['series'].append(series[sid])
@@ -679,7 +671,7 @@ def _update_live_trends(dt, state, changed_keys):
         pair = state.get((country, gid))
         if not pair:
             continue
-        rid, total, game = pair
+        rid, values = pair
         for rng in (*TREND_RANGES, 'hourly'):
             name = '%s_%s_%s.json' % (gid, country, rng)
             key = 'trends/' + name
@@ -689,7 +681,7 @@ def _update_live_trends(dt, state, changed_keys):
             obj = json.loads(buf)
             if obj.get('appid') and str(obj['appid']) != rid:
                 continue
-            if _patch_trend(obj, rng, {'36': total, '6014': game}, dt) and _valid_trend(obj, name):
+            if _patch_trend(obj, rng, values, dt) and _valid_trend(obj, name):
                 updates[key] = json_bytes(obj)
     return updates
 
@@ -1403,8 +1395,8 @@ def _missing_hours(obj, ranks, hour):
     # 只检查有在榜记录的区间。暂未上榜的游戏不要求每小时都有名次。
     missing = set()
     series = {str(s['id']): s['points'] for s in obj['series'] if s.get('id')}
-    tracked = dict(zip(('36', '6014'), ranks))
-    # 增量整榜不含细分类。近期有排名的分类与主榜共用一次 rankMore 请求。
+    tracked = dict(ranks)
+    # 对整榜未覆盖的分类，近期有排名时与主榜共用一次 rankMore 请求。
     for sid, points in series.items():
         if sid not in tracked:
             active = any(v is not None and hour - 2 <= t // 3600000 <= hour
@@ -1480,11 +1472,11 @@ def _repair_hourly(now, retries):
     hour = int((now.timestamp() - 300) // 3600)
     jobs = {}
     state = _rank_state_by_country_id(json.loads(files['data.json']))
-    for (country, gid), (appid, total, game) in state.items():
+    for (country, gid), (appid, ranks) in state.items():
         key = 'trends/%s_%s_hourly.json' % (gid, country)
         if key not in files or str(appid_for(gid, country)) != appid:
             continue
-        missing = _missing_hours(json.loads(files[key]), (total, game), hour)
+        missing = _missing_hours(json.loads(files[key]), ranks, hour)
         if missing:
             jobs[key] = (gid, country, missing)
     # 仅记住七麦成功返回后仍无名次的历史小时。新时段照常检查，
@@ -1521,7 +1513,7 @@ def _repair_hourly(now, retries):
                             retry.record(missing, hour, ts, failed=True)
                             continue
                         updates[key] = json_bytes(obj)
-                    remaining = _missing_hours(obj, state[country, gid][1:], hour)
+                    remaining = _missing_hours(obj, state[country, gid][1], hour)
                     retry.record(remaining, hour, ts)
                 if limited:
                     break
