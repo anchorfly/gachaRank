@@ -45,7 +45,19 @@ Render 在后台每 3 小时核对一次卡池，失败的分服保留原记录�
 
 以上四款沿用各地区和云游戏共用的时间线（`/all`），按北京时间判断，海外服可能存在时差。只标注首发角色，纯复刻期间可能没有当期 UP。仅写“版本更新后”或写维护开始时间的首期按当天 11 时起检查，实际开服可能提前或推迟。已结束的池保留在趋势图中。每轮各读取两张公开表，发现新角色才单独下载头像。
 
-查看 `/live/status` 的 `pickups`。每个游戏和分服的 `checked` 为上次成功核对的 Unix 秒数，0 表示尚未成功。`latest` 为最近开池日，可能早于核对日期。数据源晚发或停止更新时，榜单也会滞后。其他游戏仍使用已有记录或版本公告。
+已有 UP 记录的 19 款游戏共维护 30 条时间线。国服与国际服分开记录时使用各自的开池日，`default` 是未单列地区共同使用的国际服日程。赛马娘的默认日程跟随日服。新增范围如下。
+
+| 游戏 | 公开来源和收录规则 |
+| --- | --- |
+| 明日方舟 国际服、少女前线2：追放和重返未来：1999 国服及国际服、蓝色星原：旅谣、白银之城 | [Banner History](https://bannerhistory.app/zh) 的新角色池。明日方舟仅取新活动池 |
+| 明日方舟：终末地 | [卡池历史](https://bannerhistory.app/zh/endfield-pickup-history) 的首发和复刻角色池，缺少截止时间时按日期和角色核对 [Endfield Tools](https://endfieldtools.dev/banners/) |
+| 异环 | [国服日程](https://gachage.win/zh/nte/banners/) 和[国际服卡池](https://bannerhistory.app/zh/nte-pickup-history)，国服仅提供日期时按北京时间 11 时起、6 时止 |
+| 胜利女神：妮姬 | [国服公告](https://nikke.qq.com/news-list.html) 的新 SSR 特殊或限时招募及[国际服首发](https://bannerhistory.app/zh/nikke-pickup-history)，同期开启的多个池分别到期 |
+| 蔚蓝档案 国服、国际服 | [国服公告](https://bluearchive-cn.com/) 的全新三星招募，仅注明维护结束后时按 14 时起。[Schale DB](https://schaledb.com/) 提供头像和国际服当期招募 |
+| 闪耀！优俊少女 国服、战双帕弥什、碧蓝航线 | BWIKI 的[简中已实装角色池](https://wiki.biligame.com/umamusume/简中卡池)、[战双当期角色计时器](https://wiki.biligame.com/zspms/首页)和[港区改建公告](https://wiki.biligame.com/blhx/首页)中明确列出建造概率的海上传奇舰船 |
+| 崩坏3 国服、国际服 | [国服](https://www.bh3.com/)新 S 级角色或协同者及补给公告，按版本关联[国际服](https://honkaiimpact3.hoyoverse.com/)更新公告，图片取自公告缩略图。未找到截止时间时标“最近UP”，不标为当期 |
+
+查看 `/live/status` 的 `pickups`。每个游戏和分服的 `checked` 为上次成功核对的 Unix 秒数，0 表示尚未成功。`latest` 为最近开池日，可能早于核对日期。数据源晚发、停止更新或缺少匹配头像时，榜单也会滞后。只提供当前活动的来源无法补回中断期间已结束的整期。没有 UP 时间线的其他游戏仍使用版本公告。
 
 新增来源时在 `pickup_sources.py` 注册游戏和分服并解析真实开池日、角色、头像和到期时间，在 `up_timeline.json` 与 `pickup_seed.json` 中保留经核对的基线，添加离线回归测试。云端仅追加基线最后日期之后的记录。新增头像须核对来源域名。
 

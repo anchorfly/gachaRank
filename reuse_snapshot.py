@@ -20,7 +20,7 @@ def presentation_only(before):
     if diff.returncode:
         return False
     return all(p in ('README.md','index.html','up_timeline.json','owner_stats.py',
-                     'pickups.py','pickup_sources.py','pickup_seed.json','reuse_snapshot.py')
+                     'pickups.py','pickup_sources.py','cloud_banners.py','pickup_seed.json','reuse_snapshot.py')
                or p.startswith(('owner/','up/','tests/'))
                for p in diff.stdout.decode().split('\0') if p)
 

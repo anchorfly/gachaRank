@@ -3,9 +3,11 @@ from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 import json
 import re
+import time
 from urllib.parse import urlsplit
 
 import requests
+import cloud_banners
 from bs4 import BeautifulSoup
 from urllib3.util.retry import Retry
 
@@ -30,18 +32,31 @@ DREAMS_URL = 'https://spica.wiki/holodori/gachas'
 TORA = 'https://gametora.com'
 REGIONS = {'jp':'', 'kr':'ko/', 'us':'en/'}
 SOURCES = {JONG: JONG_URL, DREAMS: DREAMS_URL, ARK:'https://prts.wiki/w/卡池一览',
+           **cloud_banners.SOURCES,
            **{key: BWIKI+game+'/卡池计时器' for key,(game,_) in HOYO.items()},
            WUWA: TRACKER+'/zh-CN/timeline',
            BLUE:'https://schaledb.com/data/config.json',
            **{UMA+'/'+r: TORA+'/umamusume/gacha' for r in REGIONS}}
 
 
-def download(url, limit=5_000_000):
+_next_wiki_request = 0
+
+
+def download(url, limit=5_000_000, *, form=None):
+    # One serial polling worker per process. Pace BWIKI even across games.
+    global _next_wiki_request
+    if url.startswith(BWIKI):
+        time.sleep(max(0, _next_wiki_request-time.monotonic()))
+        _next_wiki_request = time.monotonic()+3
     with requests.Session() as s:
         retry = Retry(total=2, backoff_factor=1, status_forcelist=(502,503,504),
                       respect_retry_after_header=False)
         s.mount('https://', requests.adapters.HTTPAdapter(max_retries=retry))
-        with s.get(url, stream=True, allow_redirects=False, timeout=(5,15)) as response:
+        if form is not None:
+            if url!=cloud_banners.SOURCES[cloud_banners.NIK+'/cn']:
+                raise ValueError('unexpected news endpoint')
+            s.headers['Referer']='https://nikke.qq.com/news-list.html'
+        with s.request('GET' if form is None else 'POST',url,data=form,stream=True,allow_redirects=False,timeout=(5,15)) as response:
             if response.status_code != 200:
                 raise ValueError(f'{urlsplit(url).hostname} returned {response.status_code}')
             data = bytearray()
@@ -142,12 +157,12 @@ def arknights(html, now):
             yield start.date().isoformat(),icon.find_parent('a')['title'],icon['src'],int(end.timestamp())+60
 
 
-def blue_archive(config, students, now):
-    jp = next(r for r in config['Regions'] if r['Name']=='Jp')
-    for banner in jp['CurrentGacha']:
+def blue_archive(config, students, now, region='Jp'):
+    spec = next(r for r in config['Regions'] if r['Name']==region)
+    for banner in spec['CurrentGacha']:
         if banner['start']>now.timestamp():
             continue
-        day = datetime.fromtimestamp(banner['start'],JST).date().isoformat()
+        day = datetime.fromtimestamp(banner['start'],JST if region=='Jp' else BEIJING).date().isoformat()
         for cid in banner['characters']:
             student = students()[str(cid)]
             if student['Id']!=cid or not student['IsReleased'][0]:
@@ -294,6 +309,8 @@ def reader(now, timelines):
     def data(url):
         return json.loads(download(url))
 
+    additional = cloud_banners.reader(now,download,blue_archive,data)
+
     def game_file(key):
         version = data(TORA+'/data/manifests/umamusume.json')[key]
         if not re.fullmatch('[0-9a-f]{8,64}',version):
@@ -301,6 +318,8 @@ def reader(now, timelines):
         return data(f'{TORA}/data/umamusume/{key}.{version}.json')
 
     def read(key):
+        if key in cloud_banners.SOURCES:
+            return additional(key)
         if key == ZZZ:
             try:
                 rows = list(zenless(download(ZZZ_HISTORY).decode(),download(ZZZ_ICONS).decode(),now))

@@ -15,7 +15,9 @@ async function verifySharedPickups(browser,width){
   await page.clock.setFixedTime(new Date('2026-12-30T04:00:00Z'));
   await page.goto(url);
   for (const [id,title] of [['1467190251','安娜丝塔夏 / 达妮卡'],['1569029742','安娜丝塔夏 / 达妮卡'],
-          ['1523037824','艾莲 / 耀嘉音'],['1606359076','挽昼 / 知更鸟'],['6450693428','安娜']]){
+          ['1523037824','艾莲 / 耀嘉音'],['1606359076','挽昼 / 知更鸟'],['6450693428','安娜'],
+          ['6467825646','梅登：冰玫瑰 / 吉萝婷：寒冬杀手 / 白雪公主：重型武装'],
+          ['6447541184','玲纱（魔法） / 铃美（魔法）'],['1544031895','鸣声雷动 / 生野狄杜斯']]){
     assert.equal(await row(id).locator('.cup-nm').textContent(),title);
     await row(id).scrollIntoViewIfNeeded();
     const imgs = row(id).locator('.cup-ic');
@@ -29,6 +31,15 @@ async function verifySharedPickups(browser,width){
   await row('1467190251').waitFor();
   for (const id of ['1467190251','1569029742']) assert.equal(await row(id).locator('.cup').count(),0);
   assert.equal(await row('6450693428').locator('.cup-nm').textContent(),'安娜');
+  await page.clock.setFixedTime(new Date('2027-01-05T20:00:00Z'));
+  await page.reload();
+  assert.equal(await row('6467825646').locator('.cup-nm').textContent(),'吉萝婷：寒冬杀手 / 白雪公主：重型武装');
+  await page.clock.setFixedTime(new Date('2026-12-30T04:00:00Z'));
+  await page.reload();
+  await page.click('#countrySeg [data-country="us"]');
+  assert.equal(await row('1454663939').locator('.cup-nm').textContent(),'谬因');
+  assert.equal(await row('1143402987').locator('.recent-up .cup-nm').textContent(),'薇塔');
+  await page.click('#countrySeg [data-country="cn"]');
   const ark = row('1454663939');
   await page.clock.setFixedTime(new Date('2026-12-15T19:59:59Z'));
   await page.reload();

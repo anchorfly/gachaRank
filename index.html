@@ -131,6 +131,7 @@
   .gmeta{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
   .c-up{display:flex;align-items:center;min-width:0}
   .cup{display:flex;align-items:center;gap:10px;min-width:0;max-width:100%;line-height:1}
+  .cup.recent-up::before{content:"最近UP";font-size:10px;flex:none}
   .cup-ic{width:40px;height:40px;border-radius:11px;object-fit:cover;flex:none;background:#fff;box-shadow:0 0 0 1px rgba(20,24,31,.08)}
   .cup-nm{font-size:14.5px;font-weight:700;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
   .up-pair{display:inline-flex;align-items:center;flex:none}
@@ -723,21 +724,23 @@
     const region = country || curCountry();
     const raw = upRawFor(gid);
     const shared = Array.isArray(raw);
-    const key = (UP_ALIAS[gid] || gid)+'/'+(shared ? 'all' : region);
+    const scope = shared ? 'all' : raw[region] ? region : raw.default ? 'default' : 'cn';
+    const key = (UP_ALIAS[gid] || gid)+'/'+scope;
     const windows = UP_WINDOWS[key];
     const latest = upForDate(gid, ds, region);
     if (!windows || !latest || !windows[latest.date]) return latest;
     const active = [], now = Date.now()/1000;
-    for (const [day, label, ...icons] of (shared ? raw : raw[region])){
+    for (const [day, label, ...icons] of (shared ? raw : raw[scope])){
       if (day > ds) break;
       // 共用时间线和麻雀可同时开放多个限时池。
-      if (!shared && String(gid) !== HOLOJONG && day !== latest.date) continue;
+      if (!shared && String(gid) !== HOLOJONG && String(gid)!=='6467825646' && day !== latest.date) continue;
       const ends = windows[day];
       const names = label.split(' / ');
       icons.forEach((icon,i)=>{
         if (ends && now < ends[i]) active.push({icon,name:names[i],day});
       });
     }
+    if (!active.length && windows[latest.date].includes(null)) return {...latest,unconfirmed:true};
     return active.length ? {name:active.map(a=>a.name).join(' / '),icons:active.map(a=>a.icon),dates:new Set(active.map(a=>a.day))} : null;
   }
   const UP_PAGES_BASE = 'https://anchorfly.github.io/gachaRank/up/';
@@ -1124,7 +1127,8 @@
     if (UP_ICONS_ONLY.has(String(g.id))){
       return '<div class="cup up-icons-only" role="img" aria-label="当期UP '+esc(up.name)+'">'+img+'</div>';
     }
-    return '<div class="cup" title="当期UP '+esc(up.name)+'">'+
+    const label = up.unconfirmed ? '最近UP（结束时间待确认）' : '当期UP ';
+    return '<div class="cup'+(up.unconfirmed?' recent-up':'')+'" title="'+label+esc(up.name)+'">'+
       img+
       '<span class="cup-nm">'+esc(up.name)+'</span></div>';
   }
@@ -1138,7 +1142,8 @@
     const roster = UP_ICONS_ONLY.has(String(g.id))
       ? '<span class="up-char up-icons-only" role="img" aria-label="'+esc(up.name)+'">'+img+'</span>'
       : '<span class="up-char">'+img+'<strong>'+esc(up.name)+'</strong></span>';
-    return '<span class="stat updated up"><span class="sl">当期UP</span>'+roster+'</span>';
+    const label = up.unconfirmed ? '<span class="sl" title="结束时间待确认">最近UP</span>' : '<span class="sl">当期UP</span>';
+    return '<span class="stat updated up">'+label+roster+'</span>';
   }
   function gameTag(g){
     if (g.kind === 'app') return '<span class="tag">应用</span>';
@@ -1445,7 +1450,7 @@
     const country = dt.country || curCountry();
     const current = country==='all' && !Array.isArray(upRawFor(dt.id)) ? null : currentUp(dt.id,country);
     const rows = pools.map(pool=>{
-      const active = current?.date===pool.date || current?.dates?.has(pool.date);
+      const active = !current?.unconfirmed && (current?.date===pool.date || current?.dates?.has(pool.date));
       const icons = pool.icons.map(ic=>'<img width="30" height="30" alt="" loading="lazy" decoding="async" src="'+esc(upAsset(ic))+'" data-ic="'+esc(ic)+'" onerror="upImgError(this)">');
       const names = pool.name.split(' / ');
       const roster = pool.stacked ? '<span>'+icons.join('')+'</span>' :

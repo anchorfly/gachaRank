@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from PIL import Image
 import pickup_sources as src
+import cloud_banners
 
 ROOT = Path(__file__).resolve().parent
 SEED = json.loads((ROOT/'pickup_seed.json').read_bytes())
@@ -34,6 +35,7 @@ def portrait(url, images):
     parts = urlsplit(url)
     hosts = {'pamyun.com','images.microcms-assets.io','gametora.com','media.prts.wiki','schaledb.com'}
     hosts.update({'patchwiki.biligame.com','wuwatracker.com','astravoy.net'})
+    hosts.update(cloud_banners.HOSTS)
     if parts.scheme != 'https' or parts.netloc not in hosts:
         raise ValueError('unknown portrait host')
     with Image.open(io.BytesIO(src.download(url,2_000_000)),formats=['JPEG','WEBP','PNG']) as im:
@@ -50,7 +52,7 @@ def portrait(url, images):
 
 def validate(day, name, end):
     start = datetime.fromisoformat(day).replace(tzinfo=src.JST).timestamp()
-    if date.fromisoformat(day).isoformat()!=day or not start < end <= start+100*86400:
+    if date.fromisoformat(day).isoformat()!=day or (end is not None and not start < end <= start+100*86400):
         raise ValueError('invalid dates')
     if not isinstance(name,str) or not 1 <= len(name) <= 64 or re.search(r'[<>/\x00-\x1f]',name):
         raise ValueError('invalid name')
@@ -69,7 +71,7 @@ def refresh(state, now, read, *, force=False):
             latest = ''
             known = {item[0]:day for day,group in days.items() for item in group} if key==src.WUWA else {}
             schedule = read(key)
-            if key==src.WUWA and schedule is None:
+            if key in (src.WUWA,cloud_banners.AZ) and schedule is None:
                 result['feeds'][key]['checked'] = stamp
                 continue
             for day, name, url, end in schedule:
@@ -82,7 +84,8 @@ def refresh(state, now, read, *, force=False):
                 group = days.setdefault(day,[])
                 hit = next((item for item in group if item[0]==name),None)
                 if hit:
-                    hit[2] = end
+                    if end is not None:
+                        hit[2] = end
                 else:
                     if len(group)>=10 or len(images)>=64:
                         raise ValueError('unexpected number of portraits')
@@ -155,6 +158,7 @@ def timeline(base, state):
             timelines[gid][region] = ordered
         if gid==src.UMA and region=='jp':
             timelines[gid]['default'] = timelines[gid]['jp']
+            windows[gid+'/default'] = windows[key]
     return timelines, windows
 
 
