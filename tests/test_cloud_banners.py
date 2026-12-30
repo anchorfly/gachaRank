@@ -92,6 +92,22 @@ class BannerTests(unittest.TestCase):
         end = int(datetime(2027,1,11,4,tzinfo=c.CN).timestamp())
         self.assertEqual(list(c.nikke_cn(news,rows,NOW)),[('2027-01-02','甲',c.BH+'/a.png',end)])
 
+    def test_nikke_cn_matches_same_day_names_but_never_imports_global_dates(self):
+        roster = [{'characters':[{'id':'one','zhName':'甲: 武装','icon':'/one.png'},
+                                 {'id':'two','zhName':'乙','icon':'/two.png'},
+                                 {'id':'three','zhName':'丙','icon':'/three.png'}]}]
+        window = '<p>特殊招募开放时间：2027年1月3日04:00～2027年1月15日03:59</p>'
+        html = ('<p>1．1 SSR妮姬“甲：武装”</p>'+window+
+                '<p>1.2 SSR妮姬「乙」</p>'+window+
+                '<p>1.3 SSR妮姬「丙」</p><p>加入普通招募</p><p>2.1 自选招募</p>'+window)
+        news = [{'title':'更新公告','published_datetime':'2027-01-02','content':[{'children':[{'text':html}]}]}]
+        self.assertEqual(list(c.nikke_cn(news,roster,NOW.replace(hour=3))),[])
+        rows = list(c.nikke_cn(news,roster,NOW))
+        self.assertEqual([row[:3] for row in rows],[('2027-01-03','甲：武装',c.BH+'/one.png'),
+                                                  ('2027-01-03','乙',c.BH+'/two.png')])
+        roster[0]['characters'].append({'id':'other','zhName':'乙','icon':'/other.png'})
+        self.assertIsNone(list(c.nikke_cn(news,roster,NOW))[1][2])
+
     def test_blue_archive_cn_rollover_global_separate(self):
         students = {'1':{'Name':'甲','Id':1,'IsReleased':[True]}}
         post = {'title':'招募：甲','publishTime':(START-5*86400)*1000,

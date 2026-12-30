@@ -16,7 +16,7 @@ async function verifySharedPickups(browser,width){
   await page.goto(url);
   for (const [id,title] of [['1467190251','安娜丝塔夏 / 达妮卡'],['1569029742','安娜丝塔夏 / 达妮卡'],
           ['1523037824','艾莲 / 耀嘉音'],['1606359076','挽昼 / 知更鸟'],['6450693428','安娜'],
-          ['6467825646','梅登：冰玫瑰 / 吉萝婷：寒冬杀手 / 白雪公主：重型武装'],
+          ['6467825646','白雪公主：重型武装'],
           ['6447541184','玲纱（魔法） / 铃美（魔法）'],['1544031895','鸣声雷动 / 生野狄杜斯']]){
     assert.equal(await row(id).locator('.cup-nm').textContent(),title);
     await row(id).scrollIntoViewIfNeeded();
@@ -24,6 +24,17 @@ async function verifySharedPickups(browser,width){
     assert.equal(await imgs.count(),title.split(' / ').length);
     await imgs.evaluateAll(list=>Promise.all(list.map(img=>img.decode())));
   }
+  await row('6467825646').locator('a.gname').click();
+  assert.equal(await page.locator('.stat.up strong').textContent(),'白雪公主：重型武装');
+  assert.equal(await page.locator('.stat.up img').count(),1);
+  await page.click('#dRange [data-range="custom"]');
+  await page.click('#datePop [data-dp="pools"]');
+  const pools = page.locator('#datePop .dp-pool');
+  assert.deepEqual((await pools.evaluateAll(list=>list.map(p=>p.dataset.date))).slice(0,5),
+    ['2026-12-30','2026-12-23','2026-12-16','2026-12-09','2026-12-02']);
+  assert.equal(await pools.locator('small').count(),1);
+  assert.equal(await pools.first().locator('small').textContent(),'当期');
+  await page.goto(url);
   await row('1467190251').locator('a.gname').click();
   assert.equal(await page.locator('.stat.up strong').textContent(),'安娜丝塔夏 / 达妮卡');
   await page.clock.setFixedTime(new Date('2027-01-05T10:00:00Z'));
@@ -33,10 +44,11 @@ async function verifySharedPickups(browser,width){
   assert.equal(await row('6450693428').locator('.cup-nm').textContent(),'安娜');
   await page.clock.setFixedTime(new Date('2027-01-05T20:00:00Z'));
   await page.reload();
-  assert.equal(await row('6467825646').locator('.cup-nm').textContent(),'吉萝婷：寒冬杀手 / 白雪公主：重型武装');
+  assert.equal(await row('6467825646').locator('.cup-nm').textContent(),'白雪公主：重型武装');
   await page.clock.setFixedTime(new Date('2026-12-30T04:00:00Z'));
   await page.reload();
   await page.click('#countrySeg [data-country="us"]');
+  assert.equal(await row('6467825646').locator('.cup-nm').textContent(),'基里：眼花鲁道夫');
   assert.equal(await row('1454663939').locator('.cup-nm').textContent(),'谬因');
   assert.equal(await row('1143402987').locator('.recent-up .cup-nm').textContent(),'薇塔');
   await page.click('#countrySeg [data-country="cn"]');

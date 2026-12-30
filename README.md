@@ -52,7 +52,7 @@ Render 在后台每 3 小时核对一次卡池，失败的分服保留原记录�
 | 明日方舟 国际服、少女前线2：追放和重返未来：1999 国服及国际服、蓝色星原：旅谣、白银之城 | [Banner History](https://bannerhistory.app/zh) 的新角色池。明日方舟仅取新活动池 |
 | 明日方舟：终末地 | [卡池历史](https://bannerhistory.app/zh/endfield-pickup-history) 的首发和复刻角色池，缺少截止时间时按日期和角色核对 [Endfield Tools](https://endfieldtools.dev/banners/) |
 | 异环 | [国服日程](https://gachage.win/zh/nte/banners/) 和[国际服卡池](https://bannerhistory.app/zh/nte-pickup-history)，国服仅提供日期时按北京时间 11 时起、6 时止 |
-| 胜利女神：妮姬 | [国服公告](https://nikke.qq.com/news-list.html) 的新 SSR 特殊或限时招募及[国际服首发](https://bannerhistory.app/zh/nikke-pickup-history)，同期开启的多个池分别到期 |
+| 胜利女神：妮姬 | [国服公告](https://nikke.qq.com/news-list.html) 的新 SSR 特殊或限时招募及[国际服首发](https://bannerhistory.app/zh/nikke-pickup-history)。当期仅显示该服最新开池日仍在招募的角色，同日多名共同显示，往期保留在趋势与日期选择器 |
 | 蔚蓝档案 国服、国际服 | [国服公告](https://bluearchive-cn.com/) 的全新三星招募，仅注明维护结束后时按 14 时起。[Schale DB](https://schaledb.com/) 提供头像和国际服当期招募 |
 | 闪耀！优俊少女 国服、战双帕弥什、碧蓝航线 | BWIKI 的[简中已实装角色池](https://wiki.biligame.com/umamusume/简中卡池)、[战双当期角色计时器](https://wiki.biligame.com/zspms/首页)和[港区改建公告](https://wiki.biligame.com/blhx/首页)中明确列出建造概率的海上传奇舰船 |
 | 崩坏3 国服、国际服 | [国服](https://www.bh3.com/)新 S 级角色或协同者及补给公告，按版本关联[国际服](https://honkaiimpact3.hoyoverse.com/)更新公告，图片取自公告缩略图。未找到截止时间时标“最近UP”，不标为当期 |

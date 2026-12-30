@@ -733,7 +733,7 @@
     for (const [day, label, ...icons] of (shared ? raw : raw[scope])){
       if (day > ds) break;
       // 共用时间线和麻雀可同时开放多个限时池。
-      if (!shared && String(gid) !== HOLOJONG && String(gid)!=='6467825646' && day !== latest.date) continue;
+      if (!shared && String(gid) !== HOLOJONG && day !== latest.date) continue;
       const ends = windows[day];
       const names = label.split(' / ');
       icons.forEach((icon,i)=>{

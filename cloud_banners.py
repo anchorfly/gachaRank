@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import json
 import re
+import unicodedata
 from urllib.parse import unquote
 from functools import lru_cache
 
@@ -151,30 +152,39 @@ NIK_NAMES = {'Snow_White_Heavy_Arms':'白雪公主：重型武装','Ade_Agent_Bu
 
 
 def nikke_cn(articles, roster, now):
+    # Dates and display names come from CN announcements only. The overseas
+    # roster is an icon lookup, never a fallback schedule for CN.
+    def match_key(name):
+        return ''.join(unicodedata.normalize('NFKC',name).casefold().split())
+
     icons = {}
     for item in roster:
         for hero in item['characters']:
-            name = NIK_NAMES.get(hero['id'],hero['zhName'])
+            name = NIK_NAMES.get(hero['id'],hero['zhName']) or hero['enName']
             url = hero['icon']
-            icons[name] = BH+url if url.startswith('/') else url
+            icons.setdefault(match_key(name),{})[hero['id']] = BH+url if url.startswith('/') else url
     for post in articles:
         if '更新公告' not in post['title'] or post['published_datetime'][:10]<'2026-11-01':
             continue
         html = ''.join(child.get('text','') for block in post['content'] for child in block.get('children',[]))
         text = '\n'.join(re.sub(r'\s+','',p.text) for p in page(html).find_all('p'))
         maintenance = re.search(r'预计维护时间[：:].*?[~～至](?:\d+年)?\d+月\d+日(\d+:\d\d)',text)
-        for section in re.split(r'(?m)^(?=\d+\.\d+SSR妮姬「)',text):
-            hero = re.match(r'\d+\.\d+SSR妮姬「(.+?)」',section)
-            if not hero or '复刻' in section[:105]:
+        for section in re.split(r'(?m)^(?=\d+[.．]\d+)',text):
+            hero = re.match(r'\d+[.．]\d+SSR妮姬[「“]([^」”]+)[」”]',section)
+            if not hero:
                 continue
             span = re.search(r'(?:特殊|限时)招募开放时间[：:](\d+年\d+月\d+日)(更新维护结束后|维护结束后|\d+:\d\d)[～~至](\d+年\d+月\d+日\d+:\d\d)',section)
-            if not span:
+            if not span or re.search('复刻|返场',section[:span.start()]):
                 continue
+            if ':' not in span[2] and not maintenance:
+                raise ValueError('missing maintenance end time')
             clock = span[2] if ':' in span[2] else maintenance[1]
             start,end = (datetime.strptime(t,'%Y年%m月%d日%H:%M').replace(tzinfo=CN)
                          for t in (span[1]+clock,span[3]))
             if start<=now:
-                yield start.date().isoformat(),hero[1],icons.get(hero[1]),int(end.timestamp())+60
+                matches = icons.get(match_key(hero[1]),{})
+                icon = next(iter(matches.values())) if len(matches)==1 else None
+                yield start.date().isoformat(),hero[1],icon,int(end.timestamp())+60
 
 
 def local(value):
