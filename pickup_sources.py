@@ -14,6 +14,10 @@ BEIJING = timezone(timedelta(hours=8))
 HOYO = {'1467190251/all':('ys','往期祈愿'), '1523037824/all':('sr','历史跃迁'),
         '1606359076/all':('zzz','往期调频')}
 BWIKI = 'https://wiki.biligame.com/'
+ZZZ = '1606359076/all'
+ZZZ_HISTORY = 'https://yuanaruru.com/zzz-wiki/zh-cn/banners/'
+ASTRA = 'https://astravoy.net'
+ZZZ_ICONS = ASTRA+'/zh-Hans/zzz/signal-search/history'
 WUWA = '6450693428/all'
 TRACKER = 'https://wuwatracker.com'
 JONG = '6762111285/jp'
@@ -195,6 +199,46 @@ def hoyo(timer, history, game, now):
         yield day.replace('/','-'),name,url,int(stop.timestamp())+extra
 
 
+def zenless(history, catalog, now):
+    """Match debut dates to S-rank agent channels. Engines use separate links."""
+    tables = BeautifulSoup(history,'html.parser').select('main table')
+    if not tables or '开启日期' not in tables[0].get_text():
+        raise ValueError('missing agent debut table')
+    debuts = {}
+    for row in tables[0].select('tbody tr'):
+        cells = row.find_all('td')
+        agent = row.select_one('a[href^="/zzz-wiki/zh-cn/agents/"]')
+        if agent and len(cells)==3:
+            day = re.search(r'\d{4}-\d\d-\d\d',cells[2].get_text())
+            if day:
+                debuts[agent['href']] = day[0]
+    images = {img['data-zzz-portrait']:img['src'] for img in
+              BeautifulSoup(catalog,'html.parser').select('img[data-zzz-portrait][src]')}
+    for table in tables[1:]:
+        if [c.get_text(strip=True) for c in table.select('thead th')] != ['频段','S 级','A 级','开始','结束']:
+            continue
+        for row in table.select('tbody tr'):
+            cells = row.find_all('td')
+            if len(cells)!=5:
+                continue
+            agent = cells[1].select_one('a[href^="/zzz-wiki/zh-cn/agents/"]')
+            if not agent:
+                continue
+            day = debuts[agent['href']]
+            start = cells[3].get_text(strip=True)
+            if day < '2026-12-02' or day not in start:
+                continue
+            def local(stamp):
+                return datetime.fromisoformat(stamp.split('（')[0]).replace(tzinfo=BEIJING)
+            if local(day+' 11:00' if '版本更新后' in start else start)>now:
+                continue
+            end = local(cells[4].get_text(strip=True))
+            path = images[agent['href'].rstrip('/').split('/')[-1]]
+            if not path.startswith('/media/zzz/'):
+                raise ValueError('invalid agent portrait')
+            yield day,agent.get_text(strip=True),ASTRA+path,int(end.timestamp())+60
+
+
 # Five-star roster before the 4.0 debut. The tracker also lists reruns without a flag.
 WUWA_PRIOR = {1104,1105,1107,1108,1109,1110,1203,1205,1206,1207,1208,1209,1210,1211,1212,
               1301,1302,1304,1305,1306,1308,1310,1311,1312,1404,1405,1406,1407,1409,1410,
@@ -257,6 +301,13 @@ def reader(now, timelines):
         return data(f'{TORA}/data/umamusume/{key}.{version}.json')
 
     def read(key):
+        if key == ZZZ:
+            try:
+                rows = list(zenless(download(ZZZ_HISTORY).decode(),download(ZZZ_ICONS).decode(),now))
+                if rows:
+                    return rows
+            except (ValueError, KeyError, requests.RequestException) as exc:
+                print('[UP] ZZZ switching to BWIKI:',type(exc).__name__,flush=True)
         if key in HOYO:
             game, page = HOYO[key]
             return hoyo(download(SOURCES[key]).decode(),download(BWIKI+game+'/'+page).decode(),game,now)

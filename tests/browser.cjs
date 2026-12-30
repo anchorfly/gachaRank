@@ -29,6 +29,18 @@ async function verifySharedPickups(browser,width){
   await row('1467190251').waitFor();
   for (const id of ['1467190251','1569029742']) assert.equal(await row(id).locator('.cup').count(),0);
   assert.equal(await row('6450693428').locator('.cup-nm').textContent(),'安娜');
+  const ark = row('1454663939');
+  await page.clock.setFixedTime(new Date('2026-12-15T19:59:59Z'));
+  await page.reload();
+  assert.equal(await ark.locator('.cup-nm').textContent(),'莫菲丝');
+  await page.clock.setFixedTime(new Date('2026-12-15T20:00:00Z'));
+  await page.reload();
+  await ark.locator('.cup-gap').waitFor({state:'visible'});
+  assert.equal(await ark.locator('.cup-gap').textContent(),'暂无新池');
+  assert.equal(await ark.locator('.cup-ic').count(),0);
+  await ark.locator('a.gname').click();
+  assert.equal(await page.locator('.stat.up .cup-gap').textContent(),'暂无新池');
+  assert.equal(await page.locator('.stat.up img').count(),0);
   await page.close();
   console.log('Shared pickup windows OK',width);
 }

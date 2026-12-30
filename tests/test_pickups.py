@@ -35,6 +35,23 @@ class PickupTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 list(source.hoyo(timer,history.replace('5.0版本更新后','2027/01/30 12:00'),game,NOW))
 
+    def test_zenless_matches_first_s_agent_and_falls_back_to_bwiki(self):
+        link = '<a href="/zzz-wiki/zh-cn/agents/alpha/">甲</a>'
+        row = ('<tr><td>活动</td><td>'+link+'</td><td>乙</td>'
+               '<td>3.4 版本更新后（2026-12-02）</td><td>2027-01-12 14:59（服务器时间）</td></tr>')
+        html = ('<main><table><thead><tr><th>开启日期</th></tr></thead><tbody><tr><td>'+link+
+                '</td><td>2</td><td>2026-12-02（3.4）、2027-01-20（3.5）</td></tr></tbody></table>'
+                '<table><thead><tr><th>频段</th><th>S 级</th><th>A 级</th><th>开始</th><th>结束</th>'
+                '</tr></thead><tbody>'+row+row.replace('/agents/','/w-engines/')+
+                row.replace('2026-12-02','2027-01-20')+'</tbody></table></main>')
+        catalog = '<img data-zzz-portrait="alpha" src="/media/zzz/live/alpha.webp">'
+        self.assertEqual(list(source.zenless(html,catalog,NOW)),[
+            ('2026-12-02','甲',source.ASTRA+'/media/zzz/live/alpha.webp',1799737200)])
+        with patch.object(source,'download',side_effect=[ValueError('offline'),b'timer',b'history']), \
+                patch.object(source,'hoyo',return_value=['backup']) as backup:
+            self.assertEqual(source.reader(NOW,{})(source.ZZZ),['backup'])
+            backup.assert_called_once_with('timer','history','zzz',NOW)
+
     def test_wuwa_roster_rerun_and_exact_start(self):
         def page(obj):
             text = '17:'+json.dumps(obj)+'\n'

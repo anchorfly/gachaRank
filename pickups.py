@@ -33,7 +33,7 @@ def portrait(url, images):
         return url
     parts = urlsplit(url)
     hosts = {'pamyun.com','images.microcms-assets.io','gametora.com','media.prts.wiki','schaledb.com'}
-    hosts.update({'patchwiki.biligame.com','wuwatracker.com'})
+    hosts.update({'patchwiki.biligame.com','wuwatracker.com','astravoy.net'})
     if parts.scheme != 'https' or parts.netloc not in hosts:
         raise ValueError('unknown portrait host')
     with Image.open(io.BytesIO(src.download(url,2_000_000)),formats=['JPEG','WEBP','PNG']) as im:
