@@ -41,6 +41,24 @@ class TestOwner(unittest.TestCase):
         self.assertEqual(self.stats.report(now+86400)['peak'], 2)
         self.assertEqual(self.stats.report(now+4*86400)['month'], 0)
 
+    def test_popularity_filters_old_ids_before_top_ten(self):
+        now = 1798556000
+        today = owner.date_key(now)
+        stats = owner.Traffic([{'id':str(i), 'name':'游戏%d' % i} for i in range(1,12)])
+        old = owner.empty()
+        old['hours']['7'] = [3, 400, 2, 200, 0, 1]
+        old['games'] = {'6443444750':50, '1507863649':45, '999999':40,
+                        **{str(i):i for i in range(1,12)}}
+        stats.history[today] = old
+        stats.record('/api/trend?id=11', 200, 10, now)
+        stats.record('/api/trend?id=6443444750', 200, 20, now)
+        report = stats.report(now)
+        self.assertEqual(report['games'], [['游戏11',12]] + [['游戏%d' % i,i] for i in range(10,1,-1)])
+        self.assertEqual(report['today'], [3,430,2,202,0,1])
+        self.assertEqual(stats.history[today]['games']['6443444750'], 50)
+        stats.games.clear()
+        self.assertEqual(stats.report(now)['games'], [])
+
     def test_restore(self):
         with tempfile.TemporaryDirectory() as tmp:
             archive = owner.Archive(self.stats, tmp, 'YWJj')

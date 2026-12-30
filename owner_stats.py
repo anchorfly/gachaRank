@@ -214,13 +214,14 @@ class Traffic:
             memory = round(int(Path('/proc/self/statm').read_text().split()[1])*os.sysconf('SC_PAGE_SIZE')/1048576, 1)
         except (OSError, ValueError, IndexError, AttributeError):
             pass
-        hits = Counter(day['games']).most_common(10)
+        # 归档保留历史请求。先按在榜目录过滤，再取前十，避免旧编号占用名额。
+        hits = Counter({gid: n for gid, n in day['games'].items() if gid in self.games}).most_common(10)
         bits = day['bits'].bit_count()
         return dict(now=now, start=self.start, first=min(days, default=today), synced=self.synced,
                     storage=self.storage, cpu=cpu, memory=memory, online=online, today=totals(day),
                     visitors=round(-131072*math.log1p(-min(bits,131071)/131072)),
                     month=used, peak=max((r[2] for _, r in daily if r), default=0),
-                    games=[[self.games.get(k, k), n] for k, n in hits],
+                    games=[[self.games[k], n] for k, n in hits],
                     regions=day['regions'], errors=day['errors'], hours=hours, days=daily)
 
 
