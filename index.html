@@ -1006,19 +1006,21 @@
   }
 
   /* ===== 列表视图 ===== */
-  // 未上榜排序：重点3D二游靠前，普通游戏居中，云游戏统一排最后
+  // 基础顺序供未上榜、暂无版本和对比选择共用。只有未上榜按更新天数沉底。
+  const OFF_STALE_DAYS = 30;
   const OFF_PRIORITY_IDS = [
     '1467190251','1523037824','1606359076','6450693428',
     '6753859465','6754017631','6514281568','1522617722',
     '6758292180','6754126913','6470771372','1143402987',
-    '1461695441','1590274853','1606311056','1507863649',
+    '1461695441','1590274853','1606311056',
     '1596540193','1639079058','6743318344'
   ];
   const OFF_PRIORITY_MAP = new Map(OFF_PRIORITY_IDS.map((id, i)=> [id, i]));
-  function sortOffList(arr){
+  function sortOffList(arr, {olderLast = false} = {}){
     const priority = g=> /^云/.test(g.name) ? OFF_PRIORITY_MAP.size + 1 :
       (OFF_PRIORITY_MAP.get(String(g.id)) ?? OFF_PRIORITY_MAP.size);
-    return arr.sort((a,b)=>priority(a) - priority(b));
+    const staleDays = g=> olderLast && g.age >= OFF_STALE_DAYS ? g.age : 0;
+    return arr.sort((a,b)=>staleDays(a) - staleDays(b) || priority(a) - priority(b));
   }
   function tableHead(){
     return '<div class="tr rank-tr thead"><div>排名</div><div>'+(appsVisible()?'游戏 / 应用':'游戏')+'</div><div>当期UP</div><div>更新时间</div></div>';
@@ -1050,7 +1052,7 @@
     // 旧快照不一定带 appid。只有明确为空才表示该地区没有对应版本。
     const available = all.filter(g=>g.appid !== '' && g.rank_status !== 'unavailable');
     const list = available.filter(g=> g[f] != null).sort((a,b)=> a[f] - b[f] || cmpZh(a.name, b.name));
-    const offList = sortOffList(available.filter(g=> g[f] == null));
+    const offList = sortOffList(available.filter(g=> g[f] == null), {olderLast:true});
     const unavailable = all.filter(g=> g.rank_status === 'unavailable');
     const noVersion = sortOffList(all.filter(g=>g.appid === '' && g.rank_status !== 'unavailable'));
     return rankTable(list, f) + rankTable(offList, f, '未上榜') +

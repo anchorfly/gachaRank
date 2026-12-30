@@ -113,20 +113,37 @@ async function verify(browser, width) {
   await chart();
   await page.click('a.back');
   await page.waitForSelector('#gameSearch:visible');
+  const now = Date.now();
+  await page.clock.setFixedTime(new Date(now));
+  const daysAgo = n=>new Date(now + (8 - n*24)*3600000).toISOString().slice(0,10);
   const group = {games:[
-    {id:'1',name:'当前排名',cols:['总榜','游戏'],rank:[2,1]},
+    {id:'1',name:'当前排名',cols:['总榜','游戏'],rank:[2,1],update_date:daysAgo(945)},
     {id:'2',name:'缓存排名',cols:['总榜','游戏'],rank:[4,3],rank_status:'cached'},
     {id:'3',name:'数据暂缺',cols:[],rank:[],rank_status:'unavailable'},
     {id:'4',name:'真实未上榜',cols:['总榜','游戏'],rank:[null,null]},
-    {id:'5',name:'无海外版本',appid:'',cols:[],rank:[]},
+    {id:'5',name:'无海外版本',appid:'',cols:[],rank:[],update_date:daysAgo(800)},
+    {id:'1606311056',name:'优先展示旧游戏',cols:['总榜','游戏'],rank:[null,null],update_date:daysAgo(429)},
+    {id:'6',name:'旧游戏',cols:['总榜','游戏'],rank:[null,null],version:daysAgo(356)},
+    {id:'7',name:'整月未更新',cols:['总榜','游戏'],rank:[null,null],update_date:daysAgo(30)},
+    {id:'8',name:'云·近期',cols:['总榜','游戏'],rank:[null,null],update_date:daysAgo(29)},
+    {id:'9',name:'今天更新',cols:['总榜','游戏'],rank:[null,null],update_date:daysAgo(0)},
+    {id:'10',name:'其他无版本',appid:'',cols:[],rank:[]},
   ]};
   await page.route(/\/(?:api\/data|data\.json)(?:\?|$)/, route=>route.fulfill({json:{
-    ok:true, fetched_ts:Date.now()/1000+1, need_rank:4, ok_rank:2,
+    ok:true, fetched_ts:Date.now()/1000+1, need_rank:9, ok_rank:7,
     devices:{iphone:group}, countries:{cn:group}
   }}));
   await page.click('#refreshData');
   await page.waitForSelector('#syncStatus:text("2 条排名未更新")');
   assert.deepEqual(await page.locator('.sub-title').allTextContents(), ['未上榜','本次未取得排名','该地区暂无版本']);
+  const order = ()=>page.locator('.row[data-id]').evaluateAll(rows=>rows.map(row=>row.dataset.id));
+  const expected = ['1','2','4','9','8','7','6','1606311056','3','5','10'];
+  assert.deepEqual(await order(),expected);
+  await page.click('#chartSeg [data-chart="game"]');
+  assert.deepEqual(await order(),expected);
+  await page.fill('#gameSearch','旧游戏');
+  assert.deepEqual(await order(),['6','1606311056']);
+  await page.fill('#gameSearch','');
   assert.equal(await page.locator('[data-id="2"] .rkno').getAttribute('title'), '沿用上次排名');
   assert.equal(await page.locator('[data-id="3"] .rkno').getAttribute('title'), '本次未取得排名');
   await checkLayout('partial');
@@ -135,7 +152,7 @@ async function verify(browser, width) {
   }}));
   await page.click('#refreshData');
   await page.waitForSelector('#refreshData:enabled');
-  assert.equal(await page.locator('.row[data-id]').count(),5);
+  assert.deepEqual(await order(),expected);
   assert.deepEqual(errors, []);
   console.log(width+'px OK, '+total+' games');
   await page.close();
