@@ -651,6 +651,7 @@
   const COUNTRIES = [['cn','国服'],['jp','日服'],['kr','韩服'],['tw','台服'],['us','美服']];
   const COUNTRY_LABEL = Object.fromEntries(COUNTRIES);
   const STATIC_SITE = false;
+  const RETIRED_IDS = new Set();
   const STATIC_HOURLY = [];
   const API_BASE = location.hostname === 'anchorfly.github.io' ? 'https://gacharank.onrender.com' : '';
   const UP_TIMELINES = {};
@@ -900,7 +901,8 @@
   /* ===== 数据预处理（按设备） ===== */
   function prepDevice(games, snapDayStr, country){
     const validSnap = /^\d{4}-\d{2}-\d{2}$/.test(snapDayStr || '');
-    const list = games.map(g=>{
+    // 旧的本地缓存或备用站快照可能仍含已关闭充值的游戏。
+    const list = games.filter(g=> !RETIRED_IDS.has(String(g?.id))).map(g=>{
       if (!g || !g.id || typeof g.name !== 'string' || !Array.isArray(g.cols) || !Array.isArray(g.rank)){
         throw new Error('榜单数据格式错误');
       }

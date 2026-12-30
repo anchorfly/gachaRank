@@ -149,8 +149,9 @@ async function verifyApps(browser, width) {
   const now = Date.now();
   const game = {name:'原神',id:'1467190251',appid:'1467190251',cols:['游戏','总榜'],rank:[3,9]};
   const app = (id,name,rank,total)=>({id,appid:id,name,kind:'app',cols:['应用','总榜'],rank:[rank,total],update_date:'2026-12-28'});
-  const cn = {games:[game,app('1160172628','夸克',21,34),app('1142110895','抖音',1,2),app('887314963','BOSS直聘',12,17)]};
-  const jp = {games:[game]};
+  const retired = {...game,id:'6443444750',appid:'6443444750',name:'白夜极光'};
+  const cn = {games:[game,retired,app('1160172628','夸克',21,34),app('1142110895','抖音',1,2),app('887314963','BOSS直聘',12,17)]};
+  const jp = {games:[game,{...retired,appid:'',cols:[],rank:[]}]};
   const html = await (await page.request.get(url)).text();
   let calls = 0;
   await page.route('**/*', route=>{
@@ -189,6 +190,7 @@ async function verifyApps(browser, width) {
   await page.click('#chartSeg [data-chart="ios"]');
   await page.click('#countrySeg [data-country="jp"]');
   assert.equal(await toggle.count(),0);
+  assert.deepEqual(await names(),['原神']);
   await page.click('#countrySeg [data-country="cn"]');
   assert.equal(await toggle.getAttribute('aria-checked'),'true');
   await page.fill('#gameSearch','夸克');
@@ -198,6 +200,7 @@ async function verifyApps(browser, width) {
   assert.match(await page.locator('.dstats').innerText(), /应用总榜\s*#21/);
   assert.equal(await page.locator('#dCountry').count(),0);
   await page.click('#cmpBtn');
+  assert.equal(await page.locator('.cmp-opt[data-cmp-id="6443444750"]').count(),0);
   await page.click('.cmp-opt[data-cmp-id="1467190251"]');
   await page.waitForFunction(()=>document.querySelectorAll('#chart svg path').length===2);
   await page.click('a.back');

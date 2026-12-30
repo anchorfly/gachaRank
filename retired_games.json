@@ -1,0 +1,34 @@
+[
+  {
+    "name": "白夜极光",
+    "id": "6443444750",
+    "country": "cn",
+    "recharge_closed": "2024-11-25",
+    "reason": "国服关闭充值，2025 年 1 月 24 日停运",
+    "source": "https://www.taptap.cn/moment/610047841011763858"
+  },
+  {
+    "name": "深空之眼",
+    "id": "1507863649",
+    "country": "cn",
+    "recharge_closed": "2026-07-09",
+    "reason": "国服全平台关闭注册和充值，保留陪伴服",
+    "source": "https://www.taptap.cn/moment/824233994076816681"
+  },
+  {
+    "name": "千年之旅",
+    "id": "6743102737",
+    "country": "cn",
+    "recharge_closed": "2026-08-26",
+    "reason": "国服因破产清算暂停登录、充值等全部服务，恢复充值后可重新收录",
+    "source": "https://www.taptap.cn/moment/841723136079560908"
+  },
+  {
+    "name": "高能手办团",
+    "id": "1514321617",
+    "country": "cn",
+    "recharge_closed": "2026-10-29",
+    "reason": "国服关闭充值，2026 年 12 月 29 日停运",
+    "source": "https://www.taptap.cn/moment/864617520827468531"
+  }
+]

@@ -31,7 +31,7 @@ from requests.adapters import HTTPAdapter
 import updates_source as UPDATES
 import owner_stats
 from rank_list import data_rank_sig, trend_ranks
-from rank_io import (expected_trends, ARCHIVE_NAME, MAX_UPLOAD, STATIC_DIR, TREND_NAME, atomic_write_bytes, atomic_write_json, has_ranks,
+from rank_io import (expected_trends, ARCHIVE_NAME, MAX_UPLOAD, RETIRED_IDS, STATIC_DIR, TREND_NAME, atomic_write_bytes, atomic_write_json, has_ranks,
                      is_timestamp, json_bytes, load_cookie, render_index)
 
 TZ8 = timezone(timedelta(hours=8))
@@ -185,6 +185,30 @@ def parse_appinfo(resp):
     }
 
 
+def _has_retired_games(data):
+    groups = [data['devices']['iphone'], *data.get('countries', {}).values()]
+    return any(str(g['id']) in RETIRED_IDS for group in groups for g in group['games'])
+
+
+def _active_snapshot(data):
+    """从旧快照中过滤已移出的条目，同时保留原始文件及历史趋势。"""
+    if not _has_retired_games(data):
+        return data
+
+    def filtered(group):
+        return dict(group, games=[g for g in group['games'] if str(g['id']) not in RETIRED_IDS])
+
+    countries = {code: filtered(group) for code, group in data.get('countries', {}).items()}
+    iphone = filtered(data['devices']['iphone'])
+    out = dict(data, countries=countries, devices=dict(data['devices'], iphone=iphone))
+    out['total'] = len(iphone['games'])
+    if countries:
+        tracked = [g for group in countries.values() for g in group['games'] if g.get('appid')]
+        out['need_rank'] = len(tracked)
+        out['ok_rank'] = sum(not g.get('rank_status') for g in tracked)
+    return out
+
+
 class Store:
     def __init__(self):
         self.lock = threading.Lock()
@@ -214,7 +238,10 @@ class Store:
                 raw = json.loads(path.read_bytes())
                 if (has_ranks(raw) and is_timestamp(raw.get('fetched_ts'))
                         and (self.data is None or raw['fetched_ts'] > self.data['fetched_ts'])):
-                    self.data = raw
+                    current = _active_snapshot(raw)
+                    if not has_ranks(current):
+                        continue
+                    self.data = current
                     self.snapshot = raw.get('snapshot') or ''
             except (OSError, ValueError):
                 continue
@@ -773,6 +800,8 @@ def _apply_live_bundle(body, persist=True, *, require_complete=False, restore=Fa
     if not body or len(body) > MAX_UPLOAD:
         raise ValueError('invalid upload size')
     files, data = _extract_live_bundle(body)
+    if _has_retired_games(data):
+        raise ValueError('快照仍含已移出的游戏，等待新目录全量构建')
     if restore:
         configured = {(country, str(g['id'])): str(appid_for(g['id'], country))
                       for country in COUNTRIES for g in GAMES if appid_for(g['id'], country)}
@@ -2174,7 +2203,10 @@ def _live_snapshot_entry():
                     raise ValueError('invalid data.json')
                 if data['fetched_ts'] < _STATIC_API_CACHE.get('data', {}).get('fetched_ts', 0):
                     raise ValueError('older data.json')
-                packed = dict(data, cached=True, source='static_fallback')
+                current = _active_snapshot(data)
+                if not has_ranks(current):
+                    raise ValueError('no active ranks in data.json')
+                packed = dict(current, cached=True, source='static_fallback')
                 _STATIC_API_CACHE.update(data=packed, body=json_bytes(packed))
             except (requests.RequestException, ValueError):
                 if _STATIC_API_CACHE.get('data'):

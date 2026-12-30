@@ -225,6 +225,27 @@ class DataTests(Isolated):
         rank_io.atomic_write_json(self.temp/'data.json', snapshot(200))
         self.assertEqual(serve.Store().data['fetched_ts'], 200)
 
+    def test_closed_recharge_catalog_and_old_snapshots(self):
+        active = {g['id'] for g in serve.GAMES}
+        self.assertFalse(active & rank_io.RETIRED_IDS)
+        self.assertTrue({'6443444750','1507863649','1514321617','6743102737'} <= rank_io.RETIRED_IDS)
+        old = snapshot(200)
+        old['countries']['cn']['games'].append(dict(id='6443444750', appid='6443444750',
+            name='白夜极光', cols=['游戏'], rank=[1]))
+        old['countries']['jp'] = {'games':[dict(id='6443444750', appid='', name='白夜极光', cols=[], rank=[])]}
+        old.update(total=2, need_rank=2, ok_rank=2)
+        rank_io.atomic_write_json(serve.DATA_CACHE_FILE, old)
+        with patch.object(serve.PUBLIC_SESSION, 'get', return_value=Mock(status_code=200, json=lambda:old)):
+            fallback, _ = serve._live_snapshot_entry()
+        for data in (serve.Store().data, fallback):
+            self.assertEqual([g['id'] for g in data['devices']['iphone']['games']], [GAME])
+            self.assertEqual(data['countries']['jp']['games'], [])
+            self.assertEqual((data['total'], data['ok_rank'], data['need_rank']), (1,1,1))
+            self.assertEqual(len(rank_io.expected_trends(data)), 5)
+        self.assertEqual(json.loads(serve.DATA_CACHE_FILE.read_bytes()), old)
+        with self.assertRaisesRegex(ValueError, '已移出'):
+            serve._apply_live_bundle(bundle(old))
+
     def test_concurrent_cold_start(self):
         store = serve.Store()
         gate = threading.Event()

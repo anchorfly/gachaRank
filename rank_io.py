@@ -8,6 +8,8 @@ import tempfile
 
 BASE = Path(__file__).resolve().parent
 STATIC_DIR = BASE / 'dist_static'
+# 这些条目已从整个在榜目录移出。单个地区关服的跨区游戏仍应保留其他版本。
+RETIRED_IDS = frozenset(item['id'] for item in json.loads((BASE / 'retired_games.json').read_bytes()))
 MAX_UPLOAD = 12 * 1024 * 1024
 TREND_NAME = re.compile(r'([0-9]{1,12})_(cn|jp|kr|tw|us)_(week|month|3m|year|hourly)\.json')
 ARCHIVE_NAME = re.compile(r'([0-9]{1,12})_(cn|jp|kr|tw|us)_(\d{4}-(?:0[1-9]|1[0-2]))\.json')
@@ -91,8 +93,10 @@ def render_index(static=False, hourly_files=()):
     encoded = json_bytes(timeline).decode('utf-8').replace('<', r'\u003c')
     placeholders = {
         'const STATIC_SITE = false;': 'const STATIC_SITE = %s;' % ('true' if static else 'false'),
+        'const RETIRED_IDS = new Set();': 'const RETIRED_IDS = new Set(%s);' % json.dumps(sorted(RETIRED_IDS)),
         'const STATIC_HOURLY = [];': 'const STATIC_HOURLY = %s;' % json.dumps(sorted(
-            name for name in hourly_files if TREND_NAME.fullmatch(name) and name.endswith('_hourly.json'))),
+            name for name in hourly_files if TREND_NAME.fullmatch(name) and name.endswith('_hourly.json')
+            and name.split('_', 1)[0] not in RETIRED_IDS)),
         'const UP_TIMELINES = {};': 'const UP_TIMELINES = %s;' % encoded,
     }
     for marker, replacement in placeholders.items():
