@@ -155,6 +155,8 @@ async function verify(browser, width) {
   await chart();
   await page.click('a.back');
   await page.waitForSelector('#gameSearch:visible');
+  // 刷新后保留之前选择的区服。下方的模拟榜单只提供国服。
+  await page.click('#countrySeg [data-country="cn"]');
   const now = Date.now();
   await page.clock.setFixedTime(new Date(now));
   const daysAgo = n=>new Date(now + (8 - n*24)*3600000).toISOString().slice(0,10);
@@ -408,6 +410,8 @@ async function verifyHolo(browser, width){
   if (process.env.QA_DIR) await page.locator('#datePop').screenshot({path:process.env.QA_DIR+'/'+width+'-launch.png'});
   await pick('apply');
   await page.waitForSelector('#chart svg path');
+  await page.reload({waitUntil:'domcontentloaded'});
+  await page.waitForSelector('#chart svg path');
   assert.match(await page.locator('#dRange .chip.on').textContent(),/2026\.07\.23-12\.30/);
   await open();
   await pick('start');
@@ -554,9 +558,86 @@ async function verifyHourlyUpdates(browser, width){
   assert.equal(await mark.count(),2);
   await page.click('#dCountry [data-country="jp"]');
   await page.waitForFunction(()=>document.querySelectorAll('.hourly-update').length===1);
+  await page.reload({waitUntil:'domcontentloaded'});
+  await page.waitForFunction(()=>document.querySelectorAll('.hourly-update').length===1);
+  assert.equal(await page.locator('#dCountry .on').getAttribute('data-country'),'jp');
   assert.equal(await mark.getAttribute('data-date'),'2026-12-28');
   await page.close();
   console.log('FGO hourly date marker OK',width);
+}
+
+async function verifyDetailReload(browser){
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  const id='6762111285', stamp=Date.UTC(2026,11,30,4);
+  await page.clock.setFixedTime(new Date(stamp));
+  let releaseImages, releaseTrend, started;
+  const images = new Promise(resolve=>releaseImages=resolve);
+  const pending = new Promise(resolve=>releaseTrend=resolve);
+  const refreshing = new Promise(resolve=>started=resolve);
+  let imageCount=0, revision=1, slow=false;
+  const game={id,name:'日服游戏',cols:['总榜','游戏'],rank:[6,2],appid:id,icon:origin+'/test-icon.png'};
+  const cn={games:[{...game,appid:'',cols:[],rank:[]}]};
+  await page.route('**/*',async route=>{
+    const req=route.request(), u=new URL(req.url());
+    if (req.resourceType()==='image'){
+      imageCount++;
+      await images;
+      return route.abort().catch(()=>{});
+    }
+    if (u.pathname.endsWith('/api/data') || u.pathname.endsWith('/data.json')){
+      return route.fulfill({json:{ok:true,fetched_ts:stamp/1000+revision,devices:{iphone:cn},
+        countries:{cn,jp:{games:[game]}}}});
+    }
+    if (u.pathname.endsWith('/api/trend') || u.pathname.includes('/trends/')){
+      if (slow){
+        started();
+        await pending;
+        return route.fulfill({status:503,json:{ok:false}});
+      }
+      const range=u.searchParams.get('range') || u.pathname.split('_').at(-1).split('.')[0];
+      return route.fulfill({json:{ok:true,game_id:id,country:'jp',range,
+        series:[{id:'36',name:'总榜',points:[[stamp-86400000,12],[stamp,6]]}]}});
+    }
+    return u.origin===origin ? route.continue() : route.fulfill({status:204});
+  });
+  try {
+    const open={waitUntil:'domcontentloaded'};
+    const check=async range=>{
+      await page.waitForSelector('#chart svg');
+      assert.equal(await page.locator('#dCountry .on').getAttribute('data-country'),'jp');
+      assert.equal(await page.locator('#dRange .on').getAttribute('data-range'),range);
+    };
+    await page.goto(url,open);
+    await page.click('#countrySeg [data-country="jp"]');
+    await page.click('.row[data-id="'+id+'"] a.gname');
+    await check('week');
+    await page.click('#dRange [data-range="month"]');
+    await check('month');
+    assert.ok(imageCount>0);
+    await page.waitForFunction(()=>Object.keys(localStorage).some(k=>k.startsWith('qimai-trends-') && localStorage[k].includes('|jp|month')));
+    revision++;
+    slow=true;
+    await page.reload(open);
+    await Promise.race([refreshing,page.waitForSelector('#chart .chempty').then(()=>{throw Error('lost region')})]);
+    await check('month');
+    releaseTrend();
+    await page.waitForSelector('#dRetry');
+    await check('month');
+    slow=false;
+    await page.click('#dRetry');
+    await check('month');
+    assert.equal(await page.locator('#dRetry').count(),0);
+    // No saved selection on a new direct link.
+    await page.evaluate(()=>history.replaceState(null,''));
+    await page.reload(open);
+    await check('week');
+  } finally {
+    releaseImages();
+    releaseTrend();
+    await page.close();
+  }
+  console.log('Detail refresh, delayed images and trend recovery OK');
 }
 
 async function verifyPolling(browser){
@@ -659,6 +740,7 @@ async function verifyPages(browser) {
     for (const width of [1280,390,320]) await verifyDetailScroll(browser,width);
     for (const width of [1280,390,320]) await verifyApps(browser,width);
     for (const width of [1280,390,320]) await verifyHourlyUpdates(browser,width);
+    await verifyDetailReload(browser);
     await verifyPolling(browser);
     for (const width of [1280,390,320]) await verifyUma(browser,width);
     for (const width of [1280,390,320]) await verifyHolo(browser,width);

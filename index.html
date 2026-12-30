@@ -1580,6 +1580,7 @@
     setDetailRange('hourly', {start:dates[0], end:dates[1]});
   }
   function resetDetail(dt){
+    saveDetailSelection(dt);
     // 清空上一地区或时间范围的图线，避免等待异步请求时混用旧数据。
     Object.assign(dt, {dateOpen:false, dateDraft:null, dayOpen:false, dayDraft:null,
       pickerOpen:false, cmpQ:'', error:null, data:null, loading:true});
@@ -1642,10 +1643,11 @@
       '<div id="dBody">';
     if (dt.loading){
       html += renderChartSkeleton();
+    } else if (dt.data){
+      if (dt.error) html += '<div class="sync-status" role="status">趋势更新失败，暂时显示上次的曲线。 <button class="btn" type="button" id="dRetry">重试</button></div>';
+      html += renderDetailBody(dt.data, g);
     } else if (dt.error){
       html += '<div class="dloading">排名趋势抓取失败：'+esc(dt.error)+'<br><br><button class="btn" type="button" id="dRetry">重试</button></div>';
-    } else if (dt.data){
-      html += renderDetailBody(dt.data, g);
     } else {
       html += '<div class="dloading">准备加载…</div>';
     }
@@ -2909,10 +2911,10 @@
         Object.assign(prev, {refreshing:j.refreshing, stale:j.stale, error:j.error});
       }
       state.error = j.error || null;
-      if (changed){
+      if (changed || state.detail?.error){
         if (!state.detail){
           render();
-        } else if (!state.detail.pickerOpen && !state.detail.dateOpen && !state.detail.dayOpen){
+        } else if (state.detail.loading || (!state.detail.pickerOpen && !state.detail.dateOpen && !state.detail.dayOpen)){
           // 新版本会自然切换缓存键，自动更新不强制服务端重新抓取历史数据。
           fetchTrend(!!prev && (force || !j.rankVersion));
         }
@@ -2951,7 +2953,7 @@
     const ctl = new AbortController();
     const timer = setTimeout(()=>ctl.abort(), timeout);
     try {
-      const res = await fetch(url, {cache:'no-cache', signal:ctl.signal});
+      const res = await fetch(url, {cache:'no-cache', signal:ctl.signal, priority:'high'});
       if (PERSONAL_BASE && res.status === 401){
         location.reload();
         throw new Error('请重新登录站主中心');
@@ -3230,35 +3232,30 @@
   async function fetchTrend(fresh){
     const dt = state.detail;
     if (!dt || !state.d) return;
+    if (dt.detectRegion){
+      dt.detectRegion = false;
+      // 直接打开旧链接时，只有单一区服的游戏默认使用该服。
+      const available = COUNTRIES.filter(([code])=>gameCountryAppid(dt.id,code));
+      if (available.length === 1) state.country = dt.country = available[0][0];
+      saveDetailSelection(dt);
+    }
     const rng = dt.range, baseRng = baseTrendRange(rng), ctry = dt.country || curCountry();
     const dstr = rng === 'hourly' ? detailHourlyKey(dt) : '';
     const isAll = ctry === 'all';
     const version = state.data?.rankVersion;
-    const alive = ()=> version === state.data?.rankVersion && state.detail === dt && dt.range === rng && dt.country === ctry &&
+    const request = dt.request = Symbol();
+    const alive = ()=> dt.request === request && version === state.data?.rankVersion && state.detail === dt && dt.range === rng && dt.country === ctry &&
       (rng !== 'hourly' || detailHourlyKey(dt) === dstr);
-    if (!fresh){
-      const c = isAll ? peekAllTrends(dt.id, baseRng, dstr) : peekTrend(dt.id, baseRng, ctry, dstr);
-      if (c && c.data){
-        dt.loading = false;
-        dt.error = null;
-        dt.data = c.data;
-        render();
-        if (!isAll) ensureAllCmps(dt, false);
-        if (Date.now() - c.ts >= TREND_TTL_MS){
-          (isAll ? loadAllTrends(dt.id, baseRng, false, dstr) : loadTrend(dt.id, baseRng, ctry, false, dstr)).then(j=>{
-            if (!alive()) return;
-            dt.data = j;
-            dt.error = null;
-            if (document.getElementById('chart')) safeDrawChart();
-            else render();
-          }).catch(()=>{});
-        }
-        return;
-      }
-    }
-    dt.loading = true;
+    const cached = !fresh && (isAll ? peekAllTrends(dt.id, baseRng, dstr) : peekTrend(dt.id, baseRng, ctry, dstr));
+    if (cached?.data) dt.data = cached.data;
+    // 换游戏、区服和日期时已清空数据。同一视图后台更新时保留可用曲线。
+    dt.loading = !dt.data;
     dt.error = null;
     render();
+    if (cached?.data){
+      if (!isAll) ensureAllCmps(dt, false);
+      if (Date.now() - cached.ts < TREND_TTL_MS) return;
+    }
     try {
       const j = isAll ? await loadAllTrends(dt.id, baseRng, fresh, dstr) : await loadTrend(dt.id, baseRng, ctry, fresh, dstr);
       if (!alive()) return;
@@ -3269,12 +3266,38 @@
     if (!alive()) return;
     dt.loading = false;
     render();
-    if (!dt.error && !isAll) ensureAllCmps(dt, fresh);
+    if (!dt.error && !isAll && !cached?.data) ensureAllCmps(dt, fresh);
   }
 
   /* ===== 路由（#/game/<id>） ===== */
   let savedListScroll = 0;
-  function route(){
+  // 只跟随当前历史记录，在 F5 和前进/后退时恢复，不改变其他标签页的选择。
+  function saveDetailSelection(dt){
+    const {id,country,range,custom,hourly} = dt;
+    try {
+      history.replaceState({...history.state, detail:{id,country,range,custom,hourly,region:curCountry()}},'');
+    } catch {}
+  }
+  function restoreDetailSelection(dt, initial){
+    const saved = history.state?.detail;
+    if (saved?.id !== dt.id){
+      dt.detectRegion = initial;
+      if (!initial) saveDetailSelection(dt);
+      return;
+    }
+    if (COUNTRY_LABEL[saved.region]) state.country = saved.region;
+    dt.country = saved.country === 'all' ? 'all' : curCountry();
+    const range = saved.range;
+    if (['week','month','3m','year'].includes(range)) dt.range = range;
+    if (range !== 'custom' && range !== 'hourly') return;
+    const period = saved[range];
+    const valid = ds=>typeof ds === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(ds) && addDaysStr(ds,0) === ds;
+    if (!valid(period?.start) || !valid(period?.end) || period.start>period.end || period.end>todayDateStr()) return;
+    if (range === 'custom' && period.start < customBounds().min) return;
+    dt.range = range;
+    dt[range] = period;
+  }
+  function route(initial=false){
     const h = location.hash || '';
     const m = h.match(/^#\/?game\/(\d{1,12})$/);
     const wasView = state.view;
@@ -3286,6 +3309,7 @@
         window.scrollTo(0, 0);
         state.detail = {id: id, country: curCountry(), range: 'week', custom: null, hourly: null, data: null, loading: true, error: null,
           cmps: [], pickerOpen: false, cmpQ: '', dateOpen: false, dateDraft: null, dayOpen: false, dayDraft: null};
+        restoreDetailSelection(state.detail, initial);
         state.view = 'detail';
         if (state.d){
           fetchTrend();
@@ -3308,7 +3332,7 @@
       }, 0);
     }
   }
-  window.addEventListener('hashchange', route);
+  window.addEventListener('hashchange', ()=>route());
 
   /* ===== 事件绑定 ===== */
   function setCountry(c){
@@ -3481,7 +3505,7 @@
   /* ===== 启动：本地快照先秒开，再静默请求一次最新数据 ===== */
   document.getElementById('themeToggle').setAttribute('aria-pressed', String(isDark()));
   restoreDataCache();
-  route();
+  route(true);
   loadData(false);
   function refreshVisibleView(){
     const dt = state.detail;
