@@ -178,6 +178,23 @@ class DataTests(Isolated):
                     self.assertEqual(updates.get_update(gid,'jp')['latest'],expected)
                     self.assertEqual(updates.get_update(gid,'cn')['latest'],'2026-12-23')
 
+    def test_hololive_dreams_jp_pickup_dates(self):
+        # https://spica.wiki/holodori/gachas (pickup only, not duplicate selection pools)
+        # https://hololive-dreams.com/ (character thumbnails)
+        gid = '6756641135'
+        timelines = json.loads((rank_io.BASE / 'up_timeline.json').read_bytes())
+        dates = ['2026-' + md for md in (
+            '07-28 08-07 08-17 08-29 09-08 09-19 09-29 10-07 10-19 10-29 '
+            '11-06 11-14 11-26 12-06 12-16 12-26').split()]
+        with patch.object(updates, '_UP_TIMELINES', timelines), patch.object(
+                updates, '_CACHE', {gid: {'dates':[{'date':'2026-12-25'}]}}):
+            self.assertEqual([ds for ds in updates.get_update_dates(gid,'jp')
+                              if ds <= dates[-1]], dates)
+            self.assertEqual(updates.get_update_dates(gid,'cn'), ['2026-12-25'])
+            for day, expected in [(25,'2026-12-16'), (26,'2026-12-26')]:
+                with patch.object(updates,'now_bj',return_value=datetime(2026,12,day,14)):
+                    self.assertEqual(updates.get_update(gid,'jp')['latest'],expected)
+
     def test_timeline_validation(self):
         row = ['2026-12-28','A / B','a.png','b.png']
         (self.temp/'a.png').touch()

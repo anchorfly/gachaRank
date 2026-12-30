@@ -204,7 +204,8 @@
   .stat{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:12px;
     background:#f7f4ec;border:1px solid #ebe5d8;font-size:12px;color:#736c5d;white-space:nowrap}
   .stat.updated{background:#fff7f2;border-color:#f6d7c6}
-  .stat.up{gap:6px}
+  .stat.up{gap:6px;max-width:100%}
+  .stat.up strong{white-space:normal;word-break:keep-all;overflow-wrap:anywhere;text-wrap:balance}
   .stat.up .up-char{display:inline-flex;align-items:center;gap:6px;min-width:0}
   .stat.up .up-ic{width:28px;height:28px;border-radius:8px;object-fit:cover;flex:none;background:#fff;box-shadow:0 0 0 1px rgba(20,24,31,.08)}
   .stat .sl{font-weight:600;letter-spacing:.02em}
@@ -315,6 +316,8 @@
   .chart text.ptlab.cmp{fill:#0b8f7b}
   .chart text.updlab{fill:#2563eb;font-size:14px;font-weight:800;font-variant-numeric:tabular-nums;paint-order:stroke;stroke:rgba(255,253,249,.97);stroke-width:5;stroke-linejoin:round}
   .chart .updtag image{clip-path:inset(0 round 4px)}
+  .chart .updtag[data-ux]{cursor:pointer}
+  .chtip .up-roster{white-space:normal;max-width:245px;word-break:keep-all;overflow-wrap:anywhere}
   .chtip{position:absolute;display:none;pointer-events:none;background:#14181f;border:1px solid rgba(255,255,255,.08);
     border-radius:12px;padding:9px 12px;font-size:12px;color:#fff;white-space:nowrap;z-index:5;
     box-shadow:0 18px 38px -14px rgba(20,24,31,.5);line-height:1.5;transform:translateX(-50%)}
@@ -806,6 +809,26 @@
       const x = Math.max(minX, Math.min(maxLeft, ux - w / 2));
       return {ux: ux, up: up, label: label, w: w, x: x, maxLeft: maxLeft, iconWidth: iconWidth};
     }).filter(it=> it.up || !onlyKnownUp);
+    // 多人池名单放不下时，头像仍对齐开池日，完整名单可在提示框查看。
+    const crowded = items.some((it,i)=>it.w > maxX-minX ||
+      (i >= maxRows && it.w > 200 && it.ux-items[i-maxRows].ux < it.w));
+    if (crowded && items.every(it=>it.up?.icons.length)){
+      let lanes = 1, size = ic;
+      for (; lanes <= maxRows; lanes++){
+        size = items.reduce((s,it,i)=>i < lanes ? s :
+          Math.min(s,Math.floor(it.ux-items[i-lanes].ux)-2),ic);
+        if (size >= 18 || lanes === maxRows) break;
+      }
+      size = Math.max(12,size);
+      return items.map((it,i)=>{
+        const icons = items.length === 1 ? it.up.icons : it.up.icons.slice(0,1);
+        const width = icons.length*(size+3)-3;
+        const left = icons.length === 1 ? it.ux-size/2 : Math.max(minX,Math.min(maxX-width,it.ux-width/2));
+        const cy = mt-44-(i%lanes)*rowGap;
+        return '<g class="updtag" data-ux="'+it.ux+'" data-date="'+it.up.date+'" aria-label="'+esc(it.up.name)+'">'+
+          upIconsSvg({icons},left,cy,size)+'</g>';
+      }).join('');
+    }
     const rows = Array.from({length: maxRows}, ()=>[]);
     const fit = (iv, x, w)=> x + w + 6 <= iv.x || iv.x + iv.w + 6 <= x;
     const freeAt = (r, x, w)=> rows[r].every(iv=> fit(iv, x, w));
@@ -1955,7 +1978,8 @@
       });
       fdots.innerHTML = fd;
       let tipHtml = '<b>'+fmtBjDateHour(ts)+'</b>';
-      if (events.some(ev=> ev.ds === fmtFullDate(ts))) tipHtml += '<div>更新日（仅标注日期）</div>';
+      const event = events.find(ev=>ev.ds === fmtFullDate(ts));
+      if (event) tipHtml += event.up && !compare ? upTip(event.up) : '<div>更新日（仅标注日期）</div>';
       entries.forEach(e=>{
         const v = e.vals[i];
         const nm = e.isMain && entries.length > 1 ? (gNow.name || '本游戏') : (e.isMain ? e.label : e.name);
@@ -1973,10 +1997,7 @@
       tip.style.left = (left + (srect.left - brect.left)) + 'px';
       tip.style.top = (Math.max(4, (yTop != null ? yTop - 24 - tip.offsetHeight : mt + 8)) + (srect.top - brect.top)) + 'px';
     }
-    hit.addEventListener('pointermove', ev=> showTipAt(ev.clientX));
-    hit.addEventListener('pointerdown', ev=> showTipAt(ev.clientX));
-    hit.addEventListener('pointerleave', ev=>{ if (ev.pointerType !== 'touch') hideChartTip(); });
-    hit.addEventListener('pointercancel', hideChartTip);
+    bindChartTips(hit, svgEl, showTipAt);
   }
   function drawAllCountriesChart(box, dt, legendEl){
     const d = dt.data || {};
@@ -2190,6 +2211,7 @@
       });
       fdots.innerHTML = fd;
       let tipHtml = '<b>'+dates[i]+'</b>';
+      tipHtml += upTip(tlMap.get(dates[i]));
       entries.forEach(e=>{
         const cv = e.vals[i];
         tipHtml += '<div class="trow"><i style="background:'+e.color+'"></i><span class="tn">'+esc(e.label)+'</span><span class="tv">'+(cv != null ? '#' + cv : '未上榜')+'</span></div>';
@@ -2206,10 +2228,7 @@
       tip.style.left = (left + (srect.left - brect.left)) + 'px';
       tip.style.top = (Math.max(4, (yTop != null ? yTop - 24 - tip.offsetHeight : mt + 8)) + (srect.top - brect.top)) + 'px';
     }
-    hit.addEventListener('pointermove', ev=> showTipAt(ev.clientX));
-    hit.addEventListener('pointerdown', ev=> showTipAt(ev.clientX));
-    hit.addEventListener('pointerleave', ev=>{ if (ev.pointerType !== 'touch') hideChartTip(); });
-    hit.addEventListener('pointercancel', hideChartTip);
+    bindChartTips(hit, svgEl, showTipAt);
   }
   function safeDrawChart(){
     try { drawChart(); }
@@ -2522,6 +2541,7 @@
       });
       fdots.innerHTML = fd;
       let tipHtml = '<b>'+ptDates[i]+'</b><div class="trow"><i style="background:'+COLOR+'"></i><span class="tn">'+esc(hasCmp ? (gNow.name || '本游戏') : picked.label)+'</span><span class="tv">'+(p.v != null ? '#' + p.v : '未上榜')+'</span></div>';
+      if (!hasCmp) tipHtml += upTip(tlMap.get(ptDates[i]));
       activeComps.forEach(c=>{
         const cv = c.vals[i];
         tipHtml += '<div class="trow"><i style="background:'+c.color+'"></i><span class="tn">'+esc(c.game.name)+'</span><span class="tv">'+(cv != null ? '#' + cv : '未上榜')+'</span></div>';
@@ -2538,10 +2558,23 @@
       tip.style.left = (left + (srect.left - brect.left)) + 'px';
       tip.style.top = (Math.max(4, (yTop != null ? yTop - 24 - tip.offsetHeight : mt + 8)) + (srect.top - brect.top)) + 'px';
     }
+    bindChartTips(hit, svgEl, showTipAt);
+  }
+  function bindChartTips(hit, svgEl, showTipAt){
     hit.addEventListener('pointermove', ev=> showTipAt(ev.clientX));
     hit.addEventListener('pointerdown', ev=> showTipAt(ev.clientX));
     hit.addEventListener('pointerleave', ev=>{ if (ev.pointerType !== 'touch') hideChartTip(); });
     hit.addEventListener('pointercancel', hideChartTip);
+    svgEl.querySelectorAll('.updtag[data-ux]').forEach(tag=>{
+      const show = ()=>showTipAt(svgEl.getBoundingClientRect().left + Number(tag.dataset.ux));
+      tag.addEventListener('pointerenter',show);
+      tag.addEventListener('pointerdown',show);
+      tag.addEventListener('pointerleave',ev=>{ if (ev.pointerType !== 'touch') hideChartTip(); });
+      tag.addEventListener('pointercancel',hideChartTip);
+    });
+  }
+  function upTip(up){
+    return up ? '<div class="up-roster">UP · '+esc(up.name)+'</div>' : '';
   }
   function hideChartTip(){
     const focus = document.getElementById('chFocus');

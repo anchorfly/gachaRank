@@ -329,6 +329,43 @@ async function verifyUma(browser, width) {
   console.log('Uma JP OK',width);
 }
 
+async function verifyHolo(browser, width){
+  const page = await browser.newPage({viewport:{width,height:850},hasTouch:width<600});
+  page.setDefaultTimeout(5000);
+  await page.clock.setFixedTime(new Date('2026-12-30T04:00:00Z'));
+  const gid = '6756641135', title = 'ときのそら / AZKi / 風真いろは';
+  await page.route('**/*',route=>{
+    const u = new URL(route.request().url());
+    if (u.origin !== origin) return route.fulfill({status:204});
+    if (u.pathname.includes('/trends/') || u.pathname === '/api/trend'){
+      const points = Array.from({length:365},(_,i)=>[Date.UTC(2025,11,31+i,4),20+i%30]);
+      return route.fulfill({json:{ok:true,game_id:gid,country:'jp',range:'year',
+        sdate:'2025-12-31',edate:'2026-12-30',update_dates:['2026-12-25'],
+        series:[{id:'36',name:'总榜',points}]}});
+    }
+    return route.continue();
+  });
+  await page.goto(url);
+  await page.click('#countrySeg [data-country="jp"]');
+  const row = page.locator('.row[data-id="'+gid+'"]');
+  assert.equal(await row.locator('.u-date').textContent(),'2026-12-26');
+  assert.equal(await row.locator('.cup-nm').textContent(),title);
+  await row.locator('a.gname').click();
+  await page.click('[data-range="year"]');
+  const tags = page.locator('#chart .updtag[data-date]');
+  await tags.first().waitFor();
+  assert.equal(await tags.count(),16);
+  assert.equal(await page.locator('#chart line[stroke-dasharray="4 4"]').count(),16);
+  assert.equal(await tags.first().getAttribute('data-date'),'2026-07-28');
+  assert.equal(await tags.last().getAttribute('data-date'),'2026-12-26');
+  assert.ok(await page.locator('.stat.up').evaluate(el=>el.getBoundingClientRect().right <= innerWidth));
+  if (width < 600) await tags.last().tap();
+  else await tags.last().hover();
+  assert.equal(await page.locator('#chtip .up-roster').textContent(),'UP · '+title);
+  await page.close();
+  console.log('Hololive JP OK',width);
+}
+
 async function verifyHourlyUpdates(browser, width){
   const page = await browser.newPage({viewport:{width,height:850}, timezoneId:'America/Los_Angeles'});
   page.setDefaultTimeout(5000);
@@ -503,6 +540,7 @@ async function verifyPages(browser) {
     for (const width of [1280,390,320]) await verifyHourlyUpdates(browser,width);
     await verifyPolling(browser);
     for (const width of [1280,390,320]) await verifyUma(browser,width);
+    for (const width of [1280,390,320]) await verifyHolo(browser,width);
     for (const width of [1280,390,320]) await verify(browser,width);
     await verifyPages(browser);
   } finally { await browser.close(); }
