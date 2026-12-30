@@ -33,6 +33,7 @@ def portrait(url, images):
         return url
     parts = urlsplit(url)
     hosts = {'pamyun.com','images.microcms-assets.io','gametora.com','media.prts.wiki','schaledb.com'}
+    hosts.update({'patchwiki.biligame.com','wuwatracker.com'})
     if parts.scheme != 'https' or parts.netloc not in hosts:
         raise ValueError('unknown portrait host')
     with Image.open(io.BytesIO(src.download(url,2_000_000)),formats=['JPEG','WEBP','PNG']) as im:
@@ -66,10 +67,17 @@ def refresh(state, now, read, *, force=False):
             days = copy.deepcopy(old['days'])
             cutoff = max(SEED[key]['days'])
             latest = ''
-            for day, name, url, end in read(key):
+            known = {item[0]:day for day,group in days.items() for item in group} if key==src.WUWA else {}
+            schedule = read(key)
+            if key==src.WUWA and schedule is None:
+                result['feeds'][key]['checked'] = stamp
+                continue
+            for day, name, url, end in schedule:
                 latest = max(day,latest)
                 if day <= cutoff or day > now.astimezone(src.JST).date().isoformat():
                     continue
+                if name in known and known[name]!=day:
+                    continue  # A later rerun can outlive the debut on a rolling calendar.
                 validate(day,name,end)
                 group = days.setdefault(day,[])
                 hit = next((item for item in group if item[0]==name),None)
@@ -131,7 +139,8 @@ def timeline(base, state):
         gid,region = key.split('/')
         if gid not in timelines:
             continue
-        rows = {row[0]:row for row in timelines[gid][region]}
+        base_rows = timelines[gid] if region=='all' else timelines[gid][region]
+        rows = {row[0]:row for row in base_rows}
         windows[key] = {}
         for day, group in feed['days'].items():
             rows.setdefault(day,[day,' / '.join(x[0] for x in group),*[x[1] for x in group]])
@@ -139,7 +148,11 @@ def timeline(base, state):
             names = rows[day][1].split(' / ')
             if all(n in ends for n in names):
                 windows[key][day] = [ends[n] for n in names]
-        timelines[gid][region] = [rows[ds] for ds in sorted(rows)]
+        ordered = [rows[ds] for ds in sorted(rows)]
+        if region=='all':
+            timelines[gid] = ordered
+        else:
+            timelines[gid][region] = ordered
         if gid==src.UMA and region=='jp':
             timelines[gid]['default'] = timelines[gid]['jp']
     return timelines, windows

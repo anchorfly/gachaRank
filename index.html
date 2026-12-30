@@ -701,15 +701,17 @@
   function currentUp(gid, country){
     const ds = todayDateStr();
     const region = country || curCountry();
-    const key = gid+'/'+region;
+    const raw = upRawFor(gid);
+    const shared = Array.isArray(raw);
+    const key = (UP_ALIAS[gid] || gid)+'/'+(shared ? 'all' : region);
     const windows = UP_WINDOWS[key];
     const latest = upForDate(gid, ds, region);
     if (!windows || !latest || !windows[latest.date]) return latest;
     const active = [], now = Date.now()/1000;
-    for (const [day, label, ...icons] of UP_TIMELINES[gid][region]){
+    for (const [day, label, ...icons] of (shared ? raw : raw[region])){
       if (day > ds) break;
-      // 麻雀同期开多个池，其他来源按最新一期轮换。
-      if (String(gid) !== HOLOJONG && day !== latest.date) continue;
+      // 共用时间线和麻雀可同时开放多个限时池。
+      if (!shared && String(gid) !== HOLOJONG && day !== latest.date) continue;
       const ends = windows[day];
       const names = label.split(' / ');
       icons.forEach((icon,i)=>{

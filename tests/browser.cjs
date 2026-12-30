@@ -6,6 +6,33 @@ const url = process.argv[2] || 'http://127.0.0.1:8788/';
 const origin = new URL(url).origin;
 assert.equal(new URL(url).hostname, '127.0.0.1');
 
+async function verifySharedPickups(browser,width){
+  const page = await browser.newPage({viewport:{width,height:850}});
+  page.setDefaultTimeout(5000);
+  await page.route('**/*',route=>new URL(route.request().url()).origin===origin
+    ? route.continue() : route.fulfill({status:204}));
+  const row = id=>page.locator('.row[data-id="'+id+'"]');
+  await page.clock.setFixedTime(new Date('2026-12-30T04:00:00Z'));
+  await page.goto(url);
+  for (const [id,title] of [['1467190251','安娜丝塔夏 / 达妮卡'],['1569029742','安娜丝塔夏 / 达妮卡'],
+          ['1523037824','艾莲 / 耀嘉音'],['1606359076','挽昼 / 知更鸟'],['6450693428','安娜']]){
+    assert.equal(await row(id).locator('.cup-nm').textContent(),title);
+    await row(id).scrollIntoViewIfNeeded();
+    const imgs = row(id).locator('.cup-ic');
+    assert.equal(await imgs.count(),title.split(' / ').length);
+    await imgs.evaluateAll(list=>Promise.all(list.map(img=>img.decode())));
+  }
+  await row('1467190251').locator('a.gname').click();
+  assert.equal(await page.locator('.stat.up strong').textContent(),'安娜丝塔夏 / 达妮卡');
+  await page.clock.setFixedTime(new Date('2027-01-05T10:00:00Z'));
+  await page.goto(url);
+  await row('1467190251').waitFor();
+  for (const id of ['1467190251','1569029742']) assert.equal(await row(id).locator('.cup').count(),0);
+  assert.equal(await row('6450693428').locator('.cup-nm').textContent(),'安娜');
+  await page.close();
+  console.log('Shared pickup windows OK',width);
+}
+
 async function verifyDetailScroll(browser, width) {
   const page = await browser.newPage({viewport:{width, height:850}, hasTouch:width<600});
   page.setDefaultTimeout(5000);
@@ -778,6 +805,7 @@ async function verifyPages(browser) {
   ];
   const browser = await chromium.launch({executablePath:paths.find(p=>p && existsSync(p))});
   try {
+    for (const width of [1280,390]) await verifySharedPickups(browser,width);
     for (const width of [1280,390,320]) await verifyDetailScroll(browser,width);
     for (const width of [1280,390,320]) await verifyApps(browser,width);
     for (const width of [1280,390,320]) await verifyHourlyUpdates(browser,width);

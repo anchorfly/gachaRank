@@ -10,6 +10,12 @@ from bs4 import BeautifulSoup
 from urllib3.util.retry import Retry
 
 JST = timezone(timedelta(hours=9))
+BEIJING = timezone(timedelta(hours=8))
+HOYO = {'1467190251/all':('ys','往期祈愿'), '1523037824/all':('sr','历史跃迁'),
+        '1606359076/all':('zzz','往期调频')}
+BWIKI = 'https://wiki.biligame.com/'
+WUWA = '6450693428/all'
+TRACKER = 'https://wuwatracker.com'
 JONG = '6762111285/jp'
 DREAMS = '6756641135/jp'
 UMA = '1544031895'
@@ -20,6 +26,8 @@ DREAMS_URL = 'https://spica.wiki/holodori/gachas'
 TORA = 'https://gametora.com'
 REGIONS = {'jp':'', 'kr':'ko/', 'us':'en/'}
 SOURCES = {JONG: JONG_URL, DREAMS: DREAMS_URL, ARK:'https://prts.wiki/w/卡池一览',
+           **{key: BWIKI+game+'/卡池计时器' for key,(game,_) in HOYO.items()},
+           WUWA: TRACKER+'/zh-CN/timeline',
            BLUE:'https://schaledb.com/data/config.json',
            **{UMA+'/'+r: TORA+'/umamusume/gacha' for r in REGIONS}}
 
@@ -144,6 +152,98 @@ def blue_archive(config, students, now):
             yield day,student['Name'],url,banner['end']
 
 
+def hoyo(timer, history, game, now):
+    """Match first appearances against the character banner, not its paired weapon."""
+    tab = BeautifulSoup(timer,'html.parser').select_one('.resp-tab-content')
+    heading, grade = ('S级代理人','S级代理人') if game=='zzz' else ('五星角色','5星角色')
+    if not tab or not tab.get_text(strip=True).startswith(heading):
+        raise ValueError('missing character timer')
+    periods = {}
+    for th in BeautifulSoup(history,'html.parser').find_all('th',string=re.compile(r'^\s*'+grade+r'\s*$')):
+        table = th.find_parent('table')
+        fields = {row.th.get_text(strip=True):row.td.get_text(strip=True)
+                  for row in table.find_all('tr') if row.th and row.td}
+        if '版本' not in fields or '时间' not in fields:
+            continue
+        for link in th.find_parent('tr').select('td a[title]'):
+            periods[fields['版本'],link['title']] = fields['时间']
+    for card in tab.select('.Gacha[data-upnum="1"]'):
+        link = card.select_one('.Gacha-img a[title]')
+        info = card.get_text(' ',strip=True)
+        match = re.search(r'UP版本：\s*(\S+)\s*UP时间：\s*(\d{4}/\d\d/\d\d)',info)
+        if not match or not link or match[2]<'2026/12/01':
+            continue
+        version, day = match.groups()
+        name = link['title']
+        if day.replace('/','-') > now.astimezone(BEIJING).date().isoformat():
+            continue
+        period = periods.get((version,name),'')
+        bounds = re.split(r'\s*[~～]\s*',period)
+        if len(bounds)!=2:
+            raise ValueError('missing banner period for '+name)
+        start, end = bounds
+        if start == version.removesuffix('上半')+'版本更新后' or start.startswith(day+' 06:00'):
+            # A maintenance start isn't a playable banner. Wait for the normal reopening.
+            start = day+' 11:00'
+        if not start.startswith(day+' '):
+            raise ValueError('conflicting banner dates for '+name)
+        if datetime.fromisoformat(start.replace('/','-')).replace(tzinfo=BEIJING) > now:
+            continue
+        stop = datetime.fromisoformat(end.replace('/','-')).replace(tzinfo=BEIJING)
+        extra = 1 if stop.second==59 else 60 if stop.minute==59 else 0
+        url = re.sub(r'/thumb/(.+?\.png)/[^/]+$',r'/\1',link.img['src'])
+        yield day.replace('/','-'),name,url,int(stop.timestamp())+extra
+
+
+# Five-star roster before the 4.0 debut. The tracker also lists reruns without a flag.
+WUWA_PRIOR = {1104,1105,1107,1108,1109,1110,1203,1205,1206,1207,1208,1209,1210,1211,1212,
+              1301,1302,1304,1305,1306,1308,1310,1311,1312,1404,1405,1406,1407,1409,1410,
+              1411,1412,1413,1501,1503,1505,1506,1507,1508,1509,1510,1511,1512,1603,1604,
+              1606,1607,1608,1610}
+
+
+def tracker_records(html):
+    """Read the embedded JSON only. Next can split one record across several scripts."""
+    parts = []
+    for script in BeautifulSoup(html,'html.parser').find_all('script'):
+        text = (script.string or '').strip()
+        if text.startswith('self.__next_f.push([1,'):
+            parts.append(json.loads(text[text.index('['):text.rindex(']')+1])[1])
+    for line in ''.join(parts).splitlines():
+        value = line.partition(':')[2]
+        if (value.startswith('{') and '"banners":' in value) or (value.startswith('[{') and '"gid":' in value):
+            yield json.loads(value)
+
+
+def wuwa(calendar, catalog, now):
+    banners = next(x['banners'] for x in tracker_records(calendar) if isinstance(x,dict))
+    roster = next(x for x in tracker_records(catalog) if isinstance(x,list) and x and 'gid' in x[0])
+    characters = {c['slug']:c for c in roster if c['rarity']==5}
+    seen = set()
+    matched = False
+    for b in sorted(banners,key=lambda b:b['startDate']):
+        if not b['banner']['isBannerEvent'] or b['name'].endswith(' Weapon Banner'):
+            continue
+        start, end = (datetime.fromisoformat(b[k]).replace(tzinfo=BEIJING) for k in ('startDate','endDate'))
+        if start>now:
+            continue
+        title = b['name'].removesuffix(' Banner').lower().replace(' ','-')
+        matches = [c for slug,c in characters.items() if title.endswith('-'+slug) or title==slug]
+        if len(matches)!=1 or not b['name'].endswith(' Banner'):
+            raise ValueError('unmatched resonator: '+b['name'])
+        matched = True
+        c = matches[0]
+        if c['gid'] in WUWA_PRIOR or c['gid'] in seen:
+            continue
+        seen.add(c['gid'])
+        path = c['iconSrc']['url']
+        if not path.startswith('/api/character-icons/file/'):
+            raise ValueError('unknown resonator image')
+        yield start.date().isoformat(),c['name'],TRACKER+path,int(end.timestamp())+1
+    if not matched:
+        raise ValueError('no released character banners')
+
+
 def reader(now, timelines):
     # Share the catalog and manifest only within this poll.
     @lru_cache(None)
@@ -157,6 +257,12 @@ def reader(now, timelines):
         return data(f'{TORA}/data/umamusume/{key}.{version}.json')
 
     def read(key):
+        if key in HOYO:
+            game, page = HOYO[key]
+            return hoyo(download(SOURCES[key]).decode(),download(BWIKI+game+'/'+page).decode(),game,now)
+        if key == WUWA:
+            # Only a validated calendar containing exclusively old characters may report no debut.
+            return list(wuwa(download(SOURCES[key]).decode(),download(TRACKER+'/zh-CN/characters').decode(),now)) or None
         if key == ARK:
             return arknights(download(SOURCES[key]).decode(),now)
         if key == BLUE:

@@ -14,6 +14,57 @@ ICON = 'https://pamyun.com/avatar.jpg'
 
 
 class PickupTests(unittest.TestCase):
+    def test_hoyo_checks_character_history_date_and_debut(self):
+        for game,_ in source.HOYO.values():
+            heading,grade = ('S级代理人','S级代理人') if game=='zzz' else ('五星角色','5星角色')
+            card = ('<div class="Gacha" data-upnum="1"><div class="Gacha-img">'
+                    '<a title="角色甲"><img src="https://patchwiki.biligame.com/images/ys/thumb/a/b/a.png/45px-a.png"></a>'
+                    '</div>UP版本：5.0上半 UP时间：2027/01/31</div>')
+            timer = ('<div class="resp-tab-content">'+heading+card+card.replace('角色甲','角色乙')
+                     +card.replace('角色甲','复刻').replace('upnum="1"','upnum="2"')
+                     +'</div><div class="resp-tab-content">武器'+card.replace('角色甲','武器')+'</div>')
+            table = ('<table><tr><th>时间</th><td>5.0版本更新后 ~ 2027/02/10 11:59</td></tr>'
+                     '<tr><th>版本</th><td>5.0上半</td></tr><tr><th>'+grade+'</th>'
+                     '<td><a title="角色甲"></a></td></tr></table>')
+            history = table+table.replace('角色甲','角色乙')
+            self.assertEqual(list(source.hoyo(timer,history,game,NOW.replace(hour=2))),[])
+            rows = list(source.hoyo(timer,history,game,NOW))
+            self.assertEqual([r[1] for r in rows],['角色甲','角色乙'])
+            self.assertEqual(rows[0][2],'https://patchwiki.biligame.com/images/ys/a/b/a.png')
+            self.assertEqual(rows[0][3],datetime(2027,2,10,4,tzinfo=timezone.utc).timestamp())
+            with self.assertRaises(ValueError):
+                list(source.hoyo(timer,history.replace('5.0版本更新后','2027/01/30 12:00'),game,NOW))
+
+    def test_wuwa_roster_rerun_and_exact_start(self):
+        def page(obj):
+            text = '17:'+json.dumps(obj)+'\n'
+            return ''.join('<script>self.__next_f.push('+json.dumps([1,s])+')</script>'
+                           for s in [text[:24],text[24:]])
+        char = dict(gid=1513,slug='lucielle',name='露希尔',rarity=5,
+                    iconSrc={'url':'/api/character-icons/file/lucielle-icon.webp'})
+        roster = page([char,dict(char,slug='denia',name='达妮娅',gid=1211)])
+        event = dict(name='Aubade of Sands and Tears Lucielle Banner',startDate='2027-01-14 10:00',
+                     endDate='2027-02-01 11:59:59',banner={'isBannerEvent':True})
+        calendar = page({'banners':[event,dict(event,name='X Denia Banner',startDate='2027-01-01 11:00'),
+                                     dict(event,name='X Lucielle Weapon Banner')]})
+        start = datetime(2027,1,14,2,tzinfo=timezone.utc)
+        self.assertEqual(list(source.wuwa(calendar,roster,start.replace(hour=1,minute=59))),[])
+        rows = list(source.wuwa(calendar,roster,start))
+        self.assertEqual(rows,[('2027-01-14','露希尔',source.TRACKER+char['iconSrc']['url'],
+                                 datetime(2027,2,1,4,tzinfo=timezone.utc).timestamp())])
+        key = source.WUWA
+        state = {'feeds':{key:pickups.SEED[key]},'images':{}}
+        with patch.object(source,'download',return_value=(Path(rank_io.BASE)/'up/hj_su.png').read_bytes()):
+            updated = pickups.refresh(state,NOW,lambda _:rows)
+        self.assertEqual(len(updated['images']),1)
+        new = pickups.refresh(updated,NOW,lambda _:[('2027-01-31',*rows[0][1:])],force=True)
+        self.assertEqual(updated,new)
+        base = {'6450693428':[['2026-12-22','安娜','6450693428.png']]}
+        merged, windows = pickups.timeline(base,new)
+        self.assertEqual(merged['6450693428'][-1][1],'露希尔')
+        self.assertEqual(windows[key][rows[0][0]],[rows[0][-1]])
+        self.assertEqual(len(base['6450693428']),1)
+
     def test_arknights_excludes_reruns_and_normal_rotation(self):
         def row(banner):
             return (f'<tr><td>{banner}</td><td>2027-01-01 12:00~<br>2027-01-15 03:59</td>'

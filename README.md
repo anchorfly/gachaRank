@@ -39,6 +39,10 @@ Render 在后台每 3 小时核对一次卡池，失败的分服保留原记录�
 | 赛马娘 日服、韩服、美服 | [GameTora](https://gametora.com/umamusume/gacha) | 新登场的培育角色，排除支援卡和纯复刻。美服按公告 UTC 日期 |
 | 明日方舟 国服 | [PRTS](https://prts.wiki/w/卡池一览) | 限时寻访的六星角色，排除复刻、联合行动及常驻轮换 |
 | 蔚蓝档案 日服 | [Schale DB](https://schaledb.com/) | 当前招募的 UP 角色，已抓取的各期会保留。来源只列当期，持续中断跨过整期时无法回溯 |
+| 原神、崩坏：星穹铁道、绝区零 | BWIKI [祈愿](https://wiki.biligame.com/ys/往期祈愿)、[跃迁](https://wiki.biligame.com/sr/历史跃迁)、[调频](https://wiki.biligame.com/zzz/往期调频) | 各自的卡池计时器提供首次 UP 的五星或 S 级角色、日期和头像，按角色和版本核对历史表的起止时间 |
+| 鸣潮 | WuWa Tracker [时间线](https://wuwatracker.com/zh-CN/timeline)和[共鸣者](https://wuwatracker.com/zh-CN/characters) | 按五星角色匹配中文名、头像和时间。排除 4.0 之前已登场的角色和后续已记录的复刻。跨过整个展示期可能漏记 |
+
+以上四款沿用各地区和云游戏共用的时间线（`/all`），按北京时间判断，海外服可能存在时差。只标注首发角色，纯复刻期间可能没有当期 UP。仅写“版本更新后”或写维护开始时间的首期按当天 11 时起检查，实际开服可能提前或推迟。已结束的池保留在趋势图中。每轮各读取两张公开表，发现新角色才单独下载头像。
 
 查看 `/live/status` 的 `pickups`。每个游戏和分服的 `checked` 为上次成功核对的 Unix 秒数，0 表示尚未成功。`latest` 为最近开池日，可能早于核对日期。数据源晚发或停止更新时，榜单也会滞后。其他游戏仍使用已有记录或版本公告。
 
