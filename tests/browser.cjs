@@ -331,11 +331,10 @@ async function verifyUma(browser, width) {
   console.log('Uma JP OK',width);
 }
 
-async function verifyHolo(browser, width){
+async function holoPage(browser, width, gid){
   const page = await browser.newPage({viewport:{width,height:850},hasTouch:width<600});
   page.setDefaultTimeout(5000);
   await page.clock.setFixedTime(new Date('2026-12-30T04:00:00Z'));
-  const gid = '6756641135', title = 'ときのそら / AZKi / 風真いろは';
   await page.route('**/*',route=>{
     const u = new URL(route.request().url());
     if (u.origin !== origin) return route.fulfill({status:204});
@@ -350,6 +349,12 @@ async function verifyHolo(browser, width){
   await page.goto(url);
   await page.click('#countrySeg [data-country="jp"]');
   const row = page.locator('.row[data-id="'+gid+'"]');
+  return {page,row};
+}
+
+async function verifyHolo(browser, width){
+  const gid = '6756641135', title = 'ときのそら / AZKi / 風真いろは';
+  const {page,row} = await holoPage(browser,width,gid);
   assert.equal(await row.locator('.u-date').textContent(),'2026-12-26');
   assert.equal(await row.locator('.cup-nm').textContent(),title);
   await row.locator('a.gname').click();
@@ -411,6 +416,34 @@ async function verifyHolo(browser, width){
   }
   await page.close();
   console.log('Hololive JP OK',width);
+}
+
+async function verifyHoloJong(browser,width){
+  const {page,row} = await holoPage(browser,width,'6762111285');
+  assert.equal(await row.locator('.u-date').textContent(),'2026-12-29');
+  assert.equal(await row.locator('.cup-nm').textContent(),'響咲リオナ / 水宮枢 / ラプラス・ダークネス');
+  await row.locator('a.gname').click();
+  await page.click('[data-range="year"]');
+  const tags = page.locator('#chart .up-column');
+  await tags.first().waitFor();
+  assert.deepEqual(await tags.evaluateAll(xs=>xs.map(t=>t.querySelectorAll('image').length)),[4,3,1,1,3,1,3]);
+  assert.equal(await page.locator('#chart .updname').count(),0);
+  assert.ok(await tags.evaluateAll(xs=>xs.map(t=>t.querySelector('image').getBoundingClientRect())
+    .every((box,i,boxes)=>!i || box.left >= boxes[i-1].right)));
+  if (width === 1280){
+    await page.click('a.back');
+    for (const [when,expected] of [['2027-01-05T02:59:59Z',3],['2027-01-05T03:00:00Z',2],['2027-01-26T01:00:00Z',0]]){
+      await page.clock.setFixedTime(new Date(when));
+      await page.click('#countrySeg [data-country="cn"]');
+      await page.click('#countrySeg [data-country="jp"]');
+      await row.waitFor();
+      const icons = await row.locator('.cup-ic').evaluateAll(xs=>xs.map(x=>x.dataset.ic));
+      const dec29 = ['hj_riona.png','hj_su.png','hj_laplus.png'];
+      assert.deepEqual(icons.filter(name=>dec29.includes(name)),dec29.slice(0,expected));
+    }
+  }
+  await page.close();
+  console.log('HoloJong JP OK',width);
 }
 
 async function verifyLaunchRegions(browser){
@@ -617,6 +650,7 @@ async function verifyPages(browser) {
     await verifyPolling(browser);
     for (const width of [1280,390,320]) await verifyUma(browser,width);
     for (const width of [1280,390,320]) await verifyHolo(browser,width);
+    for (const width of [1280,390,320]) await verifyHoloJong(browser,width);
     await verifyLaunchRegions(browser);
     for (const width of [1280,390,320]) await verify(browser,width);
     await verifyPages(browser);

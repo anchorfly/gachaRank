@@ -195,6 +195,20 @@ class DataTests(Isolated):
                 with patch.object(updates,'now_bj',return_value=datetime(2026,12,day,14)):
                     self.assertEqual(updates.get_update(gid,'jp')['latest'],expected)
 
+    def test_hololive_mahjong_jp_pickup_dates(self):
+        # https://pamyun.com/holo-mahjong/gacha/
+        # https://prtimes.com/main/html/rd/p/000001303.000030268.html
+        # https://x.com/hololivemahjong/status/2137836475907740060
+        gid = '6762111285'
+        timelines = json.loads((rank_io.BASE / 'up_timeline.json').read_bytes())
+        dates = ['2026-' + md for md in '11-25 12-01 12-08 12-13 12-15 12-22 12-29'.split()]
+        with patch.object(updates, '_UP_TIMELINES', timelines), patch.object(
+                updates, '_CACHE', {}), patch.object(updates,'now_bj',return_value=datetime(2026,12,30,12)):
+            self.assertEqual([ds for ds in updates.get_update_dates(gid,'jp')
+                              if ds <= '2026-12-30'], dates)
+            self.assertEqual(updates.get_update(gid,'jp')['latest'],dates[-1])
+            self.assertEqual(updates.get_update_dates(gid,'cn'), [])
+
     def test_timeline_validation(self):
         row = ['2026-12-28','A / B','a.png','b.png']
         (self.temp/'a.png').touch()

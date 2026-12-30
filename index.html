@@ -675,6 +675,17 @@
       '<div class="personal-bar"><span><strong>自用榜单</strong> · 不计入统计</span><a href="/admin">站主中心</a></div>');
   }
   const UP_TIMELINES = {};
+  const HOLOJONG = '6762111285';
+  // 日服麻雀的周轮换、生日池、限定池并行。按开池日、头像顺序列出下架时刻（日本时间，右端不含）。
+  const HOLOJONG_ENDS = {
+    '2026-11-25':['2026-12-01T10:00'],
+    '2026-12-01':['2026-12-29T10:00','2026-12-29T10:00','2026-12-08T12:00'],
+    '2026-12-08':['2026-12-15T12:00'],
+    '2026-12-13':['2026-12-16T00:00'],
+    '2026-12-15':['2026-12-29T10:00','2026-12-29T10:00','2026-12-22T12:00'],
+    '2026-12-22':['2026-12-29T12:00'],
+    '2026-12-29':['2027-01-26T10:00','2027-01-26T10:00','2027-01-05T12:00']
+  };
   const UP_ALIAS = {'1569029742':'1467190251','6475038985':'1523037824','6503421200':'1606359076','6478398975':'6450693428'};
   // 每个日期一个卡池，名称后可依次列出同池角色图标。
   function upEntry(row){
@@ -694,9 +705,19 @@
     return upEntry(lookup(arr));
   }
   function currentUp(gid, country){
-    const p = bjParts(Date.now());
-    const ds = p.y + '-' + pad2(p.mo) + '-' + pad2(p.d);
-    return upForDate(gid, ds, country || curCountry());
+    const ds = todayDateStr();
+    const region = country || curCountry();
+    if (String(gid) !== HOLOJONG || region !== 'jp') return upForDate(gid, ds, region);
+    const active = [], now = Date.now();
+    for (const [day, label, ...icons] of UP_TIMELINES[HOLOJONG]?.jp || []){
+      if (day > ds) break;
+      const ends = HOLOJONG_ENDS[day];
+      const names = label.split(' / ');
+      icons.forEach((icon,i)=>{
+        if (ends && now < Date.parse((ends[i] || ends[0])+'+09:00')) active.push({icon,name:names[i]});
+      });
+    }
+    return active.length ? {name:active.map(a=>a.name).join(' / '),icons:active.map(a=>a.icon)} : null;
   }
   const UP_PAGES_BASE = 'https://anchorfly.github.io/gachaRank/up/';
   const UP_CDN_BASE = 'https://cdn.jsdelivr.net/gh/anchorfly/gachaRank@main/up/';
@@ -765,7 +786,8 @@
       });
       if (!uniq.length) return;
       const entry = upEntry(uniq[0]);
-      entry.stacked = String(gid) === '6756641135';
+      entry.mahjong = String(gid) === HOLOJONG;
+      entry.stacked = entry.mahjong || String(gid) === '6756641135';
       if (uniq.length > 1){
         entry.name = uniq.map(it=>it[1]).join(' / ');
         if (!uniq.every(it=>JSON.stringify(it.slice(2)) === JSON.stringify(entry.icons))) entry.icons = [];
@@ -803,20 +825,30 @@
       return frame + '<image href="'+esc(upAsset(icon))+'" data-ic="'+esc(icon)+'" onerror="upSvgImgError(this)" x="'+left+'" y="'+top+'" width="'+size+'" height="'+size+'" preserveAspectRatio="xMidYMid meet"></image>';
     }).join('');
   }
-  // 日服 hololive 同期开池 2–5 人。保留整个时间轴，列太密时允许横向查看。
+  // 同日 UP 纵向排列。麻雀生日池与周轮换有时仅隔两天，避免年图被撑到数千像素。
   function upColumns(box, markers, width, ml, mr, top, compare){
     const cols = markers.filter(m=>m.up?.stacked).sort((a,b)=>a.pos-b.pos);
     if (!cols.length) return {width, top, svg:''};
     const view = box.parentElement;
     const gap = cols.slice(1).reduce((d,c,i)=>c.pos>cols[i].pos ? Math.min(d,c.pos-cols[i].pos) : d,1);
-    const plot = Math.max(width-ml-mr, Math.ceil(36/gap));
-    const size = Math.min(44, 2*(mr-2), Math.floor(plot*gap)-4);
+    const compact = cols.some(c=>c.up.mahjong);
+    const plot = Math.max(width-ml-mr, compact ? (cols.length-1)*36 : Math.ceil(36/gap));
+    const size = Math.min(44, 2*(mr-2), Math.max(32,Math.floor(plot*gap)-4));
+    const step = size+4;
+    const centers = [];
+    cols.forEach((c,i)=>{
+      const target = ml + c.pos*plot;
+      const min = i ? centers[i-1]+step : ml;
+      centers.push(Math.max(min,Math.min(target,ml+plot-(cols.length-1-i)*step)));
+    });
     const height = Math.max(...cols.map(c=>c.up.icons.length))*(size+3);
-    const svg = cols.map(({up,pos,color})=>{
+    const svg = cols.map(({up,pos,color},col)=>{
       const x = ml + pos*plot;
-      const images = up.icons.map((icon,i)=>upIconsSvg({icons:[icon]}, x-size/2,
+      const center = centers[col];
+      const guide = Math.abs(center-x)>1 ? '<path d="M'+center+' '+(height+11)+' L'+x+' '+(height+24)+'" stroke="'+(compare ? color : 'currentColor')+'" opacity=".45" fill="none"/>' : '';
+      const images = up.icons.map((icon,i)=>upIconsSvg({icons:[icon]}, center-size/2,
         8+height-size/2-(up.icons.length-1-i)*(size+3), size, compare ? color : null)).join('');
-      return '<g class="updtag up-column" data-date="'+up.date+'" data-ux="'+x+'" aria-label="'+esc(up.name)+'">'+images+'</g>';
+      return guide+'<g class="updtag up-column" data-date="'+up.date+'" data-ux="'+x+'" aria-label="'+esc(up.name)+'">'+images+'</g>';
     }).join('');
     width = ml+plot+mr;
     if (width > view.clientWidth){
