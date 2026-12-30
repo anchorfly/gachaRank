@@ -32,7 +32,7 @@ HEADERS = {
     'X-Frame-Options': 'DENY',
     'X-Robots-Tag': 'noindex, nofollow',
     'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; "
-                               "connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+                               "connect-src 'self'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 }
 
 
@@ -340,7 +340,7 @@ def asset(name):
     return (ROOT / 'owner' / name).read_bytes()
 
 
-def handle(handler, path, auth, stats):
+def handle(handler, path, auth, stats, query=None):
     def send(status, body, mime='application/json', cookie=None):
         headers = HEADERS.copy()
         if cookie:
@@ -364,8 +364,12 @@ def handle(handler, path, auth, stats):
             return send(200, asset('theme.js'), 'text/javascript')
         if path == '/admin/login.js':
             return send(200, asset('login.js'), 'text/javascript')
+        if path in ('/admin/test', '/admin/test/') and not logged:
+            return send(200, asset('login.html'), 'text/html')
         if not logged:
             return send(401, {'error':'请先登录'})
+        if path == '/admin/test' or path.startswith('/admin/test/'):
+            return handler._personal_get(path[len('/admin/test'):] or '/', query or {})
         if path == '/admin/panel.js':
             return send(200, asset('panel.js'), 'text/javascript')
         if path == '/admin/stats':

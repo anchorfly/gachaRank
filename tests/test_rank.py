@@ -225,10 +225,10 @@ class DataTests(Isolated):
         rank_io.atomic_write_json(self.temp/'data.json', snapshot(200))
         self.assertEqual(serve.Store().data['fetched_ts'], 200)
 
-    def test_closed_recharge_catalog_and_old_snapshots(self):
+    def test_retired_catalog_and_old_snapshots(self):
         active = {g['id'] for g in serve.GAMES}
         self.assertFalse(active & rank_io.RETIRED_IDS)
-        self.assertTrue({'6443444750','1507863649','1514321617','6743102737'} <= rank_io.RETIRED_IDS)
+        self.assertTrue({'6443444750','1507863649','1514321617','6743102737','6753338465'} <= rank_io.RETIRED_IDS)
         old = snapshot(200)
         old['countries']['cn']['games'].append(dict(id='6443444750', appid='6443444750',
             name='白夜极光', cols=['游戏'], rank=[1]))

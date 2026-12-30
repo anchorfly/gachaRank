@@ -86,7 +86,7 @@ def has_ranks(data):
     return found
 
 
-def render_index(static=False, hourly_files=()):
+def render_index(static=False, hourly_files=(), *, personal=False):
     """运行时页面和静态页面使用同一个模板和 UP 时间线。"""
     html = (BASE / 'index.html').read_text(encoding='utf-8')
     timeline = json.loads((BASE / 'up_timeline.json').read_text(encoding='utf-8'))
@@ -99,6 +99,9 @@ def render_index(static=False, hourly_files=()):
             and name.split('_', 1)[0] not in RETIRED_IDS)),
         'const UP_TIMELINES = {};': 'const UP_TIMELINES = %s;' % encoded,
     }
+    if personal:
+        placeholders['<head>'] = '<head>\n<link rel="icon" href="data:,">'
+        placeholders["const PERSONAL_BASE = '';"] = "const PERSONAL_BASE = '/admin/test';"
     for marker, replacement in placeholders.items():
         if html.count(marker) != 1:
             raise ValueError('index.html 模板缺少唯一标记 ' + marker)

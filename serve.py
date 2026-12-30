@@ -528,9 +528,9 @@ if not STATIC_DATA_BASE.endswith('/'):
     STATIC_DATA_BASE += '/'
 
 
-@lru_cache(maxsize=1)
-def public_index_html():
-    return render_index().encode('utf-8')
+@lru_cache(maxsize=2)
+def public_index_html(*, personal=False):
+    return render_index(personal=personal).encode('utf-8')
 
 
 # ---------------- 云端实时快照（由 GitHub Actions / 本地刷新进程上传） ----------------
@@ -2344,7 +2344,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != 'HEAD':
             self.wfile.write(body)
-        if OWNER.enabled and self.command == 'GET':
+        if OWNER.enabled and self.command == 'GET' and not self.path.startswith('/admin'):
             try:
                 STATS.record(self.path, code, len(body))
             except Exception:
@@ -2371,8 +2371,26 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = p.path
         if path == '/admin' or path.startswith('/admin/'):
-            owner_stats.handle(self, path, OWNER, STATS)
+            owner_stats.handle(self, path, OWNER, STATS, q)
             return
+        self._public_get(path, q)
+
+    def _personal_get(self, path, q):
+        # 站主登录后仅复用榜单的只读请求。原始 self.path 始终保留 /admin/ 前缀。
+        if path == '/':
+            self._send(200, public_index_html(personal=True), 'text/html; charset=utf-8', {
+                'Cache-Control': 'private, no-store',
+                'X-Frame-Options': 'DENY',
+                'Referrer-Policy': 'no-referrer',
+                'X-Robots-Tag': 'noindex, nofollow',
+                'Content-Security-Policy': "frame-ancestors 'none'; base-uri 'none'; object-src 'none'; connect-src 'self'",
+            })
+        elif path in ('/api/data', '/api/trend', '/api/hourly', '/api/history') or path.startswith('/up/'):
+            self._public_get(path, q)
+        else:
+            self._send(404, json_bytes({'ok': False, 'error': 'not found'}))
+
+    def _public_get(self, path, q):
         if path == '/' or path == '/index.html':
             self._send_cacheable(public_index_html(), 'text/html; charset=utf-8')
             return
@@ -2504,7 +2522,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             with open(fp, 'rb') as f:
                 buf = f.read()
-            self._send(200, buf, 'image/png', {'Cache-Control': 'public, max-age=86400'})
+            cache = 'private, no-cache' if self.path.startswith('/admin/') else 'public, max-age=86400'
+            self._send(200, buf, 'image/png', {'Cache-Control': cache})
             return
         if path == '/favicon.ico':
             self._send(204, b'')

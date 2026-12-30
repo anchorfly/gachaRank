@@ -63,13 +63,52 @@ assert.equal(new URL(url).hostname,'127.0.0.1');
       await page.reload();
       await page.waitForSelector('#plot svg');
       await checkTheme('dark');
+      const stats=async()=> (await (await page.request.get(url+'admin/stats')).json()).today;
+      const before=await stats();
+      const calls=[];
+      await page.route('**/*',route=>{
+        const u=new URL(route.request().url());
+        if(u.origin!==new URL(url).origin)return route.abort();
+        calls.push(u);
+        return route.continue();
+      });
+      await page.click('.personal-link');
+      await page.waitForSelector('.personal-bar');
+      await page.waitForSelector('.row[data-id="1467190251"]');
+      assert.equal(await page.locator('.row[data-id="6753338465"]').count(),0);
+      await snap('personal');
+      await page.click('#refreshData');
+      await page.waitForSelector('#refreshData:enabled');
+      await page.click('[data-id="1467190251"] a.gname');
+      await page.waitForSelector('#chart svg path');
+      await page.click('#dRange [data-range="hourly"]');
+      await page.waitForSelector('#chart svg path');
+      await page.click('#cmpBtn');
+      await page.fill('#cmpSearch','星穹');
+      await page.click('.cmp-opt[data-cmp-id="1523037824"]');
+      await page.waitForFunction(()=>document.querySelectorAll('#chart svg path').length>=2);
+      assert(calls.every(u=>u.pathname.startsWith('/admin/')));
+      for(const api of ['data','hourly','trend']){
+        assert(calls.some(u=>u.pathname==='/admin/test/api/'+api),api);
+      }
+      assert(calls.every(u=>!['visit','open','region'].some(k=>u.searchParams.has(k))));
+      assert.deepEqual(await stats(),before);
+      await page.click('.personal-bar a');
+      await page.waitForSelector('#plot svg');
       await page.click('#logout');
       await page.waitForSelector('#login');
       await checkTheme('dark');
       assert.equal((await page.request.get(url+'admin/stats')).status(),401);
+      if(width===390){
+        await page.goto(url+'admin/test/#/game/1467190251');
+        await page.fill('#password',process.env.OWNER_TEST_PASSWORD);
+        await page.click('button[type=submit]');
+        await page.waitForSelector('#chart svg path');
+        assert.deepEqual(await stats(),before);
+      }
       assert.deepEqual(errors,[]);
       await page.close();
-      console.log(width+'px login, panel, chart, calibration, reload, logout OK');
+      console.log(width+'px login, panel, chart, calibration, private ranking, logout OK');
     }
   }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

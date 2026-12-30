@@ -30,5 +30,12 @@
     "recharge_closed": "2026-10-29",
     "reason": "国服关闭充值，2026 年 12 月 29 日停运",
     "source": "https://www.taptap.cn/moment/864617520827468531"
+  },
+  {
+    "name": "火环",
+    "id": "6753338465",
+    "country": "cn",
+    "recharge_closed": null,
+    "reason": "站主指定移出榜单，未确认关闭充值"
   }
 ]

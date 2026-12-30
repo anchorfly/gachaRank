@@ -55,6 +55,10 @@
   body::-webkit-scrollbar-thumb:hover{background:#c7bfae;border:3px solid transparent;background-clip:padding-box}
   .wrap{max-width:1180px;margin:0 auto;padding:0 24px 64px}
   .wrap.wide{max-width:none}
+  .personal-bar{display:flex;align-items:center;justify-content:center;gap:14px;
+    min-height:48px;padding:8px 42px 0;color:var(--muted);font-size:12px}
+  .personal-bar strong{color:var(--accent);font-weight:700}
+  .personal-bar a{color:inherit;text-underline-offset:3px}
   .grow{flex:1}
   button,a{-webkit-tap-highlight-color:transparent}
   button:focus-visible,a:focus-visible{outline:2px solid rgba(244,81,30,.65);outline-offset:2px}
@@ -653,7 +657,13 @@
   const STATIC_SITE = false;
   const RETIRED_IDS = new Set();
   const STATIC_HOURLY = [];
-  const API_BASE = location.hostname === 'anchorfly.github.io' ? 'https://gacharank.onrender.com' : '';
+  const PERSONAL_BASE = '';
+  const API_BASE = PERSONAL_BASE || (location.hostname === 'anchorfly.github.io' ? 'https://gacharank.onrender.com' : '');
+  if (PERSONAL_BASE){
+    document.title = '自用榜单 · ' + document.title;
+    document.querySelector('.wrap').insertAdjacentHTML('afterbegin',
+      '<div class="personal-bar"><span><strong>自用榜单</strong> · 不计入统计</span><a href="/admin">站主中心</a></div>');
+  }
   const UP_TIMELINES = {};
   const UP_ALIAS = {'1569029742':'1467190251','6475038985':'1523037824','6503421200':'1606359076','6478398975':'6450693428'};
   // 每个日期一个卡池，名称后可依次列出同池角色图标。
@@ -683,7 +693,7 @@
   function upAsset(name){
     const n = encodeURIComponent(name || '');
     if (!n) return '';
-    return 'up/' + n;
+    return (PERSONAL_BASE ? PERSONAL_BASE + '/up/' : 'up/') + n;
   }
   function upImgError(el){
     if (!el) return;
@@ -2686,7 +2696,7 @@
   }
   async function fetchRanks(force, prev, timeout){
     const params = new URLSearchParams({compact:'1'});
-    visitParams(params);
+    if (!PERSONAL_BASE) visitParams(params);
     if (force && !STATIC_SITE) params.set('fresh','1');
     const reuse = prev?.rankBase && prev.rankVersion;
     if (reuse){
@@ -2803,6 +2813,10 @@
     const timer = setTimeout(()=>ctl.abort(), timeout);
     try {
       const res = await fetch(url, {cache:'no-cache', signal:ctl.signal});
+      if (PERSONAL_BASE && res.status === 401){
+        location.reload();
+        throw new Error('请重新登录站主中心');
+      }
       if (res.status === 204 && unchanged) return unchanged;
       const data = await res.json().catch(()=>null);
       if (!res.ok || data?.ok !== true) throw new Error(data?.error || '无法加载数据（HTTP ' + res.status + '）');
@@ -2820,7 +2834,7 @@
     const api = (range === 'hourly' ? '/api/hourly?' : '/api/trend?') +
       new URLSearchParams({id, country, range, fresh:fresh?'1':'0'}) + (slice ? '&' + slice : '');
     const bundled = range !== 'hourly' || STATIC_HOURLY.includes(name);
-    const sources = STATIC_SITE ? (bundled ? ['trends/' + name] : []) : [api];
+    const sources = STATIC_SITE ? (bundled ? ['trends/' + name] : []) : [API_BASE + api];
     if (STATIC_SITE && API_BASE){
       const live = API_BASE + '/live/trends/' + name + (slice ? '?' + slice : '');
       if (preferStaticTrends) sources.push(live); else sources.unshift(live);

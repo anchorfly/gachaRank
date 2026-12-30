@@ -79,6 +79,59 @@ class TestOwner(unittest.TestCase):
                 self.assertEqual(next_stats.report()['today'][:2],[2,30])
                 self.assertEqual(next_stats.report()['regions'], {'jp':1,'us':1})
 
+    def test_personal_ranking_is_private_and_not_counted(self):
+        auth = owner.Auth(base64.b64encode(os.urandom(84)))
+        data = str(int(time.time()) + 3600) + '.' + secrets.token_hex(16)
+        token = data + '.' + auth.sign(data)
+        cookie = { 'Cookie': owner.COOKIE + '=' + token }
+        game = dict(id='123', appid='123', name='样例', cols=['游戏'], rank=[3])
+        group = dict(games=[game])
+        snapshot = dict(ok=True, devices={'iphone':group}, countries={'cn':group}, fetched_ts=time.time())
+        with patch.multiple(serve, OWNER=auth, STATS=self.stats, OFFLINE=True), ExitStack() as stack:
+            stack.enter_context(patch.object(serve.STORE, 'get', return_value=snapshot))
+            stack.enter_context(patch.object(serve, 'resolve_trend', return_value=dict(ok=True,series=[])))
+            stack.enter_context(patch.object(serve, 'history_public_manifest', return_value=dict(ok=True,keys={})))
+            srv = stack.enter_context(serve.ThreadingHTTPServer(('127.0.0.1',0),serve.Handler))
+            threading.Thread(target=srv.serve_forever,kwargs={'poll_interval':0.02},daemon=True).start()
+            stack.callback(srv.shutdown)
+            conn = http.client.HTTPConnection('127.0.0.1',srv.server_port,timeout=6)
+            stack.callback(conn.close)
+            def get(path, expected=200, headers=cookie):
+                conn.request('GET',path,headers=headers)
+                res = conn.getresponse()
+                body = res.read()
+                self.assertEqual(res.status, expected, path)
+                if path.startswith('/admin'):
+                    self.assertNotIn('Access-Control-Allow-Origin',res.headers)
+                    self.assertNotIn('public',res.headers['Cache-Control'])
+                return body
+            base = '/admin/test'
+            self.assertIn(b'login.js', get(base+'/',headers={}))
+            for path in ['/api/data','/api/hourly','/api/history','/up/a.png']:
+                get(base+path,401,headers={})
+            self.assertIn(b"PERSONAL_BASE = '/admin/test'", get(base))
+            self.assertEqual(get(base), get(base+'/'))
+            ranks = '/api/data?visit='+'a'*24+'&open=1&region=cn'
+            self.assertTrue(json.loads(get(base+ranks))['ok'])
+            get(base+'/api/trend?id=123')
+            get(base+'/api/hourly?id=123')
+            get(base+'/api/history')
+            get(base+'/api/trend?id=bad',400)
+            get(base+'/up/missing.png',404)
+            get(base+'/live/status',404)
+            self.assertEqual(self.stats.version,0)
+            # 相同连接和登录状态下，普通首页仍需计入流量和游戏热度。
+            get(ranks)
+            get('/api/trend?id=123')
+            # 统计在写完响应后进行，使用同一连接的下一次请求读取结果。
+            report = json.loads(get('/admin/stats'))
+            self.assertEqual(report['today'][0],1)
+            self.assertEqual(report['today'][3],2)
+            self.assertEqual(report['games'],[['样例',1]])
+            auth.logout(token)
+            get(base+'/api/data',401)
+            self.assertIn(b'login.js',get(base+'/'))
+
     def test_login_and_logout(self):
         password = secrets.token_hex()
         salt = os.urandom(20)

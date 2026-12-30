@@ -30,6 +30,9 @@ header button:hover{border-color:#90ebd5;color:#90ebd5}
 @media(max-width:520px){#theme span{display:none}#theme{padding:6px}header>div{gap:6px}}
 @media(max-width:390px){.badge{display:none}}
 .title{margin:31px 0 19px;flex-wrap:wrap}
+.personal-link{font-size:13px;font-weight:600;color:var(--teal);background:var(--soft);border-radius:8px;padding:7px 10px;text-decoration:none}
+.personal-link:hover{text-decoration:underline;text-underline-offset:3px}
+@media(max-width:490px){.title .personal-link{font-size:12px;padding:6px 7px}.title #live{order:1;width:100%;margin:0}.title #refresh{margin-left:auto}}
 h1,h2,p{margin:0}h1{font-size:26px;letter-spacing:-.6px}h2{font-size:17px}
 #live{margin-left:auto;color:var(--muted);font-size:13px}
 .cards,.grid,.side{display:grid;gap:16px}.cards{grid-template-columns:repeat(4,1fr);margin-bottom:16px}

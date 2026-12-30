@@ -2,13 +2,14 @@
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>站主中心 · 二游IOS畅销榜</title>
+<link rel="icon" href="data:,">
 <script src="/admin/theme.js"></script>
 <link rel="stylesheet" href="/admin/style.css"><script src="/admin/panel.js" defer></script></head><body>
 <header><div class="wrap"><a class="brand" href="/"><i aria-hidden="true"><b></b><b></b><b></b></i>二游IOS畅销榜</a><span class="badge">站主中心</span>
 <button type="button" id="theme" aria-label="深色模式"><span>深色模式</span></button>
 <button id="logout">退出登录</button></div></header>
 <main class="wrap">
-<div class="title"><h1>流量概览</h1><span id="live" aria-live="polite">正在连接…</span><button id="refresh">刷新</button></div>
+<div class="title"><h1>流量概览</h1><a class="personal-link" href="/admin/test/" title="打开不计入统计的榜单">自用榜单 ↗</a><span id="live" aria-live="polite">正在连接…</span><button id="refresh">刷新</button></div>
 <section class="cards">
 <article><label><em></em>当前在线</label><strong id="online">—</strong><small>近两分钟活跃浏览器</small></article>
 <article><label>今日访客 UV</label><strong id="visitors">—</strong><small>按当日浏览器标识估算</small></article>
@@ -26,7 +27,7 @@
 <div class="side"><article><h2>今日地区分布</h2><small>按榜单打开和前台刷新次数统计</small><div id="regions"></div></article>
 <article><h2>服务状态</h2><div id="server"></div><div class="line"><small id="backup"></small><button id="sync">立即同步</button></div></article></div>
 </section>
-<footer>北京时间 · 每分钟自动更新 · 流量只统计本站公共 GET 响应正文，不含请求头、站主后台、外部图片、静态备用站文件和服务器主动请求。实际用量请以 Render 账单为准。</footer>
+<footer>北京时间 · 每分钟自动更新 · 流量只统计本站公共 GET 响应正文，不含请求头、站主后台、自用榜单、外部图片、静态备用站文件和服务器主动请求。实际用量请以 Render 账单为准。</footer>
 </main>
 <dialog id="dialog"><form id="baseline"><h2>校准本月流量</h2><p>输入 Render 账单中本月已用的 MB 数。后续在该数值上累加本站响应正文。校准只保存在当前浏览器，当月有效。</p>
 <label for="mb">本月已使用（MB）</label><input id="mb" type="number" min="0" step="any" required>
