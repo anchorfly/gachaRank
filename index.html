@@ -231,6 +231,11 @@
   .dp-field .dp-lab{font-size:10.5px;color:var(--muted);font-weight:600;letter-spacing:.02em}
   .dp-field b{font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--ink)}
   .dp-field.active{border-color:var(--accent);box-shadow:0 0 0 2px rgba(244,81,30,.10)}
+  button.dp-field{font:inherit;text-align:left;cursor:pointer}
+  button.dp-field:hover{border-color:var(--accent)}
+  .dp-shortcuts{display:flex;gap:6px}
+  .dp-shortcuts button{border:1px solid var(--line);border-radius:9px;background:var(--surface-2);font:inherit;font-weight:650;color:var(--ink);padding:0 9px;height:30px;cursor:pointer}
+  .dp-shortcuts button:hover,.dp-shortcuts [aria-pressed="true"]{color:var(--accent);background:var(--accent-soft);border-color:var(--accent)}
   .dp-to{color:var(--muted);flex:none}
   .dp-nav{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
   .dp-arrow{width:30px;height:30px;border-radius:9px;border:1px solid var(--line);background:var(--surface-2);color:var(--ink);cursor:pointer;font-size:16px;line-height:1;font-family:inherit;display:inline-grid;place-items:center;padding:0}
@@ -1249,6 +1254,30 @@
     const max = todayDateStr();
     return {min: addDaysStr(max, -364), max: max};
   }
+  // 按区服对应的 App Store ID 记录已核实的正式开服日（北京时间）。
+  // 上架、预下载、首次入榜和首个 UP 池都可能与开服日不同。
+  const SERVER_LAUNCH = {
+    '6753859465':'2026-01-22', '6752642477':'2026-01-22', // 明日方舟：终末地
+    '6514281568':'2026-04-23', '6754593077':'2026-04-29', '6751030003':'2026-04-29', // 异环
+    '6751272153':'2026-05-28', // 卡厄思梦境
+    '6756641135':'2026-07-23', // ホロライブドリームス
+    '6762111285':'2026-11-25', // ホロライブ麻雀
+    '6754017631':'2026-11-26', '6787982572':'2026-11-26', '6754899430':'2026-11-26', // 蓝色星原：旅谣
+    '6776623426':'2026-12-04', '6776621908':'2026-12-04', // 星布谷地
+    '6758292180':'2026-12-14', '6758292278':'2026-12-14', // 白银之城
+    '6754126913':'2026-12-17', // 异人之下
+  };
+  function launchDate(dt, bounds){
+    const country = dt.country || curCountry();
+    const codes = country === 'all' ? Object.keys(state.cd || {}) : [country];
+    const dates = codes.map(code=>{
+      const game = state.cd?.[code]?.byId.get(String(dt.id));
+      return game?.kind !== 'app' && SERVER_LAUNCH[game?.appid];
+    }).filter(Boolean);
+    // 所有区服叠图从最早开服的区服开始。
+    const first = dates.sort()[0];
+    return first >= bounds.min && first <= bounds.max ? first : '';
+  }
   function hourlyBounds(){
     const max = todayDateStr();
     let min = addDaysStr(max, -91);
@@ -1301,7 +1330,7 @@
     let anchor = end;
     if (daysBetweenStr(start, end) <= 62) anchor = start;
     const p = anchor.split('-').map(Number);
-    return {start: start, end: end, y: p[0], m: p[1]};
+    return {start, end, y:p[0], m:p[1], field:'start'};
   }
   function filterSeriesByRange(pts, start, end){
     if (!pts) return null;
@@ -1324,7 +1353,7 @@
     const start = draft.start, end = draft.end;
     for (let d = 1; d <= total; d++){
       const ds = y + '-' + pad2(m) + '-' + pad2(d);
-      const disabled = ds < bounds.min || ds > bounds.max;
+      const disabled = ds < bounds.min || ds > bounds.max || (draft.field === 'end' && ds < start);
       const isStart = ds === start, isEnd = ds === end;
       const inRange = !!(start && end && ds > start && ds < end);
       let c = 'dp-day';
@@ -1338,7 +1367,7 @@
       '<div class="dp-week"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>'+
       '<div class="dp-days">'+cells+'</div></div>';
   }
-  function rangePopHtml(draft, bounds, ariaLabel){
+  function rangePopHtml(draft, bounds, ariaLabel, launch=''){
     if (!draft) return '';
     const next = shiftMonth(draft.y, draft.m, 1);
     const minP = bounds.min.split('-').map(Number), maxP = bounds.max.split('-').map(Number);
@@ -1347,24 +1376,29 @@
     const hasNext = nextK <= maxK;
     const monthsHtml = calendarMonthHtml(draft.y, draft.m, draft, bounds, '') +
       (hasNext ? calendarMonthHtml(next.y, next.m, draft, bounds, 'alt') : '');
-    const pickingEnd = !!(draft.start && !draft.end);
-    const fields = '<div class="dp-head">'+
-      '<div class="dp-field'+(pickingEnd?'':' active')+'"><span class="dp-lab">开始日期</span><b>'+(draft.start || '请选择')+'</b></div>'+
-      '<span class="dp-to">—</span>'+
-      '<div class="dp-field'+(pickingEnd?' active':'')+'"><span class="dp-lab">结束日期</span><b>'+(draft.end || '请选择')+'</b></div>'+
-      '</div>';
+    const active = draft.field || (draft.start && !draft.end ? 'end' : 'start');
+    const field = (key,label)=>{
+      const tag = draft.field ? 'button' : 'div';
+      const attrs = draft.field ? ' type="button" data-dp="'+key+'" aria-pressed="'+(active===key)+'"' : '';
+      return '<'+tag+attrs+' class="dp-field'+(active===key?' active':'')+'"><span class="dp-lab">'+label+'</span><b>'+(draft[key] || '请选择')+'</b></'+tag+'>';
+    };
+    const fields = '<div class="dp-head">'+field('start','开始日期')+'<span class="dp-to">—</span>'+field('end','结束日期')+'</div>';
+    const shortcuts = draft.field ? '<div class="dp-shortcuts">'+
+      (launch ? '<button type="button" data-dp="launch" aria-pressed="'+(draft.start===launch)+'" title="开服日期 '+launch+'">开服日期 · '+launch.slice(5)+'</button>' : '')+
+      '<button type="button" data-dp="today" aria-label="结束日期选今天">今天</button></div>' : '';
     return '<div class="dp-backdrop" data-dp="cancel"></div>'+
       '<div class="date-pop'+(hasNext?'':' single')+'" id="datePop" role="dialog" aria-label="'+ariaLabel+'">'+
       fields+
       '<div class="dp-nav"><button type="button" class="dp-arrow" data-dp="prev" aria-label="上个月"'+(curK > minK ? '' : ' disabled')+'>‹</button>'+
-      '<button type="button" class="dp-arrow" data-dp="next" aria-label="下个月"'+(curK < maxK ? '' : ' disabled')+'>›</button></div>'+
+      shortcuts+'<button type="button" class="dp-arrow" data-dp="next" aria-label="下个月"'+(curK < maxK ? '' : ' disabled')+'>›</button></div>'+
       '<div class="dp-months'+(hasNext?'':' single')+'">'+monthsHtml+'</div>'+
       '<div class="dp-foot"><button type="button" class="btn" data-dp="cancel">取消</button>'+
       '<button type="button" class="btn dp-apply" data-dp="apply"'+((draft.start && draft.end)?'':' disabled')+'>确定</button></div>'+
       '</div>';
   }
   function datePopHtml(dt){
-    return rangePopHtml(dt.dateDraft, customBounds(), '选择日期范围');
+    const bounds = customBounds();
+    return rangePopHtml(dt.dateDraft, bounds, '选择日期范围', launchDate(dt,bounds));
   }
   function hourlyPopHtml(dt){
     return rangePopHtml(dt.dayDraft, hourlyBounds(), '选择小时范围');
@@ -1446,6 +1480,31 @@
       return;
     }
     const bounds = isHourly ? hourlyBounds() : customBounds();
+    if (!isHourly && ['start','end','launch','today','day'].includes(action)){
+      if (action === 'start' || action === 'end'){
+        draft.field = action;
+      } else if (action === 'today'){
+        draft.end = bounds.max;
+        draft.field = 'end';
+      } else if (action === 'launch' || draft.field === 'start'){
+        const start = action === 'launch' ? launchDate(dt,bounds) : date;
+        if (!start || start < bounds.min || start > bounds.max) return;
+        draft.start = start;
+        draft.end = bounds.max;
+        draft.field = 'end';
+      } else {
+        if (!date || date < draft.start || date > bounds.max) return;
+        draft.end = date;
+        draft.field = 'start';
+        renderDatePopHost();
+        return;
+      }
+      // 选结束日时总从今天所在月份开始，不需要从开服月份逐页翻回。
+      const anchor = draft.field === 'end' ? bounds.max : draft.start;
+      [draft.y,draft.m] = anchor.split('-').map(Number);
+      renderDatePopHost();
+      return;
+    }
     if (action === 'prev' || action === 'next'){
       const minP = bounds.min.split('-').map(Number), maxP = bounds.max.split('-').map(Number);
       const shifted = shiftMonth(draft.y, draft.m, action === 'prev' ? -1 : 1);

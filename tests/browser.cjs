@@ -123,9 +123,11 @@ async function verify(browser, width) {
   else assert.match(await page.locator('#chart').innerText(), /未收录小时排名/);
   await page.click('[data-range="hourly"]');
   await page.waitForSelector('#datePop');
+  assert.equal(await page.locator('#datePop .dp-shortcuts').count(),0);
   await page.keyboard.press('Escape');
   await page.click('[data-range="custom"]');
   await page.waitForSelector('#datePop');
+  assert.equal(await page.locator('[data-dp="launch"]').count(),0); // 原神已开服超过一年
   await checkLayout('calendar');
   await page.click('[data-dp="prev"]');
   const days = page.locator('[data-dp="day"]:enabled:visible');
@@ -375,8 +377,59 @@ async function verifyHolo(browser, width){
   else await avatar.hover();
   assert.match(await page.locator('#chtip').textContent(),/2026-12-26.*UP 开池日/);
   assert.doesNotMatch(await page.locator('#chtip').textContent(),/AZKi/);
+  const open = ()=>page.click('#dRange [data-range="custom"]');
+  const pick = key=>page.click('#datePop [data-dp="'+key+'"]');
+  const range = ()=>page.locator('#datePop .dp-field b').allTextContents();
+  const month = ()=>page.locator('#datePop .dp-mtitle').first().textContent();
+  await open();
+  await pick('launch');
+  assert.deepEqual(await range(),['2026-07-23','2026-12-30']);
+  assert.equal(await month(),'2026年12月');
+  assert.equal(await page.locator('.dp-field.active').getAttribute('data-dp'),'end');
+  assert.ok(await page.locator('#datePop').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  if (process.env.QA_DIR) await page.locator('#datePop').screenshot({path:process.env.QA_DIR+'/'+width+'-launch.png'});
+  await pick('apply');
+  await page.waitForSelector('#chart svg path');
+  assert.match(await page.locator('#dRange .chip.on').textContent(),/2026\.07\.23-12\.30/);
+  await open();
+  await pick('start');
+  assert.equal(await month(),'2026年7月');
+  await page.click('[data-date="2026-07-28"][data-dp="day"]');
+  assert.equal(await month(),'2026年12月');
+  await page.click('[data-date="2026-12-16"][data-dp="day"]');
+  assert.deepEqual(await range(),['2026-07-28','2026-12-16']);
+  await pick('end');
+  await pick('today');
+  assert.deepEqual(await range(),['2026-07-28','2026-12-30']);
+  await page.keyboard.press('Escape');
+  assert.match(await page.locator('#dRange .chip.on').textContent(),/2026\.07\.23-12\.30/);
+  for (const [day,count] of [['2026-07-22',0],['2026-07-23',1],['2027-07-22',1],['2027-07-23',0]]){
+    await page.clock.setFixedTime(new Date(day+'T04:00:00Z'));
+    await open();
+    assert.equal(await page.locator('[data-dp="launch"]').count(),count);
+    await page.keyboard.press('Escape');
+  }
   await page.close();
   console.log('Hololive JP OK',width);
+}
+
+async function verifyLaunchRegions(browser){
+  const page = await browser.newPage({viewport:{width:390,height:850}});
+  page.setDefaultTimeout(5000);
+  await page.clock.setFixedTime(new Date('2026-12-30T04:00:00Z'));
+  await page.route('**/*',route=>new URL(route.request().url()).origin === origin
+    ? route.continue() : route.fulfill({status:204}));
+  await page.goto(url);
+  await page.click('.row[data-id="6514281568"] a.gname');
+  for (const [code,expected] of [['cn','2026-04-23'],['jp','2026-04-29'],['tw','2026-04-29'],['all','2026-04-23']]){
+    await page.click('#dCountry [data-country="'+code+'"]');
+    await page.click('#dRange [data-range="custom"]');
+    await page.click('#datePop [data-dp="launch"]');
+    assert.equal(await page.locator('.dp-field b').first().textContent(),expected);
+    await page.keyboard.press('Escape');
+  }
+  await page.close();
+  console.log('Launch dates by region OK');
 }
 
 async function verifyHourlyUpdates(browser, width){
@@ -564,6 +617,7 @@ async function verifyPages(browser) {
     await verifyPolling(browser);
     for (const width of [1280,390,320]) await verifyUma(browser,width);
     for (const width of [1280,390,320]) await verifyHolo(browser,width);
+    await verifyLaunchRegions(browser);
     for (const width of [1280,390,320]) await verify(browser,width);
     await verifyPages(browser);
   } finally { await browser.close(); }
