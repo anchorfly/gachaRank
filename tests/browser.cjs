@@ -566,6 +566,47 @@ async function verifyHourlyUpdates(browser, width){
   console.log('FGO hourly date marker OK',width);
 }
 
+async function verifyDailyWidth(browser,width){
+  const page=await browser.newPage({viewport:{width,height:900}});
+  page.setDefaultTimeout(5000);
+  const id='1467190251', end=Date.UTC(2026,11,30,4);
+  await page.clock.setFixedTime(new Date(end));
+  await page.route('**/*',route=>{
+    const u=new URL(route.request().url());
+    if (u.origin!==origin) return route.fulfill({status:204});
+    if (u.pathname==='/api/trend' || u.pathname.includes('/trends/')){
+      const range=u.searchParams.get('range') || u.pathname.split('_').at(-1).split('.')[0];
+      const points=Array.from({length:range==='year'?365:7},(_,i)=>[end-i*86400000,10+i%6]).reverse();
+      return route.fulfill({json:{ok:true,game_id:id,country:'cn',range,series:[{id:'36',name:'总榜',points}]}});
+    }
+    return route.continue();
+  });
+  await page.goto(url+'#/game/'+id);
+  const chartWidth=async()=>page.locator('#chart svg').evaluate(svg=>svg.getBoundingClientRect().width);
+  const chip=range=>page.click('#dRange [data-range="'+range+'"]');
+  const week=await chartWidth();
+  await chip('year');
+  const year=await chartWidth();
+  if (width>1180) assert.ok(year>week);
+  await chip('week');
+  await chip('custom');
+  assert.equal(await chartWidth(),year);
+  await page.keyboard.press('Escape');
+  assert.equal(await chartWidth(),week);
+  await chip('custom');
+  for (const day of [24,30]) await page.click('#datePop [data-date="2026-12-'+day+'"]');
+  await page.click('.dp-apply');
+  assert.match(await page.locator('#dRange .on').innerText(),/2026\.12\.24-12\.30/);
+  assert.equal(await chartWidth(),year);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  await page.reload();
+  assert.equal(await chartWidth(),year);
+  await chip('week');
+  assert.equal(await chartWidth(),week);
+  await page.close();
+  console.log('Daily range width OK',width,week,year);
+}
+
 async function verifyDetailReload(browser){
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
@@ -740,6 +781,7 @@ async function verifyPages(browser) {
     for (const width of [1280,390,320]) await verifyDetailScroll(browser,width);
     for (const width of [1280,390,320]) await verifyApps(browser,width);
     for (const width of [1280,390,320]) await verifyHourlyUpdates(browser,width);
+    for (const width of [1920,390]) await verifyDailyWidth(browser,width);
     await verifyDetailReload(browser);
     await verifyPolling(browser);
     for (const width of [1280,390,320]) await verifyUma(browser,width);

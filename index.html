@@ -1233,8 +1233,13 @@
     if (!dt || dt.range !== 'custom' || !dt.custom || !dt.custom.start || !dt.custom.end) return 0;
     return Math.max(1, daysBetweenStr(dt.custom.start, dt.custom.end) + 1);
   }
-  function isWideRange(dt){
-    return !!dt && (dt.range === 'year' || (dt.range === 'custom' && customSpanDays(dt) >= 180));
+  function syncDetailWidth(){
+    const dt = state.detail;
+    const wide = state.view === 'detail' && !!dt && (dt.dateOpen || dt.range === 'custom' || dt.range === 'year');
+    const wrap = document.querySelector('.wrap');
+    if (!wrap || wrap.classList.contains('wide') === wide) return false;
+    wrap.classList.toggle('wide', wide);
+    return true;
   }
   function baseTrendRange(range){ return range === 'custom' ? 'year' : range; }
   function chartRangeMeta(dt){
@@ -1446,6 +1451,7 @@
   function syncRangeChips(){
     const dt = state.detail, box = document.getElementById('dRange');
     if (!dt || !box) return;
+    if (syncDetailWidth() && dt.data && !dt.loading) safeDrawChart();
     box.querySelectorAll('.chip[data-range]').forEach(b=>{
       const r = b.dataset.range;
       let on;
@@ -2692,7 +2698,8 @@
     if (e.target && e.target.closest && e.target.closest('#chHit')) return;
     hideChartTip();
   }, true);
-  document.addEventListener('pointerdown', e=>{
+  // 等点击落定后再收起日历，避免切换宽度导致按下和松开时命中不同按钮。
+  document.addEventListener('click', e=>{
     const dt = state.detail;
     if (!dt || (!dt.dateOpen && !dt.dayOpen)) return;
     if (e.target && e.target.closest && (e.target.closest('#datePop') || e.target.closest('[data-dp]') ||
@@ -2712,8 +2719,7 @@
     syncStatus();
     const foot = document.getElementById('foot');
     const main = document.getElementById('main');
-    const wrap = document.querySelector('.wrap');
-    if (wrap) wrap.classList.toggle('wide', state.view === 'detail' && isWideRange(state.detail));
+    syncDetailWidth();
     if (state.view === 'detail'){
       listCtl.style.display = 'none';
       foot.style.display = 'none';
