@@ -358,10 +358,23 @@ async function verifyHolo(browser, width){
   assert.equal(await page.locator('#chart line[stroke-dasharray="4 4"]').count(),16);
   assert.equal(await tags.first().getAttribute('data-date'),'2026-07-28');
   assert.equal(await tags.last().getAttribute('data-date'),'2026-12-26');
+  assert.equal(await tags.locator('image').count(),60);
+  assert.equal(await page.locator('#chart .updname').count(),0);
+  assert.ok(await tags.evaluateAll(cols=>cols.every((col,i)=>{
+    const images = [...col.querySelectorAll('image')];
+    const size = Number(images[0].getAttribute('width'));
+    const x = Number(col.dataset.ux);
+    return size >= 32 && (!i || x-Number(cols[i-1].dataset.ux) >= size) &&
+      images.every((img,j)=>Math.abs(Number(img.getAttribute('x'))+size/2-x) < .1 &&
+        (!j || Number(img.getAttribute('y'))-Number(images[j-1].getAttribute('y')) >= size));
+  })));
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   assert.ok(await page.locator('.stat.up').evaluate(el=>el.getBoundingClientRect().right <= innerWidth));
-  if (width < 600) await tags.last().tap();
-  else await tags.last().hover();
-  assert.equal(await page.locator('#chtip .up-roster').textContent(),'UP · '+title);
+  const avatar = tags.last().locator('image').first();
+  if (width < 600) await avatar.tap();
+  else await avatar.hover();
+  assert.match(await page.locator('#chtip').textContent(),/2026-12-26.*UP 开池日/);
+  assert.doesNotMatch(await page.locator('#chtip').textContent(),/AZKi/);
   await page.close();
   console.log('Hololive JP OK',width);
 }
@@ -391,7 +404,7 @@ async function verifyHourlyUpdates(browser, width){
       const id = u.searchParams.get('id') || u.pathname.split('/').pop().split('_')[0];
       const country = u.searchParams.get('country') || u.pathname.split('_').at(-2);
       calls.push(range);
-      const points = hourly ? Array.from({length:48},(_,i)=>[start+i*3600000,i<7 ? null : 192-i])
+      const points = hourly ? Array.from({length:48},(_,i)=>[start+i*3600000,i<7 ? null : id==='2' ? 171 : 157])
         : [[start,173],[start+86400000,151],[start+172800000,21]];
       return route.fulfill({json:{ok:true,game_id:id,country,range,
         update_dates:hourly ? (id==='2' ? ['2026-12-28'] : undefined) : ['2026-12-27',ds,ds],
@@ -427,6 +440,16 @@ async function verifyHourlyUpdates(browser, width){
   await page.waitForSelector('.hourly-update[data-date="2026-12-28"] line',{state:'attached'});
   assert.equal(await mark.count(),2);
   assert.equal(await mark.locator('circle').count(),1);
+  for (const cmp of [false,true]){
+    const labels = page.locator('#chart .ptlab'+(cmp ? '.cmp' : ':not(.cmp)'));
+    await labels.first().waitFor();
+    assert.deepEqual(await labels.allTextContents(),cmp ? ['22','171'] : ['21','157']);
+    assert.ok(await labels.evaluateAll((nodes,below)=>nodes.every(el=>{
+      const hit = document.getElementById('chHit');
+      const y = Number(hit.getAttribute('y')) + Number(hit.getAttribute('height'))*(Number(el.textContent)-1)/199;
+      return below ? Number(el.getAttribute('y')) > y : Number(el.getAttribute('y')) < y;
+    }),cmp));
+  }
   await page.click('.cmp-remove');
   await page.click('#dCountry [data-country="all"]');
   await page.waitForSelector('.hourly-update[data-date="2026-12-28"] line',{state:'attached'});

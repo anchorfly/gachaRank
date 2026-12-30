@@ -306,6 +306,8 @@
     background:var(--surface);position:relative;overflow:hidden;
     box-shadow:0 18px 42px -30px rgba(20,24,31,.28), inset 0 1px 0 #fff}
   .chart{position:relative;width:100%;height:var(--chart-h)}
+  .chart-scroll{overflow-x:auto;scrollbar-width:thin}
+  .chart-scroll .chart{touch-action:pan-x pan-y}
   .chart svg{display:block}
   .chart-skeleton{position:relative;height:var(--chart-h);padding:48px 46px 42px 58px;display:flex;flex-direction:column;justify-content:space-between}
   .skel-gl{height:1px;width:100%;background:#eee8dc}
@@ -758,6 +760,7 @@
       });
       if (!uniq.length) return;
       const entry = upEntry(uniq[0]);
+      entry.stacked = String(gid) === '6756641135';
       if (uniq.length > 1){
         entry.name = uniq.map(it=>it[1]).join(' / ');
         if (!uniq.every(it=>JSON.stringify(it.slice(2)) === JSON.stringify(entry.icons))) entry.icons = [];
@@ -795,6 +798,40 @@
       return frame + '<image href="'+esc(upAsset(icon))+'" data-ic="'+esc(icon)+'" onerror="upSvgImgError(this)" x="'+left+'" y="'+top+'" width="'+size+'" height="'+size+'" preserveAspectRatio="xMidYMid meet"></image>';
     }).join('');
   }
+  // 日服 hololive 同期开池 2–5 人。保留整个时间轴，列太密时允许横向查看。
+  function upColumns(box, markers, width, ml, mr, top, compare){
+    const cols = markers.filter(m=>m.up?.stacked).sort((a,b)=>a.pos-b.pos);
+    if (!cols.length) return {width, top, svg:''};
+    const view = box.parentElement;
+    const gap = cols.slice(1).reduce((d,c,i)=>c.pos>cols[i].pos ? Math.min(d,c.pos-cols[i].pos) : d,1);
+    const plot = Math.max(width-ml-mr, Math.ceil(36/gap));
+    const size = Math.min(44, 2*(mr-2), Math.floor(plot*gap)-4);
+    const height = Math.max(...cols.map(c=>c.up.icons.length))*(size+3);
+    const svg = cols.map(({up,pos,color})=>{
+      const x = ml + pos*plot;
+      const images = up.icons.map((icon,i)=>upIconsSvg({icons:[icon]}, x-size/2,
+        8+height-size/2-(up.icons.length-1-i)*(size+3), size, compare ? color : null)).join('');
+      return '<g class="updtag up-column" data-date="'+up.date+'" data-ux="'+x+'" aria-label="'+esc(up.name)+'">'+images+'</g>';
+    }).join('');
+    width = ml+plot+mr;
+    if (width > view.clientWidth){
+      view.classList.add('chart-scroll');
+      box.style.width = width+'px';
+      view.scrollLeft = width - view.clientWidth - Number(view.dataset.rightGap || 0);
+    }
+    return {width, top:height+(compare ? top+12 : 48), svg};
+  }
+  function dailyColumns(box, series, dates, width, ml, mr, top, compare){
+    const markers = [];
+    series.forEach(s=>{
+      if (!s.tlMap.size) return;
+      dates.forEach((ds,i)=>{
+        const up = s.tlMap.get(ds);
+        if (up) markers.push({up, pos:dates.length===1 ? 0.5 : i/(dates.length-1), color:compare ? s.color : null});
+      });
+    });
+    return upColumns(box,markers,width,ml,mr,top,compare);
+  }
   function updTagsSvg(updIdxs, xAt, getUp, mt, minX, maxX, onlyKnownUp){
     const fs = 14, ic = 24, gap = 5, rowGap = 28;
     const maxRows = Math.max(1, Math.floor((mt - 60) / rowGap) + 1);
@@ -808,7 +845,7 @@
       const maxLeft = Math.max(minX, maxX - w);
       const x = Math.max(minX, Math.min(maxLeft, ux - w / 2));
       return {ux: ux, up: up, label: label, w: w, x: x, maxLeft: maxLeft, iconWidth: iconWidth};
-    }).filter(it=> it.up || !onlyKnownUp);
+    }).filter(it=> !it.up?.stacked && (it.up || !onlyKnownUp));
     // 多人池名单放不下时，头像仍对齐开池日，完整名单可在提示框查看。
     const crowded = items.some((it,i)=>it.w > maxX-minX ||
       (i >= maxRows && it.w > 200 && it.ux-items[i-maxRows].ux < it.w));
@@ -868,7 +905,9 @@
     });
     return out;
   }
-  function updTagsPoolSvg(items, mt, minX, maxX){
+  function updTagsPoolSvg(items, mt, minX, maxX, offset=0){
+    if (offset) return '<g transform="translate(0,'+offset+')">'+
+      updTagsPoolSvg(items.filter(it=>!it.up?.stacked),mt-offset,minX,maxX)+'</g>';
     const fs = 14, ic = 24, gap = 5, rowGap = 28;
     const maxRows = Math.max(1, Math.floor((mt - 60) / rowGap) + 1);
     const prepared = items.map(it=>{
@@ -1522,7 +1561,7 @@
 
   function renderDetailBody(d, g){
     return '<div class="chartbox">'+
-      '<div class="chart" id="chart"></div>'+
+      '<div class="chart-view"><div class="chart" id="chart"></div></div>'+
       '<div class="clegend" id="clegend"></div>'+
       '</div>';
   }
@@ -1663,6 +1702,60 @@
     });
     return new Set(best.values());
   }
+  // 同一条曲线固定一侧。先放最新数字，空间不足时略过中间标签，不跨线挪动。
+  function rankLabels(series, xAt, yAt, left, right, width, bottom, hourly=false){
+    const placed = [], candidates = [], segments = [];
+    series.forEach(e=>{
+      let last = e.vals.length-1;
+      while (last >= 0 && e.vals[last] == null) last--;
+      if (last < 0) return;
+      const indices = new Set(e.indices);
+      if (hourly) indices.add(last);
+      let run = -1;
+      e.vals.forEach((v,i)=>{
+        if (v == null) return;
+        if (i && e.vals[i-1] != null){
+          segments.push({x1:xAt(i-1),x2:xAt(i),y1:yAt(e.vals[i-1]),y2:yAt(v)});
+        }
+        if (i === 0 || e.vals[i-1] !== v) run = i;
+        if (!indices.has(i)) return;
+        const prev = candidates[candidates.length-1];
+        if (hourly && prev && prev.e === e && prev.run === run){
+          if (i === last) prev.i = last;
+          return;
+        }
+        candidates.push({e,i,run,last});
+      });
+    });
+    candidates.sort((a,b)=>Number(b.i===b.last)-Number(a.i===a.last));
+    let svg = '';
+    for (const {e,i,last} of candidates){
+      const v = e.vals[i], x = xAt(i), y = yAt(v);
+      const w = String(v).length*9.5;
+      const cx = Math.max(left+w/2, Math.min(right-w/2,x));
+      const below = e.below, base = y + (below ? 21 : -10);
+      const clashes = (tx,ty)=>placed.some(p=>Math.abs(p.x-tx)<(p.w+w)/2+6 && Math.abs(p.y-ty)<18);
+      // 只检查穿过文字横向范围的那段折线，陡升陡降时把数字移到点的另一侧。
+      const crosses = (tx,ty)=>segments.some(({x1,x2,y1,y2})=>{
+        const a = Math.max(x1,tx-w/2-3), b = Math.min(x2,tx+w/2+3);
+        if (a>b) return false;
+        const slope = (y2-y1)/(x2-x1 || 1);
+        const ya = y1+slope*(a-x1), yb = y1+slope*(b-x1);
+        return Math.min(ya,yb) <= ty+5 && Math.max(ya,yb) >= ty-15;
+      });
+      const offsets = [cx,x,x+w/2+5,x-w/2-5].filter(tx=>tx-w/2>=left-4 && tx+w/2<=width-4);
+      let ly = base, tx = offsets.find(xx=>!clashes(xx,ly) && !crosses(xx,ly));
+      if (tx == null && i === last){
+        tx = cx;
+        while (clashes(tx,ly) && Math.abs(ly-base)<36) ly += below ? 18 : -18;
+      }
+      if (tx == null || ly < 14 || ly > bottom+22 || clashes(tx,ly)) continue;
+      placed.push({x:tx,y:ly,w});
+      const style = e.isMain ? '' : ' style="fill:'+e.color+'"';
+      svg += '<text class="ptlab'+(e.isMain ? '' : ' cmp')+'"'+style+' x="'+tx.toFixed(1)+'" y="'+ly.toFixed(1)+'" text-anchor="middle">'+v+'</text>';
+    }
+    return svg;
+  }
   function bjParts(ts){
     const d = new Date(ts + 8 * 3600000);
     return {y: d.getUTCFullYear(), mo: d.getUTCMonth() + 1, d: d.getUTCDate(),
@@ -1780,19 +1873,15 @@
     const gridStrong = dark ? 'rgba(255,255,255,.26)' : 'rgba(20,24,31,.22)';
     const gridSoft = dark ? 'rgba(255,255,255,.11)' : 'rgba(20,24,31,.09)';
     const focusStroke = dark ? 'rgba(255,255,255,.26)' : 'rgba(20,24,31,.24)';
-    const W = Math.max(220, Math.floor(box.clientWidth || 900));
+    let W = Math.max(220, Math.floor(box.clientWidth || 900));
     const baseH = Math.max(360, Math.round(box.getBoundingClientRect().height || (W < 560 ? 500 : 680)));
-    const H = baseH;
     const narrow = W < 320;
-    const ml = narrow ? 42 : 58, mr = narrow ? 18 : 30, mb = 42;
-    const iw = W - ml - mr;
+    const ml = narrow ? 42 : 58, mr = narrow ? 18 : 30, mb = hasMain && entries.length>1 ? 56 : 42;
     const hr = (dt.range === 'hourly' && dt.hourly) ? dt.hourly : defaultHourlyRange();
     const rangeStartTs = Date.parse(hr.start + 'T00:00:00+08:00');
     const lastTs = keys.length ? keys[keys.length - 1] : rangeStartTs;
     const rangeEndTs = Math.max(lastTs, rangeStartTs + 3600000, Math.ceil(lastTs / 3600000) * 3600000);
     const spanMs = Math.max(3600000, rangeEndTs - rangeStartTs);
-    const xAtTs = ts => ml + iw * ((ts - rangeStartTs) / spanMs);
-    const xAt = i => xAtTs(keys[i]);
     // 只有日期，按北京时间的日界线定位。没有零点实测排名时只画线，不补造数据点。
     const dates = new Set();
     for (let ts = rangeStartTs; ts <= lastTs; ts += 86400000) dates.add(fmtFullDate(ts));
@@ -1801,11 +1890,19 @@
     for (const e of (compare ? entries : [mainEntry])){
       hourlyEvents(e.id, dCountry, e.data, dates).forEach((up, ds)=>{
         const ts = Date.parse(ds + 'T00:00:00+08:00');
-        events.push({ts, ds, ux:xAtTs(ts), up, gid:e.id, color:e.color, entry:e});
+        events.push({ts, ds, pos:(ts-rangeStartTs)/spanMs, up, gid:e.id, color:e.color, entry:e});
       });
     }
     events.sort((a,b)=>a.ts-b.ts);
-    const mt = !events.length ? 26 : events.length === 1 ? 66 : events.length <= 3 ? 94 : 122;
+    const top = !events.length ? 26 : events.length === 1 ? 66 : events.length <= 3 ? 94 : 122;
+    const stacks = upColumns(box,events,W,ml,mr,top,compare);
+    W = stacks.width;
+    const mt = stacks.top, iw = W-ml-mr;
+    const H = Math.max(baseH,mt+mb+300);
+    if (H > baseH) box.style.height = H+'px';
+    const xAtTs = ts => ml + iw * ((ts - rangeStartTs) / spanMs);
+    const xAt = i => xAtTs(keys[i]);
+    events.forEach(ev=>{ ev.ux=xAtTs(ev.ts); });
     const ih = H - mt - mb;
     let maxRank = 0;
     entries.forEach(e=> e.vals.forEach(v=>{ if (v != null && v > maxRank) maxRank = v; }));
@@ -1863,14 +1960,7 @@
 
     let paths = '';
     let dots = '';
-    let labels = '';
-    const placed = [];
-    function hasCol(x, y){
-      for (let j=0;j<placed.length;j++){
-        if (Math.abs(placed[j][0] - x) < 30 && Math.abs(placed[j][1] - y) < 14) return true;
-      }
-      return false;
-    }
+    const labelSeries = [];
     entries.forEach(e=>{
       const pd = pathFor(e.vals);
       if (pd){
@@ -1889,32 +1979,9 @@
       let set = new Set();
       e.vals.forEach((v, i)=>{ if (v != null) set.add(i); });
       if (set.size > cap) set = thinLabelIdx(set, e.vals, n, cap);
-      let labelIdxs = Array.from(set);
-      let lastI = -1;
-      for (let i = n - 1; i >= 0; i--){ if (e.vals[i] != null){ lastI = i; break; } }
-      // 主线和对比线都要保证最右边最新点带数字；去掉紧邻最新点的重复标签
-      if (lastI >= 0){
-        const lastX = xAt(lastI);
-        labelIdxs = labelIdxs.filter(i=> i === lastI || Math.abs(xAt(i) - lastX) >= 20);
-        labelIdxs = [lastI].concat(labelIdxs.filter(i=> i !== lastI));
-      }
-      labelIdxs.forEach(i=>{
-        const v = e.vals[i];
-        if (v == null) return;
-        const x = xAt(i);
-        const y0 = yAt(v);
-        const cands = [y0 - 9, y0 + 17, y0 - 24, y0 + 32, y0 - 39, y0 + 47, y0 - 54, y0 + 62];
-        let ly = null;
-        for (let k=0;k<cands.length;k++){
-          const cand = cands[k];
-          if (cand >= 10 && cand <= mt + ih + 2 && !hasCol(x, cand)){ ly = cand; break; }
-        }
-        if (ly == null) return;
-        placed.push([x, ly]);
-        const anchor = x <= ml + 16 ? 'start' : (x >= W - mr - 16 ? 'end' : 'middle');
-        labels += '<text class="ptlab'+(e.isMain ? '' : ' cmp')+'"'+(e.isMain ? '' : ' style="fill:'+e.color+'"')+' x="'+x.toFixed(1)+'" y="'+ly.toFixed(1)+'" text-anchor="'+anchor+'">'+v+'</text>';
-      });
+      labelSeries.push({vals:e.vals,indices:set,isMain:e.isMain,below:hasMain && !e.isMain,color:e.color});
     });
+    const labels = rankLabels(labelSeries,xAt,yAt,ml,W-mr,W,mt+ih,true);
 
     let updLine = '';
     const updStroke = dark ? '#5b9bff' : '#2563eb';
@@ -1929,12 +1996,12 @@
       }
       updLine += '</g>';
     });
-    const updTag = compare ? updTagsPoolSvg(events, mt, ml, W-mr)
+    const updTag = compare ? updTagsPoolSvg(events, mt, ml, W-mr,mt-top)
       : updTagsSvg(events, ev=>ev.ux, ev=>ev.up, mt, ml, W-mr, false);
     const aria = hasMain ? (mainEntry.label + '小时排名变化折线图') : '各地区小时排名变化折线图';
     const svg =
       '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" role="img" aria-label="'+aria+'">'+
-      grid + xlab + updLine + paths + dots + labels + updTag +
+      grid + xlab + updLine + paths + dots + labels + updTag + stacks.svg +
       '<g id="chFocus" style="display:none"><line id="chLine" y1="'+mt+'" y2="'+(mt+ih)+'" stroke="'+focusStroke+'" stroke-dasharray="3 3"></line><g id="chDots"></g></g>'+
       '<rect id="chHit" x="'+ml+'" y="'+mt+'" width="'+iw+'" height="'+ih+'" fill="transparent"></rect>'+
       '</svg><div class="chtip" id="chtip"></div>';
@@ -1987,14 +2054,7 @@
       });
       tip.innerHTML = tipHtml;
       tip.style.display = 'block';
-      const tw = tip.offsetWidth || 130;
-      let left = px;
-      if (tw > W - 8) left = W / 2;
-      else {
-        if (left - tw / 2 < 4) left = tw / 2 + 4;
-        if (left + tw / 2 > W - 4) left = W - tw / 2 - 4;
-      }
-      tip.style.left = (left + (srect.left - brect.left)) + 'px';
+      tip.style.left = (tipCenter(box,tip,px) + srect.left - brect.left) + 'px';
       tip.style.top = (Math.max(4, (yTop != null ? yTop - 24 - tip.offsetHeight : mt + 8)) + (srect.top - brect.top)) + 'px';
     }
     bindChartTips(hit, svgEl, showTipAt);
@@ -2046,8 +2106,8 @@
     const gridSoft = dark ? 'rgba(255,255,255,.11)' : 'rgba(20,24,31,.09)';
     const updRGB = dark ? '91,155,255' : '37,99,235';
     const focusStroke = dark ? 'rgba(255,255,255,.26)' : 'rgba(20,24,31,.24)';
-    const W = Math.max(220, Math.floor(box.clientWidth || 900));
-    const H = Math.max(360, Math.round(box.getBoundingClientRect().height || (W < 560 ? 500 : 680)));
+    let W = Math.max(220, Math.floor(box.clientWidth || 900));
+    const baseH = Math.max(360, Math.round(box.getBoundingClientRect().height || (W < 560 ? 500 : 680)));
     const meta = chartRangeMeta(dt);
     if (meta.yearLike){
       const us = new Set();
@@ -2066,7 +2126,10 @@
     const showUpdText = meta.showUpdText;
     const narrow = W < 320;
     const ml = narrow ? 42 : 58, mr = narrow ? 18 : 30, mb = 42;
-    const mt = meta.mt;
+    const stacks = dailyColumns(box,[{id:dt.id,tlMap}],dates,W,ml,mr,meta.mt,false);
+    W = stacks.width;
+    const mt = stacks.top, H = Math.max(baseH,mt+mb+300);
+    if (H > baseH) box.style.height = H+'px';
     const iw = W - ml - mr, ih = H - mt - mb;
     let maxRank = 0;
     entries.forEach(e=> e.vals.forEach(v=>{ if (v != null && v > maxRank) maxRank = v; }));
@@ -2128,18 +2191,9 @@
       return set;
     });
     let allPaths = '', allDots = '', labels = '';
-    const labelsByIndex = new Map();
-    const addUsedY = (i, ly)=>{ if (!labelsByIndex.has(i)) labelsByIndex.set(i, []); labelsByIndex.get(i).push(ly); };
-    const hasCollision = (i, ly)=>{
-      const arr = labelsByIndex.get(i);
-      return !!(arr && arr.some(v=> Math.abs(v - ly) < 15));
-    };
-    const labelPos = (x, txt, i)=>{
-      const half = String(txt).length * 4.3;
-      if (i === 0 && x - half < ml - 6) return {x: x + 4, anchor: 'start'};
-      return {x: x, anchor: 'middle'};
-    };
-    entries.forEach((e, si)=>{
+    const labelSeries = entries.map((e,i)=>({vals:e.vals,indices:labelSets[i],color:e.color}));
+    labels = rankLabels(labelSeries,xAt,yAt,ml,W-mr,W,mt+ih);
+    entries.forEach(e=>{
       let path = '', dots = '', pen = false;
       e.vals.forEach((v, i)=>{
         if (v == null){ pen = false; return; }
@@ -2147,19 +2201,6 @@
         path += (pen ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1) + ' ';
         pen = true;
         if (showDots) dots += '<circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="3.4" fill="'+e.color+'" stroke="'+dotStroke+'" stroke-width="1.6"></circle>';
-        if (labelSets[si].has(i)){
-          const cands = [y-11,y-25,y-39,y-53,y-67,y-81];
-          let ly = null;
-          for (let k=0;k<cands.length;k++){
-            const cand = cands[k];
-            if (cand >= 10 && cand <= mt + ih + 4 && !hasCollision(i, cand)){ ly = cand; break; }
-          }
-          if (ly != null){
-            addUsedY(i, ly);
-            const lp = labelPos(x, v, i);
-            labels += '<text class="ptlab cmp" style="fill:'+e.color+'" x="'+lp.x.toFixed(1)+'" y="'+ly.toFixed(1)+'" text-anchor="'+lp.anchor+'">'+v+'</text>';
-          }
-        }
       });
       if (path.trim()) allPaths += '<path d="'+path.trim()+'" fill="none" stroke="'+e.color+'" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"></path>';
       allDots += dots;
@@ -2171,7 +2212,7 @@
       const ux = xAt(idx);
       updLine += '<line x1="'+ux.toFixed(1)+'" y1="'+mt+'" x2="'+ux.toFixed(1)+'" y2="'+(mt+ih)+'" stroke="rgba('+updRGB+','+updAlpha+')" stroke-dasharray="4 4" stroke-width="1.1"></line>';
     });
-    const updTag = showUpdText ? updTagsSvg(updIdxs, xAt, idx=>tlMap.get(dates[idx]) || null, mt, ml, W - mr, hasTl ? true : meta.yearLike) : '';
+    const updTag = stacks.svg || (showUpdText ? updTagsSvg(updIdxs, xAt, idx=>tlMap.get(dates[idx]) || null, mt, ml, W - mr, hasTl ? true : meta.yearLike) : '');
 
     const svg =
       '<svg viewBox="0 0 '+W+' '+H+'" width="'+W+'" height="'+H+'" role="img" aria-label="各地区排名趋势折线图">'+
@@ -2218,14 +2259,7 @@
       });
       tip.innerHTML = tipHtml;
       tip.style.display = 'block';
-      const tw = tip.offsetWidth || 130;
-      let left = px;
-      if (tw > W - 8) left = W / 2;
-      else {
-        if (left - tw / 2 < 4) left = tw / 2 + 4;
-        if (left + tw / 2 > W - 4) left = W - tw / 2 - 4;
-      }
-      tip.style.left = (left + (srect.left - brect.left)) + 'px';
+      tip.style.left = (tipCenter(box,tip,px) + srect.left - brect.left) + 'px';
       tip.style.top = (Math.max(4, (yTop != null ? yTop - 24 - tip.offsetHeight : mt + 8)) + (srect.top - brect.top)) + 'px';
     }
     bindChartTips(hit, svgEl, showTipAt);
@@ -2241,7 +2275,11 @@
   function drawChart(){
     const box = document.getElementById('chart');
     if (!box) return;
+    const view = box.parentElement;
+    view.dataset.rightGap = Math.max(0,view.scrollWidth-view.clientWidth-view.scrollLeft);
     box.style.height = '';
+    box.style.width = '';
+    view.classList.remove('chart-scroll');
     const dt = state.detail;
     if (!dt || !dt.data) return;
     const d = dt.data;
@@ -2318,7 +2356,7 @@
     const updRGB = dark ? '91,155,255' : '37,99,235';
     const updStroke = dark ? '#5b9bff' : '#2563eb';
     const focusStroke = dark ? 'rgba(255,255,255,.26)' : 'rgba(20,24,31,.24)';
-    const W = Math.max(220, Math.floor(box.clientWidth || 900));
+    let W = Math.max(220, Math.floor(box.clientWidth || 900));
     const baseH = Math.max(360, Math.round(box.getBoundingClientRect().height || (W < 560 ? 500 : 680)));
     let H = baseH;
     const meta = chartRangeMeta(dt);
@@ -2350,8 +2388,11 @@
     }
     const showUpdText = meta.showUpdText;
     const narrow = W < 320;
-    const ml = narrow ? 42 : 58, mr = narrow ? 18 : 30, mb = 42;
-    const mt = meta.mt;
+    const ml = narrow ? 42 : 58, mr = narrow ? 18 : 30, mb = hasCmp ? 56 : 42;
+    const stacks = dailyColumns(box,seriesDefs,ptDates,W,ml,mr,meta.mt,hasCmp);
+    W = stacks.width;
+    const mt = stacks.top;
+    H = Math.max(H,mt+mb+300);
     if (H > baseH) box.style.height = H + 'px';
     const iw = W - ml - mr, ih = H - mt - mb;
     let maxRank = 0;
@@ -2395,32 +2436,13 @@
     const mainLabelIdx = (W < 480 && n > 10) ? thinLabelIdx(labelIdx, mainVals, n, labelCap) : labelIdx;
     let mainPath = '', mainDots = '', cmpPaths = '', cmpDots = '', labels = '';
     let penMain = false;
-    const labelsByIndex = new Map();
-    const labelPos = (x, txt, i)=>{
-      const half = String(txt).length * 4.3;
-      if (i === 0 && x - half < ml - 6) return {x: x + 4, anchor: 'start'};
-      return {x: x, anchor: 'middle'};
-    };
-    const addUsedY = (i, ly)=>{
-      if (!labelsByIndex.has(i)) labelsByIndex.set(i, []);
-      labelsByIndex.get(i).push(ly);
-    };
-    const hasCollision = (i, ly)=>{
-      const arr = labelsByIndex.get(i);
-      return !!(arr && arr.some(v=> Math.abs(v - ly) < 15));
-    };
+    const labelSeries = [{vals:mainVals,indices:mainLabelIdx,isMain:true}];
     pts.forEach((p, i)=>{
       if (p.v == null){ penMain = false; return; }
       const x = xAt(i), y = yAt(p.v);
       mainPath += (penMain ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1) + ' ';
       penMain = true;
       if (showDots) mainDots += '<circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="3.6" fill="'+COLOR+'" stroke="'+dotStroke+'" stroke-width="1.8"></circle>';
-      if (mainLabelIdx.has(i)){
-        const ly = y - 11;
-        addUsedY(i, ly);
-        const lp = labelPos(x, p.v, i);
-        labels += '<text class="ptlab" x="'+lp.x.toFixed(1)+'" y="'+ly.toFixed(1)+'" text-anchor="'+lp.anchor+'">'+p.v+'</text>';
-      }
     });
     activeComps.forEach(c=>{
       let cLabelIdx = activeComps.length === 1
@@ -2434,25 +2456,14 @@
         cPath += (penCmp ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1) + ' ';
         penCmp = true;
         if (showDots) cDots += '<circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="3.6" fill="'+c.color+'" stroke="'+dotStroke+'" stroke-width="1.8"></circle>';
-        if (cLabelIdx.has(i)){
-          const cands = [y - 11, y - 25, y - 39, y - 53, y - 67, y - 81];
-          let ly = null;
-          for (let k = 0; k < cands.length; k++){
-            const cand = cands[k];
-            if (cand >= 8 && cand <= mt + ih + 4 && !hasCollision(i, cand)){ ly = cand; break; }
-          }
-          if (ly != null){
-            addUsedY(i, ly);
-            const lp = labelPos(x, cv, i);
-            labels += '<text class="ptlab cmp" style="fill:'+c.color+'" x="'+lp.x.toFixed(1)+'" y="'+ly.toFixed(1)+'" text-anchor="'+lp.anchor+'">'+cv+'</text>';
-          }
-        }
       });
       if (cPath.trim()){
         cmpPaths += '<path d="'+cPath.trim()+'" fill="none" stroke="'+c.color+'" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"></path>';
       }
       cmpDots += cDots;
+      labelSeries.push({vals:c.vals,indices:cLabelIdx,below:true,color:c.color});
     });
+    labels = rankLabels(labelSeries,xAt,yAt,ml,W-mr,W,mt+ih);
 
     // 更新节点标注（多个版本更新日：竖虚线 + 数据点光圈 + 顶部UP角色图标与名字，标签碰撞时错行）
     let updLine = '';
@@ -2489,7 +2500,7 @@
           if (up || !onlyKnown) tagItems.push({ux: ux, up: up, color: s.color, gid: s.id});
         });
       });
-      updTag = showUpdText ? updTagsPoolSvg(tagItems, mt, ml, W - mr) : '';
+      updTag = showUpdText ? updTagsPoolSvg(tagItems, mt, ml, W - mr,mt-meta.mt) : '';
     }
 
     const svg =
@@ -2497,7 +2508,7 @@
       grid + xlab + updLine +
       cmpPaths +
       '<path d="'+mainPath.trim()+'" fill="none" stroke="'+COLOR+'" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"></path>'+
-      cmpDots + mainDots + labels + updTag +
+      cmpDots + mainDots + labels + updTag + stacks.svg +
       '<g id="chFocus" style="display:none"><line id="chLine" y1="'+mt+'" y2="'+(mt+ih)+'" stroke="'+focusStroke+'" stroke-dasharray="3 3"></line><g id="chDots"></g></g>'+
       '<rect id="chHit" x="'+ml+'" y="'+mt+'" width="'+iw+'" height="'+ih+'" fill="transparent"></rect>'+
       '</svg><div class="chtip" id="chtip"></div>';
@@ -2548,17 +2559,16 @@
       });
       tip.innerHTML = tipHtml;
       tip.style.display = 'block';
-      const tw = tip.offsetWidth || 130;
-      let left = px;
-      if (tw > W - 8) left = W / 2;
-      else {
-        if (left - tw / 2 < 4) left = tw / 2 + 4;
-        if (left + tw / 2 > W - 4) left = W - tw / 2 - 4;
-      }
-      tip.style.left = (left + (srect.left - brect.left)) + 'px';
+      tip.style.left = (tipCenter(box,tip,px) + srect.left - brect.left) + 'px';
       tip.style.top = (Math.max(4, (yTop != null ? yTop - 24 - tip.offsetHeight : mt + 8)) + (srect.top - brect.top)) + 'px';
     }
     bindChartTips(hit, svgEl, showTipAt);
+  }
+  function tipCenter(box,tip,x){
+    const view = box.parentElement;
+    const half = (tip.offsetWidth || 130)/2 + 4;
+    const w = view.clientWidth;
+    return view.scrollLeft + (w<2*half ? w/2 : Math.max(half,Math.min(w-half,x-view.scrollLeft)));
   }
   function bindChartTips(hit, svgEl, showTipAt){
     hit.addEventListener('pointermove', ev=> showTipAt(ev.clientX));
@@ -2574,7 +2584,7 @@
     });
   }
   function upTip(up){
-    return up ? '<div class="up-roster">UP · '+esc(up.name)+'</div>' : '';
+    return up?.stacked ? '<div>UP 开池日</div>' : up ? '<div class="up-roster">UP · '+esc(up.name)+'</div>' : '';
   }
   function hideChartTip(){
     const focus = document.getElementById('chFocus');
