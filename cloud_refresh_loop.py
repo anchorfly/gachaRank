@@ -25,6 +25,7 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 import refresh_once
 import rank_list
+import crawl_health as health
 
 HTTP = requests.Session()
 DEFAULT_PROBE_SECONDS = 300
@@ -126,10 +127,10 @@ def read_local_snapshot_sig():
         return ''
 
 
-def probe_rank_signature():
+def probe_rank_signature(countries=None):
     """用七麦整榜接口探测榜单指纹，同时返回排名映射供增量上传复用。"""
     try:
-        maps, err = rank_list.fetch_rank_maps(workers=env_int('PROBE_WORKERS', 8))
+        maps, err = rank_list.fetch_rank_maps(countries=countries, workers=env_int('PROBE_WORKERS', 8))
     except Exception as exc:
         return '', None, 'probe error (%s)' % type(exc).__name__
     if not maps:
@@ -141,7 +142,7 @@ def probe_rank_signature():
     pairs = rank_list.pairs_from_maps(maps)
     if not pairs:
         return '', None, 'empty tracked pairs'
-    return rank_list.pairs_signature(pairs), maps, ''
+    return rank_list.pairs_signature(pairs), maps, err
 
 
 def run_cycle():
@@ -184,7 +185,22 @@ def run_cycle():
 
 
 def is_rate_limit(text):
-    return ('账号异常' in text) or ('半小时后重试' in text) or ('rate limited' in text)
+    return health.limited(text)
+
+
+def select_updates(pending, baseline, signatures, attempted, started, finished):
+    """分区确认。相同观测至少间隔两分钟，失败只清除本区的待确认值。"""
+    ready = set()
+    for c in attempted:
+        sig = signatures.get(c)
+        if not sig or sig == baseline.get(c):
+            pending.pop(c, None)
+        elif pending.get(c, (None,))[0] != sig:
+            pending[c] = (sig, finished + CONFIRM_SECONDS)
+        elif started >= pending[c][1]:
+            ready.add(c)
+            del pending[c]
+    return ready
 
 
 def main():
@@ -199,11 +215,10 @@ def main():
     start = time.monotonic()
     deadline = start + minutes * 60
     cycles = 0
-    pending_sig = ''
+    pending = {}
     last_full_build = None
     last_sig = ''
     next_probe = start
-    confirm_at = None
     log('watch start max_minutes=%s probe=%ss confirm=%ss min_build=%ss max_cycles=%s now=%s' % (
         minutes, interval, CONFIRM_SECONDS, min_build, max_cycles,
         now_bj().strftime('%Y-%m-%d %H:%M:%S')))
@@ -216,25 +231,37 @@ def main():
 
     while time.monotonic() < deadline and cycles < max_cycles:
         # 复查不推迟下一次常规探测；遇到限流或耗时过长则跳过错过的轮次。
-        due = next_probe if confirm_at is None else min(next_probe, confirm_at)
+        due = min([next_probe] + [v[1] for v in pending.values()])
         sleep_until_deadline(due - time.monotonic())
         started = time.monotonic()
         if started >= deadline:
             break
-        if started >= next_probe:
+        regular = started >= next_probe
+        if regular:
             next_probe += (int((started - next_probe) // interval) + 1) * interval
         # 不依赖排名是否变化。全量构建重新获取七麦 91 天小时窗口。
+        health.gate.sync()
+        if health.gate.blocked():
+            pending.clear()
+            sleep_until_deadline(health.gate.state()['until'] - time.time())
+            next_probe = time.monotonic()
+            continue
         status = fetch_status()
         reason = recovery_reason(now_bj(), status)
         # 推送时 Pages 正在构建并上传。同一次部署先等它发布，超时后再自行重建。
+        if reason and status.get('restoring'):
+            pending.clear()
+            next_probe = time.monotonic() + 20
+            log('waiting for snapshot restore')
+            continue
         if reason and os.environ.get('GITHUB_EVENT_NAME') == 'push' and started - start < 120:
+            pending.clear()
             log('waiting for deployment snapshot: ' + reason)
             next_probe = min(start + 120, time.monotonic() + 15)
             continue
         if reason and (last_full_build is None or started - last_full_build >= min_build):
             log('repair: ' + reason)
-            pending_sig = ''
-            confirm_at = None
+            pending.clear()
             ok = run_cycle()
             last_full_build = time.monotonic()
             if ok:
@@ -247,17 +274,26 @@ def main():
                 continue
         # 恢复失败或冷却期间仍允许榜单继续更新。
         # 同一响应同时提供完整性与榜单指纹。旧服务或状态不可用时才下载榜单。
-        last_sig = status.get('rank_sig') or fetch_current_signature() or last_sig
+        baseline = status.get('regions') or {}
+        if not baseline:
+            last_sig = status.get('rank_sig') or fetch_current_signature() or last_sig
+        subset = None if regular or not baseline or '*' in pending else [c for c,v in pending.items() if v[1] <= started]
         observed_at = time.time()
         try:
-            sig, maps, err = probe_rank_signature()
+            sig, maps, err = probe_rank_signature(subset) if subset else probe_rank_signature()
         except Exception as exc:
             sig, maps, err = '', None, 'probe error (%s)' % type(exc).__name__
+        attempted = subset or health.REGIONS
+        report = {c: int(c in (maps or {})) for c in attempted}
+        if err:
+            log('probe warning: ' + err[:200])
         if not sig:
-            pending_sig = ''
-            confirm_at = None
-            log('probe failed err=%s' % err)
+            for c in attempted:
+                pending.pop(c, None)
+            pending.pop('*', None)
+            health.gate.sync(report)
             if is_rate_limit(err):
+                pending.clear()
                 wait = max(1, min(rate_backoff, int(deadline - time.monotonic())))
                 log('rate limited; backoff %ss' % wait)
                 sleep_until_deadline(wait)
@@ -265,38 +301,36 @@ def main():
             continue
         rate_backoff = base_backoff
 
-        if last_sig and sig == last_sig:
-            pending_sig = ''
-            confirm_at = None
-            log('probe unchanged sig=%s' % sig[:12])
+        if baseline:
+            pending.pop('*', None)
+            signatures = {c:rank_list.pairs_signature(rank_list.pairs_from_maps({c:m}))
+                          for c,m in maps.items()}
+            ready = select_updates(pending, baseline, signatures, attempted, started, time.monotonic())
+            selected = {c:m for c,m in maps.items() if c in ready}
+        else:
+            # 兼容部署切换中的旧服务。无分区基线时只比较完整整榜。
+            pending = {k:v for k,v in pending.items() if k == '*'}
+            ready = select_updates(pending, {'*':last_sig}, {'*':sig}, ['*'], started, time.monotonic())
+            selected = maps if ready else {}
+        if not selected:
+            health.gate.sync(report)
+            log('probe ok=%s pending=%s' % (list(maps), list(pending)))
             continue
-
-        if pending_sig != sig:
-            pending_sig = sig
-            confirm_at = time.monotonic() + CONFIRM_SECONDS
-            log('rank data changed last=%s new=%s; confirm in %ss' % (
-                last_sig[:12] if last_sig else '-', sig[:12], CONFIRM_SECONDS))
-            continue
-        if started < confirm_at:
-            # 常规探测与复查相隔不足两分钟时，等待原定确认时间。
-            continue
-        confirm_at = None
-
-        log('rank data stable last=%s new=%s; update' % (
-            last_sig[:12] if last_sig else '-', sig[:12]))
-        pending_sig = ''
         try:
-            updated, res = rank_list.refresh_render_data(maps, observed_at=observed_at)
+            updated, res = rank_list.refresh_render_data(selected, observed_at=observed_at)
             last_sig = data_rank_sig(updated) or sig
             cycles += 1
-            log('rank list increment ok sig=%s cycles=%s fetched_at=%s' % (
-                last_sig[:12], cycles, res.get('data_fetched_at')))
+            report.update({c:2 for c in selected if c in report})
+            log('increment ok regions=%s cycles=%s fetched_at=%s' % (
+                list(selected), cycles, res.get('data_fetched_at')))
             continue
         except rank_list.StaleProbe:
             log('newer snapshot already published; skip this probe')
             continue
         except Exception as exc:
             log('increment update failed err=%s; try full build' % str(exc)[:160])
+        finally:
+            health.gate.sync(report)
 
         if last_full_build is not None:
             cooldown_left = min_build - (time.monotonic() - last_full_build)

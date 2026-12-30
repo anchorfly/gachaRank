@@ -1220,6 +1220,28 @@ class HttpTests(Isolated):
         self.assertEqual(self.call(path,'POST',key,complete_bundle(snapshot()))[0], 200)
         self.assertEqual(self.call('/live/data.json')[0], 200)
 
+    def test_reporting_and_export_require_runner_key(self):
+        import crawl_health
+        import owner_stats
+        headers = {'X-Ingest-Key':'fixture'}
+        for path in ('/api/ingest-health','/api/ingest-export'):
+            self.assertEqual(self.call(path,'POST',{},b'{}')[0],403)
+        day = owner_stats.date_key(time.time())
+        msg = dict(counts={day:40}, probes={'cn':1,'us':0},
+                   limit=dict(until=int(time.time())+1800, level=1))
+        with patch.object(serve,'STATS',owner_stats.Traffic([])), patch.object(
+                crawl_health,'gate',crawl_health.Gate()):
+            status,_,body = self.call('/api/ingest-health','POST',headers,rank_io.json_bytes(msg))
+            self.assertEqual(status,200)
+            self.assertEqual(json.loads(body)['limit'],msg['limit'])
+            self.assertTrue(crawl_health.gate.blocked())
+            self.assertEqual(serve.STATS.report()['crawl']['requests'],40)
+            self.assertNotIn('probes',json.loads(self.call('/live/status')[2]))
+            serve._apply_live_bundle(complete_bundle(snapshot()),persist=False)
+            status,_,body = self.call('/api/ingest-export','POST',headers,b'{}')
+            self.assertEqual(status,200)
+            self.assertEqual(serve._extract_live_bundle(body)[0],serve.LIVE_FILES)
+
     def test_ingest_rank_data(self):
         path, key = '/api/ingest-data', {'X-Ingest-Key':'fixture',
                                         'Content-Type': 'application/json'}

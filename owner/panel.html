@@ -27,6 +27,18 @@
 <div class="side"><article><h2>今日地区分布</h2><small>按榜单打开和前台刷新次数统计</small><div id="regions"></div></article>
 <article><h2>服务状态</h2><div id="server"></div><div class="line"><small id="backup"></small><button id="sync">立即同步</button></div></article></div>
 </section>
+<article class="crawl">
+<div class="line"><h2>抓取健康</h2><b id="crawlState">等待探测</b></div>
+<div class="crawl-metrics">
+<div><small>今日七麦请求</small><b id="crawlCount">—</b></div>
+<div><small>完整快照</small><b id="crawlFiles">—</b></div>
+<div><small>最近全量构建</small><b id="crawlFull">—</b></div>
+<div><small>限流冷却</small><b id="crawlLimit">—</b></div>
+</div>
+<table><thead><tr><th>地区</th><th>最近探测成功</th><th>最近确认变化</th><th>连续失败</th></tr></thead><tbody id="probes"></tbody></table>
+<div id="hourlyHealth"></div>
+<small>按北京时间统计已上报的请求。探测超过 12 分钟未成功会标红。变化时间只记录确认并发布的增量更新。</small>
+</article>
 <footer>北京时间 · 每分钟自动更新 · 流量只统计本站公共 GET 响应正文，不含请求头、站主后台、自用榜单、外部图片、静态备用站文件和服务器主动请求。实际用量请以 Render 账单为准。</footer>
 </main>
 <dialog id="dialog"><form id="baseline"><h2>校准本月流量</h2><p>输入 Render 账单中本月已用的 MB 数。后续在该数值上累加本站响应正文。校准只保存在当前浏览器，当月有效。</p>

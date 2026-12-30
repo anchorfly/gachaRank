@@ -32,6 +32,8 @@ jobs:
       skip: ${{ steps.daily.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -40,6 +42,13 @@ jobs:
           node-version: '20'
       - name: Install dependencies
         run: pip install -r requirements.txt
+      - name: Reuse current rankings for presentation-only pushes
+        id: snapshot
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+          QIMAI_COOKIE: ${{ secrets.QIMAI_COOKIE }}
+        run: python reuse_snapshot.py
       - name: Save committed updates cache
         run: cp updates_cache.json /tmp/repo_updates_cache.json
       - name: Restore data caches
@@ -74,12 +83,12 @@ jobs:
         if: github.event_name == 'schedule' || inputs.daily
         run: python daily_jobs.py
       - name: Build static files
-        if: steps.daily.outputs.skip != 'true'
+        if: steps.daily.outputs.skip != 'true' && steps.snapshot.outputs.reused != 'true'
         env:
           QIMAI_COOKIE: ${{ secrets.QIMAI_COOKIE }}
         run: python static_build.py dist
       - name: Upload live snapshot to Render
-        if: steps.daily.outputs.skip != 'true'
+        if: steps.daily.outputs.skip != 'true' && steps.snapshot.outputs.reused != 'true'
         continue-on-error: true
         env:
           QIMAI_COOKIE: ${{ secrets.QIMAI_COOKIE }}

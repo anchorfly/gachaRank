@@ -43,6 +43,8 @@ assert.equal(new URL(url).hostname,'127.0.0.1');
       await page.waitForSelector('#plot svg');
       assert.equal(await page.locator('#online').innerText(),'2');
       await checkTheme('dark');
+      assert.equal(await page.locator('#probes tr').count(),5);
+      assert.match(await page.innerText('#crawlCount'),/^[0-9,]+$/);
       await snap('panel-dark');
       const chartColor=()=>page.locator('#plot text').first().evaluate(n=>getComputedStyle(n).fill);
       const dark=await chartColor();

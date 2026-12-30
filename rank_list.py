@@ -86,68 +86,88 @@ def fetch_rank_maps(date_s=None, countries=None, workers=8):
     date_s = date_s or serve.now_bj().strftime(RANK_DATE_FORMAT)
     workers = max(1, min(int(workers or 8), 12))
 
+    from crawl_health import limited
     maps = {c: {'total': {}, 'game': {}, 'app': {}, 'app_genre': {}} for c in countries}
-    # 首轮先检查授权与限流。整榜必须覆盖 1..200，部分返回不能当作掉榜。
+    errors = []
     for pages in ((1,), range(2, MAX_PAGES + 1)):
-        keys = [(c, g, p) for c in countries for g, _ in GENRES for p in pages]
+        keys = [(c, g, p) for c in maps for g, _ in GENRES for p in pages]
+        if not keys:
+            break
         results, err = _fetch_pages(keys, date_s, workers)
         if err:
             return None, err
-        for resp in results.values():
-            if isinstance(resp, dict) and (resp.get('code') == 429 or
-                    any(word in str(resp.get('msg')) for word in ('半小时后重试', '账号异常', 'rate limited'))):
-                return None, 'rate limited'
-        for key in keys:
-            country, genre, page = key
-            resp = results.get(key)
-            if not isinstance(resp, dict) or resp.get('code') != 10000:
-                return None, 'invalid list response %s/%s p%s' % key
-            items = resp.get('rankInfo')
-            if (str(resp.get('maxPage')) != str(MAX_PAGES)
-                    or not isinstance(items, list) or len(items) != PAGE_SIZE):
-                return None, 'incomplete list %s/%s p%s' % key
-            # 游戏排名只取游戏榜。应用排名随总榜返回，无需再请求一套分页。
-            target, field = ('total', 'rank_a') if genre == '36' else ('game', 'rank_b')
-            ranks = maps[country][target]
-            excluded = maps[country].setdefault('game_excluded', {}) if target == 'game' else {}
-            for expected, item in enumerate(items, (page - 1) * PAGE_SIZE + 1):
-                aid = str(item.get('app_id') or '').strip() if isinstance(item, dict) else ''
-                if (not aid.isascii() or not aid.isdigit() or len(aid) > 12 or aid.startswith('0')
-                        or aid in ranks or aid in excluded):
-                    return None, 'invalid list entry %s/%s p%s' % key
-                secondary = item.get('rank_b')
-                # 七麦偶尔将非游戏混入游戏榜，rank_b 此时是应用榜的名次。
-                # 仅将可核实的未收录应用计入页码完整性检查，绝不作为游戏排名。
-                if target == 'game' and isinstance(secondary, dict) and secondary.get('genre') == '应用':
-                    value = _rank_value(secondary)
-                    if (_rank_value(item.get('index')) != expected or not _app_genre_id(item.get('genre_sub_id'))
-                            or not value or value > PAGE_SIZE * MAX_PAGES
-                            or any(serve.appid_for(g['id'], country) == aid for g in serve.GAMES)):
-                        return None, 'invalid list entry %s/%s p%s' % key
-                    excluded[aid] = expected
-                    continue
-                if _rank_value(item.get(field)) != expected:
-                    return None, 'invalid list entry %s/%s p%s' % key
-                ranks[aid] = expected
-                if genre == '36' and isinstance(secondary, dict) and secondary.get('genre') == '应用':
-                    value = _rank_value(secondary)
-                    if value and value <= expected:
-                        maps[country]['app'][aid] = value
-                        detail = item.get('rank_c')
-                        sid = _app_genre_id(item.get('genre_sub_id'))
-                        label = detail.get('genre') if isinstance(detail, dict) else None
-                        rank = _rank_value(detail)
-                        if sid and isinstance(label, str) and label and rank and rank <= value:
-                            maps[country]['app_genre'][aid] = (sid, label, rank)
-    return maps, ''
+        if any(limited(resp) for resp in results.values()):
+            return None, 'rate limited'
+        for country in list(maps):
+            err = _parse_region(maps[country], [k for k in keys if k[0] == country], results)
+            if err:
+                errors.append(err)
+                del maps[country]
+    return maps or None, '; '.join(errors)
+
+
+def _parse_region(group, keys, results):
+    import serve
+    for key in keys:
+        country, genre, page = key
+        resp = results.get(key)
+        if not isinstance(resp, dict) or resp.get('code') != 10000:
+            return 'invalid list response %s/%s p%s' % key
+        items = resp.get('rankInfo')
+        if (str(resp.get('maxPage')) != str(MAX_PAGES)
+                or not isinstance(items, list) or len(items) != PAGE_SIZE):
+            return 'incomplete list %s/%s p%s' % key
+        # 游戏排名只取游戏榜。应用排名随总榜返回，无需再请求一套分页。
+        target, field = ('total', 'rank_a') if genre == '36' else ('game', 'rank_b')
+        ranks = group[target]
+        excluded = group.setdefault('game_excluded', {}) if target == 'game' else {}
+        for expected, item in enumerate(items, (page - 1) * PAGE_SIZE + 1):
+            aid = str(item.get('app_id') or '').strip() if isinstance(item, dict) else ''
+            if (not aid.isascii() or not aid.isdigit() or len(aid) > 12 or aid.startswith('0')
+                    or aid in ranks or aid in excluded):
+                return 'invalid list entry %s/%s p%s' % key
+            secondary = item.get('rank_b')
+            # 七麦偶尔将非游戏混入游戏榜，rank_b 此时是应用榜的名次。
+            # 仅将可核实的未收录应用计入页码完整性检查，绝不作为游戏排名。
+            if target == 'game' and isinstance(secondary, dict) and secondary.get('genre') == '应用':
+                value = _rank_value(secondary)
+                if (_rank_value(item.get('index')) != expected or not _app_genre_id(item.get('genre_sub_id'))
+                        or not value or value > PAGE_SIZE * MAX_PAGES
+                        or any(serve.appid_for(g['id'], country) == aid for g in serve.GAMES)):
+                    return 'invalid list entry %s/%s p%s' % key
+                excluded[aid] = expected
+                continue
+            if _rank_value(item.get(field)) != expected:
+                return 'invalid list entry %s/%s p%s' % key
+            ranks[aid] = expected
+            if genre == '36' and isinstance(secondary, dict) and secondary.get('genre') == '应用':
+                value = _rank_value(secondary)
+                if value and value <= expected:
+                    group['app'][aid] = value
+                    detail = item.get('rank_c')
+                    sid = _app_genre_id(item.get('genre_sub_id'))
+                    label = detail.get('genre') if isinstance(detail, dict) else None
+                    rank = _rank_value(detail)
+                    if sid and isinstance(label, str) and label and rank and rank <= value:
+                        group['app_genre'][aid] = (sid, label, rank)
+    return ''
+
+
+def region_signatures(data):
+    pairs = pairs_from_data(data)
+    result = {}
+    for c, group in data.get('countries', {}).items():
+        partial = any(g.get('rank_status') for g in group['games'] if g.get('appid'))
+        result[c] = ('partial-' if partial else '') + pairs_signature(
+            {k:v for k,v in pairs.items() if k[0] == c})
+    return result
 
 
 def pairs_from_maps(maps):
     """按条目类型生成 (country, appid) -> (总榜, 游戏榜或应用榜)。"""
     import serve
     pairs = {}
-    for country in serve.COUNTRIES:
-        cm = maps.get(country) or {}
+    for country, cm in maps.items():
         total = cm.get('total') or {}
         for g in serve.GAMES:
             rid = serve.appid_for(g['id'], country)
@@ -215,14 +235,11 @@ def apply_rank_maps(data, maps, now_ts=None, now_str=None):
     import serve
     new = json.loads(json.dumps(data, ensure_ascii=False))
     new['countries'] = new.get('countries') or {}
-    checked = 0
 
     def update_game(g, country):
-        nonlocal checked
         rid = str(g.get('appid') or '')
         if not rid:
             return
-        checked += 1
         cm = maps.get(country) or {}
         total_map = cm.get('total') or {}
         kind = g.get('kind', 'game')
@@ -262,7 +279,10 @@ def apply_rank_maps(data, maps, now_ts=None, now_str=None):
         g['rank'] = vals
         g.pop('rank_status', None)
 
-    for country in serve.COUNTRIES:
+    if not maps or set(maps) - set(serve.COUNTRIES):
+        raise ValueError('无有效地区')
+    new['region_ts'] = {c:(new.get('region_ts') or {}).get(c, data['fetched_ts']) for c in new['countries']}
+    for country in maps:
         cobj = new['countries'].get(country)
         if not isinstance(cobj, dict):
             raise ValueError('缺少地区快照 ' + country)
@@ -280,10 +300,14 @@ def apply_rank_maps(data, maps, now_ts=None, now_str=None):
         new['devices'] = {'iphone': {'games': new['countries']['cn'].get('games') or []}}
 
     now_ts = float(now_ts if now_ts is not None else time.time())
+    new['region_ts'].update(dict.fromkeys(maps, now_ts))
+    new.pop('published_ts', None)
     new['fetched_ts'] = now_ts
     new['fetched_at'] = now_str or datetime.fromtimestamp(now_ts, serve.TZ8).strftime('%Y-%m-%d %H:%M:%S')
     new['duration_ms'] = 0
-    new['ok_rank'] = new['need_rank'] = checked
+    entries = [g for group in new['countries'].values() for g in group['games'] if g.get('appid')]
+    new['need_rank'] = len(entries)
+    new['ok_rank'] = sum(not g.get('rank_status') for g in entries)
     for key in ('stale', 'error', 'refreshing', 'offline'):
         new.pop(key, None)
     return new
@@ -306,9 +330,13 @@ def refresh_render_data(maps, base_url=None, timeout=(5, 30), *, observed_at=Non
     if current['fetched_ts'] >= observed_at:
         raise StaleProbe('线上快照已更新')
     expected = pairs_from_maps(maps)
-    if expected.keys() != pairs_from_data(current).keys():
+    previous = pairs_from_data(current)
+    configured = {(c, str(rid)) for c in serve.COUNTRIES for g in serve.GAMES
+                  if (rid := serve.appid_for(g['id'], c))}
+    if previous.keys() != configured:
         raise RuntimeError('线上游戏配置不一致，需要全量构建')
     new = apply_rank_maps(current, maps, now_ts=observed_at)
+    expected = {**previous, **expected}
     if not has_ranks(new) or not any(a or b for a, b in expected.values()) or pairs_from_data(new) != expected:
         raise RuntimeError('整榜结果与快照不匹配')
     cookie = serve.COOKIE or ''

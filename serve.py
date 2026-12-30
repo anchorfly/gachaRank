@@ -30,7 +30,8 @@ import requests
 from requests.adapters import HTTPAdapter
 import updates_source as UPDATES
 import owner_stats
-from rank_list import data_rank_sig, trend_ranks
+import crawl_health as health
+from rank_list import data_rank_sig, trend_ranks, region_signatures
 from rank_io import (expected_trends, ARCHIVE_NAME, MAX_UPLOAD, RETIRED_IDS, STATIC_DIR, TREND_NAME, atomic_write_bytes, atomic_write_json, has_ranks,
                      is_timestamp, json_bytes, load_cookie, render_index)
 
@@ -123,14 +124,20 @@ def sign(items):
 
 
 def http_get_json(url, timeout=None):
+    if not health.gate.reserve():
+        return health.LIMITED.copy()
     try:
         r = SESSION.get(url, timeout=timeout or REQ_TIMEOUT, allow_redirects=False)
         if r.status_code == 429:
-            return {'code': 429, 'msg': 'rate limited'}
+            health.gate.trip()
+            return health.LIMITED.copy()
         if r.status_code != 200:
             return {'code': -1, 'msg': 'HTTP %s' % r.status_code}
         data = r.json()
         if isinstance(data, dict):
+            if health.limited(data):
+                health.gate.trip()
+                return health.LIMITED.copy()
             return data
     except (requests.RequestException, ValueError):
         pass
@@ -287,7 +294,7 @@ class Store:
 
         results = {}
         url_list = sign(items)
-        with ThreadPoolExecutor(max_workers=WORKERS) as ex:
+        with ThreadPoolExecutor(max_workers=12 if for_build else WORKERS) as ex:
             fmap = {ex.submit(http_get_json, u): k for u, k in zip(url_list, keys)}
             for f in as_completed(fmap):
                 results[fmap[f]] = f.result()
@@ -296,8 +303,7 @@ class Store:
             bad = [k for k, v in results.items()
                    if not isinstance(v, dict) or v.get('code') != 10000
                    or (k[0].startswith('rank:') and parse_rank(v)[0] is None)]
-            limited = any(isinstance(v, dict) and (v.get('code') == 429 or '账号异常' in str(v.get('msg'))
-                          or '半小时后重试' in str(v.get('msg'))) for v in results.values())
+            limited = any(health.limited(v) for v in results.values())
             can_retry = len(bad) <= WORKERS if for_build else time.monotonic() - t0 < 3.5
             if bad and not limited and can_retry:
                 requests_by_key = dict(zip(keys, items))
@@ -627,7 +633,7 @@ def _rank_state_by_country_id(data):
     return state
 
 
-def _save_live_snapshot(files):
+def _pack_snapshot(files):
     """把榜单和所有趋势一次性落盘，进程中断后不会混用两次上传的数据。"""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode='w:gz', compresslevel=1) as archive:
@@ -639,7 +645,11 @@ def _save_live_snapshot(files):
             archive.addfile(member, io.BytesIO(raw))
     if buffer.tell() > MAX_UPLOAD:
         raise ValueError('快照压缩后过大')
-    atomic_write_bytes(LIVE_SNAPSHOT_FILE, buffer.getvalue())
+    return buffer.getvalue()
+
+
+def _save_live_snapshot(files):
+    atomic_write_bytes(LIVE_SNAPSHOT_FILE, _pack_snapshot(files))
 
 
 def _patch_trend(obj, rng, values, dt):
@@ -744,6 +754,10 @@ def _apply_live_rank_data(data, persist=True):
             if data['fetched_ts'] // 3600 - observed // 3600 >= 2 or old_data.get('hourly_gap'):
                 packed['hourly_gap'] = True
                 encoded = json_bytes(packed)
+        # 未成功确认的地区保留原榜单和时间轴，不能在新小时补入旧排名。
+        observed = data.get('region_ts')
+        if isinstance(observed, dict):
+            changed = {k for k in changed if observed.get(k[0]) == data['fetched_ts']}
         trend_updates = _update_live_trends(dt, current, changed)
         if persist:
             _save_live_snapshot({**LIVE_FILES, **trend_updates, 'data.json': encoded})
@@ -806,7 +820,10 @@ def _apply_live_bundle(body, persist=True, *, require_complete=False, restore=Fa
         configured = {(country, str(g['id'])): str(appid_for(g['id'], country))
                       for country in COUNTRIES for g in GAMES if appid_for(g['id'], country)}
         actual = {key: entry[0] for key, entry in _rank_state_by_country_id(data).items()}
-        if (data.get('full_ts') != data['fetched_ts'] or not -60 <= time.time() - data['fetched_ts'] <= 900
+        stamp = data.get('published_ts', data['fetched_ts'])
+        if (not is_timestamp(stamp) or not is_timestamp(data.get('full_ts'))
+                or not data['full_ts'] <= data['fetched_ts'] <= stamp + 60
+                or stamp - data['full_ts'] > 26*3600 or not -60 <= time.time() - stamp <= 900
                 or actual != configured):
             raise ValueError('备用快照过旧或游戏配置不符')
     if require_complete or restore:
@@ -1420,7 +1437,7 @@ def fetch_hourly_window_payload(game_id, country='cn', days=6, pre_url=None):
     return payload
 
 
-def _missing_hours(obj, ranks, hour):
+def _missing_hours(obj, ranks, hour, only=None):
     # 只检查有在榜记录的区间。暂未上榜的游戏不要求每小时都有名次。
     missing = set()
     series = {str(s['id']): s['points'] for s in obj['series'] if s.get('id')}
@@ -1428,10 +1445,12 @@ def _missing_hours(obj, ranks, hour):
     # 对整榜未覆盖的分类，近期有排名时与主榜共用一次 rankMore 请求。
     for sid, points in series.items():
         if sid not in tracked:
-            active = any(v is not None and hour - 2 <= t // 3600000 <= hour
+            active = any(v is not None and hour - 3 <= t // 3600000 <= hour
                          for t, v in points[-8:])
             tracked[sid] = True if active else None
     for sid, rank in tracked.items():
+        if only and sid not in only:
+            continue
         hours = {t // 3600000 for t, v in series.get(sid, []) if v is not None
                  and hour - 23 <= t // 3600000 <= hour}
         if hours or rank is not None:
@@ -1500,14 +1519,26 @@ def _repair_hourly(now, retries):
         return
     hour = int((now.timestamp() - 300) // 3600)
     jobs = {}
+    priority = {}
+    deferred_low = 0
     state = _rank_state_by_country_id(json.loads(files['data.json']))
     for (country, gid), (appid, ranks) in state.items():
         key = 'trends/%s_%s_hourly.json' % (gid, country)
         if key not in files or str(appid_for(gid, country)) != appid:
             continue
-        missing = _missing_hours(json.loads(files[key]), ranks, hour)
-        if missing:
-            jobs[key] = (gid, country, missing)
+        obj = json.loads(files[key])
+        missing = _missing_hours(obj, ranks, hour)
+        if not missing:
+            continue
+        main = _missing_hours(obj, ranks, hour, {'36'})
+        category = _missing_hours(obj, ranks, hour, {'6014','5000'})
+        tier = 0 if main else 1 if category else 2
+        # 仅有细分类缺失时，按编号分散到每三小时一次。主榜补抓仍顺带合并所有分类。
+        if tier == 2 and (hour + 8) % 3 != int(gid) % 3:
+            deferred_low += 1
+            continue
+        priority[key] = tier
+        jobs[key] = (gid, country, missing)
     # 仅记住七麦成功返回后仍无名次的历史小时。新时段照常检查，
     # 下次为新缺口请求两天数据时，也会顺便合并迟到的历史点。
     for key in list(retries):
@@ -1516,10 +1547,11 @@ def _repair_hourly(now, retries):
     ts = now.timestamp()
     due = [key for key, (_, _, hours) in jobs.items()
            if retries.setdefault(key, _HourlyRetry()).due(hours, ts)]
+    due.sort(key=priority.get)
     updates = {}
-    limited = False
+    limited = health.gate.blocked()
     requested = 0
-    if due:
+    if due and not limited:
         urls = sign([{'path': '/app/rankMore', 'params': hourly_window_request_params(
             jobs[key][0], jobs[key][1], 2)} for key in due])
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -1531,7 +1563,7 @@ def _repair_hourly(now, retries):
                     gid, country, missing = jobs[key]
                     retry = retries[key]
                     fresh = fut.result()
-                    if any(msg in str(fresh.get('error')) for msg in ('rate limited', '账号异常', '半小时后')):
+                    if health.limited(fresh):
                         limited = True
                     if not _valid_trend(fresh, key[7:]):
                         retry.record(missing, hour, ts, failed=True)
@@ -1543,6 +1575,8 @@ def _repair_hourly(now, retries):
                             continue
                         updates[key] = json_bytes(obj)
                     remaining = _missing_hours(obj, state[country, gid][1], hour)
+                    if priority[key] == 2:
+                        retry.confirmed.update(remaining)
                     retry.record(remaining, hour, ts)
                 if limited:
                     break
@@ -1570,6 +1604,7 @@ def _repair_hourly(now, retries):
                 LIVE_META['hourly_ok_ts'] = ts
         LIVE_META.update(hourly_checked_at=now.isoformat(), hourly_candidates=len(jobs),
                          hourly_requested=requested, hourly_unresolved=unresolved,
+                         hourly_low_priority=deferred_low,
                          hourly_deferred=sum(bool(r.pending) for k, r in retries.items() if k not in due),
                          hourly_conflicts=len(conflicts), hourly_rate_limited=limited,
                          hourly_repaired=len(updates))
@@ -1610,7 +1645,7 @@ def _hourly_worker():
             LOG.warning('小时补抓失败 (%s)', type(exc).__name__)
             limited = 'rate limited' in str(exc)
         if limited:
-            time.sleep(1800)
+            time.sleep(max(1, health.gate.state()['until'] - time.time()) if health.gate.blocked() else 1800)
             continue
         with LIVE_LOCK:
             ready = 'data.json' in LIVE_FILES
@@ -1796,6 +1831,8 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None, da
         return {'ok': False, 'error': '排名数据格式无效'}
     order = _parse_rank_order(d)
     table = d.get('table') or []
+    if rng == 'year' and country != 'cn' and ('table' not in d or (table and not order)):
+        return {'ok': False, 'error': '全年日表格式错误'}
     step = d.get('step') or 0
     # 单次遍历完成：按天取最小名次 + （按需）按天小时缓存 + （按需）静态小时数据
     need_hourly = bool(include_hourly and day_flag == '0')
@@ -1827,6 +1864,8 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None, da
             by_date_rows.setdefault(ds, {})[ts_int] = row
             if any_valid:
                 valid_day_dates.add(ds)
+    if rng == 'year' and country != 'cn' and table and not buckets:
+        return {'ok': False, 'error': '全年日表日期无效'}
     # 国服近一年：七麦小时级历史只保留约 3 个月，老日期整段为空；
     # 再取一份日级表补齐全年，最近有小时级数据的日期仍以小时级算出的当日最高为准。
     daily_vals = {}
@@ -1840,7 +1879,14 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None, da
             dj = http_get_json(durl, timeout=(4, 12))
         except Exception:
             dj = None
-        if isinstance(dj, dict) and dj.get('code') == 10000:
+        if health.limited(dj):
+            return {'ok':False, 'error':'rate limited'}
+        if not isinstance(dj, dict) or dj.get('code') not in (10000, 20000):
+            return {'ok':False, 'error':'全年日表不可用'}
+        if dj.get('code') == 10000:
+            payload = dj.get('data')
+            if not isinstance(payload, dict) or not isinstance(payload.get('table'), list):
+                return {'ok':False, 'error':'全年日表格式错误'}
             dd = dj['data'] if isinstance(dj.get('data'), dict) else {}
             dgids = {g for g, _ in order}
             for gid, name in _parse_rank_order(dd):
@@ -1860,6 +1906,8 @@ def fetch_trend(game_id, rng='week', fresh=False, country='cn', pre_url=None, da
                     old = daily_vals.get((ds, gid))
                     if old is None or v < old:
                         daily_vals[(ds, gid)] = v
+        if (buckets or (dj.get('code') == 10000 and dj['data']['table'])) and not daily_vals:
+            return {'ok':False, 'error':'全年日表缺少有效排名'}
         base_out['duration_ms'] = int((time.time() - t0) * 1000)
     dates = sorted(set(buckets.keys()) | daily_dates)
     date_ts_ms = {}
@@ -2472,6 +2520,8 @@ class Handler(BaseHTTPRequestHandler):
             expected = expected_trends(data)
             meta.update(expected_count=1 + len(expected), full_ts=data.get('full_ts'),
                         hourly_gap=bool(data.get('hourly_gap')), rank_sig=data_rank_sig(data),
+                        regions=region_signatures(data),
+                        restoring=not raw and bool(COOKIE) and time.time()-STATS.start < 150,
                         complete=bool(expected) and names == expected | {'data.json'})
             self._send(200, json.dumps({'ok': True, 'has_snapshot': meta.get('count', 0) > 0, **meta}, ensure_ascii=False))
             return
@@ -2530,6 +2580,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send(404, json.dumps({'ok': False, 'error': 'not found'}))
 
+    def crawl_status(self):
+        with LIVE_LOCK:
+            data = _LIVE_API_CACHE.get('data', {})
+            return dict(limit=health.gate.state(), full=data.get('full_ts'),
+                        snapshot=LIVE_META.get('fetched_ts'),
+                        checked=LIVE_META.get('hourly_checked_at'),
+                        pending=LIVE_META.get('hourly_unresolved'),
+                        requested=LIVE_META.get('hourly_requested'),
+                        low=LIVE_META.get('hourly_low_priority'),
+                        gap=bool(data.get('hourly_gap')),
+                        files=len(LIVE_FILES), expected=len(expected_trends(data))+1)
+
     def do_POST(self):
         # 拒绝上传时请求体可能尚未消费，不能复用该连接。
         self.close_connection = True
@@ -2537,7 +2599,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith('/admin/'):
             owner_stats.handle(self, path, OWNER, STATS)
             return
-        if path not in ('/api/ingest', '/api/ingest-data'):
+        if path not in ('/api/ingest', '/api/ingest-data', '/api/ingest-health', '/api/ingest-export'):
             self._send(404, json.dumps({'ok': False, 'error': 'not found'}))
             return
         key = (self.headers.get('X-Ingest-Key') or '').strip()
@@ -2556,6 +2618,27 @@ class Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(length)
             if len(body) != length:
                 raise ValueError('incomplete upload')
+            if path == '/api/ingest-health':
+                packet = json.loads(body)
+                if not isinstance(packet, dict) or length > 4096:
+                    raise ValueError
+                counts, probes, limit = (packet.get(k, {}) for k in ('counts','probes','limit'))
+                if not all(isinstance(v,dict) for v in (counts, probes, limit)) or any(
+                        k not in COUNTRIES or type(v) is not int or v not in (0,1,2) for k,v in probes.items()):
+                    raise ValueError
+                before = health.gate.state()
+                health.gate.adopt(limit)
+                current = health.gate.state()
+                STATS.record_crawl(counts, probes, current if current != before else {})
+                self._send(200, json_bytes(dict(ok=True, limit=current)))
+                return
+            if path == '/api/ingest-export':
+                with LIVE_LOCK:
+                    files = LIVE_FILES.copy()
+                if not files:
+                    raise ValueError
+                self._send(200, _pack_snapshot(files), 'application/gzip')
+                return
             if path == '/api/ingest-data':
                 meta = _apply_live_rank_data(json.loads(body))
             else:
@@ -2604,6 +2687,7 @@ def main():
         port = int(env_port)
         httpd = ThreadingHTTPServer(('0.0.0.0', port), Handler)
         httpd.daemon_threads = True
+        health.gate.sink = STATS.record_crawl
         archive = owner_stats.start_archive(STATS, STATS_KEY) if OWNER.enabled else None
         if archive:
             def shutdown_stats(*_):

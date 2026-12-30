@@ -82,3 +82,21 @@ dialog::backdrop{background:#031018aa}dialog .line{margin-top:18px}
 @media(max-width:800px){.grid{grid-template-columns:1fr}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.cards,.grid,.side{gap:10px}.cards{margin-bottom:10px}article{padding:16px}.title{margin:20px 0 12px}}
 @media(max-width:490px){.brand{font-size:15px}.badge{margin:0;padding:3px 5px}.login form,dialog{padding:23px}header>div{height:60px}.cards small,#live{font-size:11px}strong{font-size:26px}.cards article{padding:12px}h1{font-size:21px}h2{font-size:16px}button{padding:6px 8px}#metrics{justify-content:space-between;gap:0}#metrics button,.seg button{padding:5px;font-size:12px}.rank{gap:6px}.title{gap:5px}#plot{height:180px}}
 @media(max-width:350px){.badge{display:none}.title h1{font-size:18px}.cards small{font-size:10px}article{padding:12px}}
+
+.crawl{margin-top:16px}
+.crawl .line{justify-content:space-between}
+.crawl-metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0}
+.crawl-metrics div{background:var(--page);padding:14px 16px;border-radius:12px}
+.crawl-metrics b{display:block;font-size:17px;margin-top:4px}
+#crawlState{color:var(--teal);background:var(--soft);padding:4px 10px;border-radius:8px;font-size:13px}
+.crawl table{width:100%;border-collapse:collapse;font-size:14px;text-align:right}
+.crawl th:first-child{text-align:left}
+.crawl thead{color:var(--muted);font-size:13px}
+.crawl th,.crawl td{padding:10px 2px;border-bottom:1px solid var(--line)}
+.crawl .warn,#crawlState.warn{color:var(--danger)}
+#hourlyHealth{margin:16px 0 6px;font-size:13px}
+@media(max-width:720px){
+.crawl-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.crawl-metrics div{padding:10px}.crawl-metrics b{font-size:14px}
+.crawl table,.crawl thead{font-size:12px}.crawl td{max-width:73px}
+}

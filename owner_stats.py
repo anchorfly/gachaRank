@@ -94,6 +94,13 @@ def merge(dst, src):
     for name in ('regions', 'games', 'errors'):
         for k, n in src[name].items():
             dst[name][k] = dst[name].get(k, 0) + n
+    dst['requests'] = dst.get('requests', 0) + src.get('requests', 0)
+    for key, row in src.get('probes', {}).items():
+        probes = dst.setdefault('probes', {})
+        if row['at'] > probes.get(key, {}).get('at', 0):
+            probes[key] = dict(row)
+    if src.get('limit', {}).get('until', 0) > dst.get('limit', {}).get('until', 0):
+        dst['limit'] = dict(src['limit'])
     dst['bits'] |= src['bits']
     for k, row in src['hours'].items():
         out = dst['hours'].setdefault(k, [0]*6)
@@ -185,6 +192,36 @@ class Traffic:
                 bucket['bits'] |= 1 << slot
             self.version += 1
 
+    def crawl_state(self, now):
+        state = empty()
+        for when in (now-86400, now):
+            for source in (self.history, self.current):
+                if date_key(when) in source:
+                    merge(state, source[date_key(when)])
+        return state
+
+    def record_crawl(self, counts, probes, limit):
+        now = int(time.time())
+        today = date_key(now)
+        with self.lock:
+            for day, n in counts.items():
+                if day in (today, date_key(now-86400)) and type(n) is int and 0 < n <= 100000:
+                    bucket = self.current.setdefault(day, empty())
+                    bucket['requests'] = bucket.get('requests', 0) + n
+            if probes or limit:
+                state = self.crawl_state(now)
+                bucket = self.current.setdefault(today, empty())
+                if limit and limit['until'] > state.get('limit', {}).get('until', 0):
+                    bucket['limit'] = limit
+                for region, ok in probes.items():
+                    prev = state.get('probes', {}).get(region, {})
+                    bucket.setdefault('probes', {})[region] = dict(
+                        at=now, success=now if ok else prev.get('success', 0),
+                        failures=0 if ok else prev.get('failures', 0)+1,
+                        changed=now if ok == 2 else prev.get('changed', 0))
+            if counts or probes or limit:
+                self.version += 1
+
     def report(self, now=None):
         now = int(time.time()) if now is None else now
         dt = datetime.fromtimestamp(now, TZ)
@@ -192,6 +229,7 @@ class Traffic:
         with self.lock:
             self.prune(now)
             online = len(self.active)
+            crawl = self.crawl_state(now)
             days = {k: merge(empty(), v) for k, v in self.history.items()}
             for k, v in self.current.items():
                 merge(days.setdefault(k, empty()), v)
@@ -219,6 +257,7 @@ class Traffic:
         bits = day['bits'].bit_count()
         return dict(now=now, start=self.start, first=min(days, default=today), synced=self.synced,
                     storage=self.storage, cpu=cpu, memory=memory, online=online, today=totals(day),
+                    crawl=dict(requests=day.get('requests', 0), probes=crawl.get('probes', {})),
                     visitors=round(-131072*math.log1p(-min(bits,131071)/131072)),
                     month=used, peak=max((r[2] for _, r in daily if r), default=0),
                     games=[[self.games[k], n] for k, n in hits],
@@ -270,6 +309,10 @@ class Archive:
             merge(days.setdefault(day, empty()), bucket)
         with self.stats.lock:
             self.stats.history = days
+            limit = self.stats.crawl_state(time.time()).get('limit', {})
+        if limit:
+            from crawl_health import gate
+            gate.adopt(limit)
         self.ready = True
 
     def git_clone(self):
@@ -373,7 +416,9 @@ def handle(handler, path, auth, stats, query=None):
         if path == '/admin/panel.js':
             return send(200, asset('panel.js'), 'text/javascript')
         if path == '/admin/stats':
-            return send(200, stats.report())
+            report = stats.report()
+            report['crawl'].update(handler.crawl_status())
+            return send(200, report)
         return send(404, {})
     if path not in ('/admin/login', '/admin/logout', '/admin/sync'):
         return send(404, {})

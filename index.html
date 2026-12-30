@@ -1520,12 +1520,12 @@
       .map(p=> ({ts:p[0], v:Number.isSafeInteger(p[1]) && p[1] > 0 ? p[1] : null}));
     return pts.some(p=> p.v != null) ? pts : null;
   }
-  function liveSnapshotPoint(){
+  function liveSnapshotPoint(country){
     const j = state.data;
     if (!j) return null;
     let ts = null;
     if (typeof j.fetched_ts === 'number' && isFinite(j.fetched_ts) && j.fetched_ts > 0){
-      ts = Math.round(j.fetched_ts * 1000);
+      ts = Math.round((j.region_ts?.[country] || j.fetched_ts) * 1000);
     } else if (j.fetched_at){
       const t = Date.parse(String(j.fetched_at).replace(' ', 'T') + '+08:00');
       if (isFinite(t)) ts = t;
@@ -1542,7 +1542,7 @@
   }
   function applyLiveToPicked(picked, data, country, dt){
     if (!picked || !picked.pts || !picked.pts.length || !dt) return picked;
-    const live = liveSnapshotPoint();
+    const live = liveSnapshotPoint(country || 'cn');
     if (!live) return picked;
     const id = (data && data.game_id) || '';
     if (!id) return picked;
@@ -2636,8 +2636,10 @@
   function syncText(){
     const j = state.data;
     if (!j) return state.loading ? '正在加载榜单…' : '';
-    const ts = j.fetched_at || fmtBjDateHour(j.fetched_ts * 1000);
-    const old = state.error || j.stale || Date.now() - j.fetched_ts * 1000 > 3600000;
+    const stamp = j.region_ts?.[state.detail?.country || curCountry()] || j.fetched_ts;
+    const ts = stamp === j.fetched_ts && j.fetched_at ? j.fetched_at :
+      new Date((stamp + 28800) * 1000).toISOString().slice(0,19).replace('T',' ');
+    const old = state.error || j.stale || Date.now() - stamp * 1000 > 3600000;
     const missing = j.need_rank - j.ok_rank;
     const label = j.offline ? '离线快照' : state.loading || j.refreshing ? '更新中' :
       missing > 0 ? missing + ' 条排名未更新' : old ? '上次快照' : '榜单更新于';

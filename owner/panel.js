@@ -84,7 +84,37 @@ function budget(){
   table('budget',[['今日响应正文',bytes(data.today[1])],['预计剩余',bytes(remaining)],['按近期用量可用',duration]]);
   txt('note',(calibrated?'已按 '+date(base.ts).slice(5,10)+' 账单校准。':'从 '+data.first+' 开始记录，未计入启用前用量。')+'按最近最多 7 个完整记录日估算，不计跨月重置。');
 }
+function crawlHealth(){
+  const h=data.crawl;
+  if(!h)return;
+  const stamp=t=>!t?'—':date(t).slice(0,10)===date(data.now).slice(0,10)?clock(t):date(t).slice(5,16).replace('T',' ');
+  const remain=Math.max(0,(h.limit?.until||0)-data.now);
+  txt('crawlCount',num(h.requests));
+  txt('crawlFiles',h.files?h.files+' / '+h.expected:'暂无快照');
+  txt('crawlFull',stamp(h.full));
+  txt('crawlLimit',remain?Math.ceil(remain/60)+' 分钟 · 至 '+clock(h.limit.until):'未触发');
+  let alert=0,waiting=0;
+  const rows=['cn','jp','kr','tw','us'].map(c=>{
+    const r=h.probes[c];
+    const tr=node('tr','');
+    const stale=r&&(!r.success||data.now-r.success>720);
+    if(!r)waiting++;
+    if(stale||r?.failures){tr.className='warn';alert++}
+    tr.append(node('th',regions[c]),node('td',r?stamp(r.success):'等待探测'),
+      node('td',stamp(r?.changed)),node('td',r?r.failures+' 次':'—'));
+    return tr;
+  });
+  el('probes').replaceChildren(...rows);
+  const checked=Date.parse(h.checked)/1000;
+  const issue=remain?'冷却中':h.files!==h.expected?'快照不完整':h.gap?'小时数据缺口':
+    alert?alert+' 区待复查':checked&&data.now-checked>900?'巡检延迟':'';
+  txt('crawlState',issue||(waiting||!checked?'等待探测':'运行正常'));
+  el('crawlState').classList.toggle('warn',!!issue);
+  txt('hourlyHealth',checked?'小时巡检 '+stamp(checked)+' · 请求 '+h.requested+' 次 · 待复查 '+h.pending+
+    ' 项 · 细分类延后 '+(h.low||0)+' 项':'等待首次小时巡检');
+}
 function draw(){
+  crawlHealth();
   txt('online',num(data.online));txt('visitors',num(data.visitors));txt('pv',num(data.today[0]));txt('peak',num(data.today[2]));
   txt('highest','近 30 日峰值 '+num(data.peak));
   ranks('games',data.games);
