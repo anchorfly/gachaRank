@@ -20,8 +20,17 @@ def group(**overrides):
 
 
 class BannerTests(unittest.TestCase):
-    @patch('cloud_banners.shutil.which',return_value=None)
-    def test_declined_calendar_does_not_repeat_requests_across_games(self, _):
+    @patch('pickup_sources.requests.Session')
+    def test_calendar_client_identifies_itself_and_respects_throttling(self, session):
+        client = session.return_value.__enter__.return_value
+        client.headers = {}
+        client.request.return_value.__enter__.return_value.status_code = 429
+        with self.assertRaises(PermissionError):
+            source.download(c.SOURCES[c.ARK])
+        self.assertIn('github.com/anchorfly/gachaRank',client.headers['User-Agent'])
+        client.request.assert_called_once()
+
+    def test_declined_calendar_does_not_repeat_requests_across_games(self):
         download = Mock(side_effect=PermissionError('unavailable'))
         read = c.reader(NOW,download,None,None)
         for key in c.CALENDARS:

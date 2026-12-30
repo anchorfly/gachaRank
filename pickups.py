@@ -187,4 +187,7 @@ def worker(publish, pages):
 
 def archive():
     state = restore(CURRENT,PAGES)
-    return poll(restore(state,LIVE))
+    result = poll(restore(state,LIVE))
+    stale = [key for key,feed in result['feeds'].items() if time.time()-feed['checked'] >= INTERVAL]
+    print('[UP] archive',len(result['feeds']),'feeds; stale:',stale,flush=True)
+    return result
