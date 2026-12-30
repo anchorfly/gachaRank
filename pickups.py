@@ -32,7 +32,8 @@ def portrait(url, images):
     if re.fullmatch(r'[a-zA-Z0-9_-]+\.png',url) and (ROOT/'up'/url).is_file():
         return url
     parts = urlsplit(url)
-    if parts.scheme != 'https' or parts.netloc not in {'pamyun.com','images.microcms-assets.io','gametora.com'}:
+    hosts = {'pamyun.com','images.microcms-assets.io','gametora.com','media.prts.wiki','schaledb.com'}
+    if parts.scheme != 'https' or parts.netloc not in hosts:
         raise ValueError('unknown portrait host')
     with Image.open(io.BytesIO(src.download(url,2_000_000)),formats=['JPEG','WEBP','PNG']) as im:
         if min(im.size) < 32 or max(im.size)>2048:

@@ -37,6 +37,8 @@ Render 在后台每 3 小时核对一次卡池，失败的分服保留原记录�
 | ホロライブ麻雀 日服 | [Pamyun](https://pamyun.com/holo-mahjong/gacha/) | 指定角色的常规池、生日池和限定池，各自独立到期 |
 | ホロライブドリームス 日服 | [SPICA](https://spica.wiki/holodori/gachas) 和[官网头像](https://hololive-dreams.com/) | 主推角色池，按日期切换，不重复计算自选池 |
 | 赛马娘 日服、韩服、美服 | [GameTora](https://gametora.com/umamusume/gacha) | 新登场的培育角色，排除支援卡和纯复刻。美服按公告 UTC 日期 |
+| 明日方舟 国服 | [PRTS](https://prts.wiki/w/卡池一览) | 限时寻访的六星角色，排除复刻、联合行动及常驻轮换 |
+| 蔚蓝档案 日服 | [Schale DB](https://schaledb.com/) | 当前招募的 UP 角色，已抓取的各期会保留。来源只列当期，持续中断跨过整期时无法回溯 |
 
 查看 `/live/status` 的 `pickups`。每个游戏和分服的 `checked` 为上次成功核对的 Unix 秒数，0 表示尚未成功。`latest` 为最近开池日，可能早于核对日期。数据源晚发或停止更新时，榜单也会滞后。其他游戏仍使用已有记录或版本公告。
 

@@ -13,11 +13,14 @@ JST = timezone(timedelta(hours=9))
 JONG = '6762111285/jp'
 DREAMS = '6756641135/jp'
 UMA = '1544031895'
+ARK = '1454663939/cn'
+BLUE = '6447541184/jp'
 JONG_URL = 'https://pamyun.com/holo-mahjong/gacha/'
 DREAMS_URL = 'https://spica.wiki/holodori/gachas'
 TORA = 'https://gametora.com'
 REGIONS = {'jp':'', 'kr':'ko/', 'us':'en/'}
-SOURCES = {JONG: JONG_URL, DREAMS: DREAMS_URL,
+SOURCES = {JONG: JONG_URL, DREAMS: DREAMS_URL, ARK:'https://prts.wiki/w/卡池一览',
+           BLUE:'https://schaledb.com/data/config.json',
            **{UMA+'/'+r: TORA+'/umamusume/gacha' for r in REGIONS}}
 
 
@@ -105,6 +108,42 @@ def uma(banners, cards, region, now, names):
             yield day, name, f'{TORA}/images/umamusume/characters/thumb/chara_stand_{cid[:4]}_{cid}.png', pool['end']+1
 
 
+def arknights(html, now):
+    # Only the time-limited table. Other tables contain permanent double rate-ups.
+    section = html.split('id="限时寻访"',1)[1].split('</h2>',1)[1].split('<h2',1)[0]
+    table = BeautifulSoup(section,'html.parser').select_one('table.wikitable')
+    if '特定干员（6星）' not in table.find('tr').get_text():
+        raise ValueError('unexpected recruitment columns')
+    bj = timezone(timedelta(hours=8))
+    for row in table.find_all('tr'):
+        cells = row.find_all('td',recursive=False)
+        if len(cells)!=4 or re.search('复刻|联合行动|甄选|卫戍|跨年',cells[0].get_text()):
+            continue
+        dates = re.findall(r'\d{4}-\d\d-\d\d \d\d:\d\d',cells[1].get_text())
+        if len(dates)!=2 or dates[0]<'2026-01-01':
+            continue
+        start,end = [datetime.fromisoformat(t).replace(tzinfo=bj) for t in dates]
+        icons = cells[2].select('img[id="charicon"]')
+        if start>now or not 1<=len(icons)<=2:
+            continue
+        for icon in icons:
+            yield start.date().isoformat(),icon.find_parent('a')['title'],icon['src'],int(end.timestamp())+60
+
+
+def blue_archive(config, students, now):
+    jp = next(r for r in config['Regions'] if r['Name']=='Jp')
+    for banner in jp['CurrentGacha']:
+        if banner['start']>now.timestamp():
+            continue
+        day = datetime.fromtimestamp(banner['start'],JST).date().isoformat()
+        for cid in banner['characters']:
+            student = students()[str(cid)]
+            if student['Id']!=cid or not student['IsReleased'][0]:
+                raise ValueError('unknown student')
+            url = f'https://schaledb.com/images/student/icon/{cid}.webp'
+            yield day,student['Name'],url,banner['end']
+
+
 def reader(now, timelines):
     # Share the catalog and manifest only within this poll.
     @lru_cache(None)
@@ -118,6 +157,10 @@ def reader(now, timelines):
         return data(f'{TORA}/data/umamusume/{key}.{version}.json')
 
     def read(key):
+        if key == ARK:
+            return arknights(download(SOURCES[key]).decode(),now)
+        if key == BLUE:
+            return blue_archive(data(SOURCES[key]),lambda:data('https://schaledb.com/data/cn/students.min.json'),now)
         if key == JONG:
             return mahjong(download(JONG_URL).decode(),now)
         if key == DREAMS:

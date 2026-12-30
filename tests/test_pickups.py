@@ -14,6 +14,23 @@ ICON = 'https://pamyun.com/avatar.jpg'
 
 
 class PickupTests(unittest.TestCase):
+    def test_arknights_excludes_reruns_and_normal_rotation(self):
+        def row(banner):
+            return (f'<tr><td>{banner}</td><td>2027-01-01 12:00~<br>2027-01-15 03:59</td>'
+                    '<td><a title="角色"><img id="charicon" src="x"></a></td><td></td></tr>')
+        html = ('<h2 id="限时寻访">限时寻访</h2><table class="wikitable"><tr><th>特定干员（6星）</th></tr>'
+                +row('首发')+row('某池·复刻')+row('联合行动')+'</table><h2>常驻</h2>'+row('轮换'))
+        self.assertEqual(list(source.arknights(html,NOW)),[('2027-01-01','角色','x',
+                         int(datetime(2027,1,14,20,tzinfo=timezone.utc).timestamp()))])
+
+    def test_blue_archive_jp_only(self):
+        start = int(datetime(2027,1,2,16,tzinfo=timezone.utc).timestamp())
+        config = {'Regions':[{'Name':'Global','CurrentGacha':[]},{'Name':'Jp','CurrentGacha':[
+            {'start':start,'end':start+86400,'characters':[123]}]}]}
+        students = {'123':{'Name':'测试','Id':123,'IsReleased':[True]}}
+        items = list(source.blue_archive(config,lambda:students,NOW))
+        self.assertEqual(items,[('2027-01-03','测试','https://schaledb.com/images/student/icon/123.webp',start+86400)])
+
     def test_mahjong_excludes_free_and_prediction_and_honors_official_time(self):
         def tr(title):
             return ('<tr><td>2026/12/29(火) 〜 2027/1/5(火)9:59</td>'
