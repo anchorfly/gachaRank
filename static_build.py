@@ -7,6 +7,8 @@
 仅更新页面时不会请求网络或改写榜单和趋势快照。
 """
 import argparse
+import base64
+import pickups
 from datetime import date, datetime, timedelta, timezone
 import json
 import os
@@ -64,12 +66,17 @@ def write_frontend(out_dir, stage=None):
     hourly = {p.name for p in (out_dir / 'trends').glob('*_hourly.json')}
     if stage:
         hourly.update(p.name for p in (stage / 'trends').glob('*_hourly.json'))
-    html = render_index(static=True, hourly_files=hourly)
+    cloud = os.getenv('GITHUB_ACTIONS') == 'true' and os.getenv('GITHUB_WORKFLOW') == 'Deploy static rank page'
+    state = pickups.archive() if cloud else pickups.CURRENT
+    html = render_index(static=True, hourly_files=hourly, pickup_state=state)
     up_src = Path(BASE) / 'up'
-    check_timelines(json.loads((Path(BASE) / 'up_timeline.json').read_bytes()), up_src,
-                    datetime.now(timezone(timedelta(hours=8))).date())
     if up_src.is_dir():
         shutil.copytree(up_src, out_dir / 'up', dirs_exist_ok=True, copy_function=_copy_if_changed)
+    for name,encoded in state['images'].items():
+        atomic_write_bytes(out_dir/'up'/name,base64.b64decode(encoded))
+    merged, _ = pickups.timeline(json.loads((Path(BASE)/'up_timeline.json').read_bytes()),state)
+    check_timelines(merged,out_dir/'up',datetime.now(timezone(timedelta(hours=8))).date())
+    atomic_write_bytes(out_dir/'pickups.json',json_bytes(state))
     atomic_write_bytes(out_dir / 'index.html', html.encode('utf-8'))
     (out_dir / '.nojekyll').touch(exist_ok=True)
 

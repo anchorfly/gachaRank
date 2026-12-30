@@ -534,7 +534,7 @@ class PublishingTests(Isolated):
                             http_get_json=lambda *a,**k:response), \
                 patch.object(serve.STORE, 'refresh', return_value=snapshot()) as refresh, \
                 patch.object(updates, 'updates_due', return_value=False), \
-                patch.object(static_build.shutil, 'copytree'):
+                patch.dict(os.environ, {'GITHUB_ACTIONS':'false'}):
             static_build.build_site(target)
         refresh.assert_called_once_with(update_dates=False, for_build=True)
         self.assertEqual(len(list((target/'trends').glob('*.json'))), 10)

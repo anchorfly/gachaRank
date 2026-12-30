@@ -28,6 +28,20 @@ python -m venv .venv
 
 榜单优先使用 `live_cache.json` 和 `dist_static/data.json` 中较新的有效快照。两者收录的游戏数量可能不同。页面按北京时间显示榜单抓取时间，历史图表以各自趋势文件的日期为准。缺少小时文件时，离线页面会提示无数据。完整构建才会从数据源生成小时记录。
 
+## 云端 UP 池
+
+Render 在后台每 3 小时核对一次卡池，失败的分服保留原记录，半小时后重试。网页访问不会触发抓取。GitHub Pages 构建时合并上次备份和主站数据，过期时独立抓取，生成含新增头像的 `pickups.json`。Render 重启时从备份恢复，再按来源的历史列表补缺。该流程不使用七麦凭据。
+
+| 已接入范围 | 公开来源 | 收录范围 |
+| --- | --- | --- |
+| ホロライブ麻雀 日服 | [Pamyun](https://pamyun.com/holo-mahjong/gacha/) | 指定角色的常规池、生日池和限定池，各自独立到期 |
+| ホロライブドリームス 日服 | [SPICA](https://spica.wiki/holodori/gachas) 和[官网头像](https://hololive-dreams.com/) | 主推角色池，按日期切换，不重复计算自选池 |
+| 赛马娘 日服、韩服、美服 | [GameTora](https://gametora.com/umamusume/gacha) | 新登场的培育角色，排除支援卡和纯复刻。美服按公告 UTC 日期 |
+
+查看 `/live/status` 的 `pickups`。每个游戏和分服的 `checked` 为上次成功核对的 Unix 秒数，0 表示尚未成功。`latest` 为最近开池日，可能早于核对日期。数据源晚发或停止更新时，榜单也会滞后。其他游戏仍使用已有记录或版本公告。
+
+新增来源时在 `pickup_sources.py` 注册游戏和分服并解析真实开池日、角色、头像和到期时间，在 `up_timeline.json` 与 `pickup_seed.json` 中保留经核对的基线，添加离线回归测试。云端仅追加基线最后日期之后的记录。新增头像须核对来源域名。
+
 ## 修改与验证
 
 - 修改根目录 `index.html` 和 `up_timeline.json`，再同步静态页面。服务端会在启动后首次访问时生成并缓存页面，修改后重启本地服务。

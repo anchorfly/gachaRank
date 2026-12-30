@@ -676,16 +676,7 @@
   }
   const UP_TIMELINES = {};
   const HOLOJONG = '6762111285';
-  // 日服麻雀的周轮换、生日池、限定池并行。按开池日、头像顺序列出下架时刻（日本时间，右端不含）。
-  const HOLOJONG_ENDS = {
-    '2026-11-25':['2026-12-01T10:00'],
-    '2026-12-01':['2026-12-29T10:00','2026-12-29T10:00','2026-12-08T12:00'],
-    '2026-12-08':['2026-12-15T12:00'],
-    '2026-12-13':['2026-12-16T00:00'],
-    '2026-12-15':['2026-12-29T10:00','2026-12-29T10:00','2026-12-22T12:00'],
-    '2026-12-22':['2026-12-29T12:00'],
-    '2026-12-29':['2027-01-26T10:00','2027-01-26T10:00','2027-01-05T12:00']
-  };
+  const UP_WINDOWS = {};
   const UP_ALIAS = {'1569029742':'1467190251','6475038985':'1523037824','6503421200':'1606359076','6478398975':'6450693428'};
   // 每个日期一个卡池，名称后可依次列出同池角色图标。
   function upEntry(row){
@@ -707,14 +698,19 @@
   function currentUp(gid, country){
     const ds = todayDateStr();
     const region = country || curCountry();
-    if (String(gid) !== HOLOJONG || region !== 'jp') return upForDate(gid, ds, region);
-    const active = [], now = Date.now();
-    for (const [day, label, ...icons] of UP_TIMELINES[HOLOJONG]?.jp || []){
+    const key = gid+'/'+region;
+    const windows = UP_WINDOWS[key];
+    const latest = upForDate(gid, ds, region);
+    if (!windows || !latest || !windows[latest.date]) return latest;
+    const active = [], now = Date.now()/1000;
+    for (const [day, label, ...icons] of UP_TIMELINES[gid][region]){
       if (day > ds) break;
-      const ends = HOLOJONG_ENDS[day];
+      // 麻雀同期开多个池，其他来源按最新一期轮换。
+      if (String(gid) !== HOLOJONG && day !== latest.date) continue;
+      const ends = windows[day];
       const names = label.split(' / ');
       icons.forEach((icon,i)=>{
-        if (ends && now < Date.parse((ends[i] || ends[0])+'+09:00')) active.push({icon,name:names[i]});
+        if (ends && now < ends[i]) active.push({icon,name:names[i]});
       });
     }
     return active.length ? {name:active.map(a=>a.name).join(' / '),icons:active.map(a=>a.icon)} : null;

@@ -86,10 +86,12 @@ def has_ranks(data):
     return found
 
 
-def render_index(static=False, hourly_files=(), *, personal=False):
+def render_index(static=False, hourly_files=(), *, personal=False, pickup_state=None):
     """运行时页面和静态页面使用同一个模板和 UP 时间线。"""
+    import pickups
     html = (BASE / 'index.html').read_text(encoding='utf-8')
     timeline = json.loads((BASE / 'up_timeline.json').read_text(encoding='utf-8'))
+    timeline, windows = pickups.timeline(timeline,pickup_state or pickups.CURRENT)
     encoded = json_bytes(timeline).decode('utf-8').replace('<', r'\u003c')
     placeholders = {
         'const STATIC_SITE = false;': 'const STATIC_SITE = %s;' % ('true' if static else 'false'),
@@ -98,6 +100,7 @@ def render_index(static=False, hourly_files=(), *, personal=False):
             name for name in hourly_files if TREND_NAME.fullmatch(name) and name.endswith('_hourly.json')
             and name.split('_', 1)[0] not in RETIRED_IDS)),
         'const UP_TIMELINES = {};': 'const UP_TIMELINES = %s;' % encoded,
+        'const UP_WINDOWS = {};': 'const UP_WINDOWS = %s;' % json.dumps(windows,separators=(',',':')),
     }
     if personal:
         placeholders['<head>'] = '<head>\n<link rel="icon" href="data:,">'

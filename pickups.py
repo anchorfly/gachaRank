@@ -1,0 +1,172 @@
+"""Render polls sources off the request path. Pages stores a self-contained daily backup."""
+import base64
+import copy
+from datetime import date, datetime, timezone
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import time
+from urllib.parse import urlsplit
+
+from PIL import Image
+import pickup_sources as src
+
+ROOT = Path(__file__).resolve().parent
+SEED = json.loads((ROOT/'pickup_seed.json').read_bytes())
+CURRENT = {'feeds': SEED, 'images': {}}
+INTERVAL = 3*3600
+PAGES = 'https://anchorfly.github.io/gachaRank/pickups.json'
+LIVE = 'https://gacharank.onrender.com/live/pickups.json'
+LIMIT = 16_000_000
+
+
+def icon_name(body):
+    return 'auto_' + hashlib.sha256(body).hexdigest()[:24] + '.png'
+
+
+def portrait(url, images):
+    if not url:
+        raise ValueError('missing portrait')
+    if re.fullmatch(r'[a-zA-Z0-9_-]+\.png',url) and (ROOT/'up'/url).is_file():
+        return url
+    parts = urlsplit(url)
+    if parts.scheme != 'https' or parts.netloc not in {'pamyun.com','images.microcms-assets.io','gametora.com'}:
+        raise ValueError('unknown portrait host')
+    with Image.open(io.BytesIO(src.download(url,2_000_000)),formats=['JPEG','WEBP','PNG']) as im:
+        if min(im.size) < 32 or max(im.size)>2048:
+            raise ValueError('invalid image dimensions')
+        im.thumbnail((128,128))
+        output = io.BytesIO()
+        im.convert('RGBA').save(output,format='PNG')
+    raw = output.getvalue()
+    name = icon_name(raw)
+    images[name] = base64.b64encode(raw).decode('ascii')
+    return name
+
+
+def validate(day, name, end):
+    start = datetime.fromisoformat(day).replace(tzinfo=src.JST).timestamp()
+    if date.fromisoformat(day).isoformat()!=day or not start < end <= start+100*86400:
+        raise ValueError('invalid dates')
+    if not isinstance(name,str) or not 1 <= len(name) <= 64 or re.search(r'[<>/\x00-\x1f]',name):
+        raise ValueError('invalid name')
+
+
+def refresh(state, now, read, *, force=False):
+    result = copy.deepcopy(state)
+    stamp = int(now.timestamp())
+    for key, old in state['feeds'].items():
+        if not force and stamp-old['checked'] < INTERVAL:
+            continue
+        try:
+            images = {}
+            days = copy.deepcopy(old['days'])
+            cutoff = max(SEED[key]['days'])
+            latest = ''
+            for day, name, url, end in read(key):
+                latest = max(day,latest)
+                if day <= cutoff or day > now.astimezone(src.JST).date().isoformat():
+                    continue
+                validate(day,name,end)
+                group = days.setdefault(day,[])
+                hit = next((item for item in group if item[0]==name),None)
+                if hit:
+                    hit[2] = end
+                else:
+                    if len(group)>=10 or len(images)>=64:
+                        raise ValueError('unexpected number of portraits')
+                    group.append([name,portrait(url,images),end])
+            if latest < max(old['days']):
+                raise ValueError('empty or outdated schedule')
+            merged = {**result['images'],**images}
+            if sum(map(len,merged.values())) > LIMIT-1_000_000:
+                raise ValueError('backup size limit')
+            result['images'] = merged
+            result['feeds'][key] = {'checked':stamp,'days':days}
+            print('[UP]',key,'latest',max(days),flush=True)
+        except Exception as exc:
+            print('[UP]',key,'keeping previous schedule:',type(exc).__name__,str(exc)[:120],flush=True)
+    return result
+
+
+def restore(state, url):
+    """Merge by service and day. A stale mirror must never erase more recent entries."""
+    try:
+        payload = json.loads(src.download(url,LIMIT))
+        result = copy.deepcopy(state)
+        for key, previous in state['feeds'].items():
+            feed = payload['feeds'].get(key)
+            if not feed or not previous['checked'] < feed['checked'] <= time.time()+300:
+                continue
+            for day, group in feed['days'].items():
+                if day <= max(SEED[key]['days']):
+                    continue
+                if not 1 <= len(group) <= 10:
+                    raise ValueError('empty or oversized day')
+                for name,icon,end in group:
+                    validate(day,name,end)
+                    if re.fullmatch(r'auto_[a-f0-9]{24}\.png',icon):
+                        encoded = payload['images'][icon]
+                        raw = base64.b64decode(encoded,validate=True)
+                        if icon_name(raw)!=icon or not raw.startswith(b'\x89PNG\r\n\x1a\n'):
+                            raise ValueError('damaged backup image')
+                        result['images'][icon] = encoded
+                    elif not re.fullmatch(r'[a-zA-Z0-9_-]+\.png',icon) or not (ROOT/'up'/icon).is_file():
+                        raise ValueError('unknown image')
+                result['feeds'][key]['days'][day] = group
+            result['feeds'][key]['checked'] = feed['checked']
+        return result
+    except Exception as exc:
+        print('[UP] backup unavailable',type(exc).__name__,flush=True)
+        return state
+
+
+def timeline(base, state):
+    timelines = copy.deepcopy(base)
+    windows = {}
+    for key, feed in state['feeds'].items():
+        gid,region = key.split('/')
+        if gid not in timelines:
+            continue
+        rows = {row[0]:row for row in timelines[gid][region]}
+        windows[key] = {}
+        for day, group in feed['days'].items():
+            rows.setdefault(day,[day,' / '.join(x[0] for x in group),*[x[1] for x in group]])
+            ends = {name:end for name,_,end in group}
+            names = rows[day][1].split(' / ')
+            if all(n in ends for n in names):
+                windows[key][day] = [ends[n] for n in names]
+        timelines[gid][region] = [rows[ds] for ds in sorted(rows)]
+        if gid==src.UMA and region=='jp':
+            timelines[gid]['default'] = timelines[gid]['jp']
+    return timelines, windows
+
+
+def poll(state):
+    now = datetime.now(timezone.utc)
+    base = json.loads((ROOT/'up_timeline.json').read_bytes())
+    return refresh(state,now,src.reader(now,base))
+
+
+def worker(publish, pages):
+    global CURRENT
+    def install(new):
+        global CURRENT
+        if new != CURRENT:
+            CURRENT = new
+            publish()
+    while True:
+        try:
+            if any(not item['checked'] for item in CURRENT['feeds'].values()):
+                install(restore(CURRENT,pages+'pickups.json'))
+            install(poll(CURRENT))
+        except Exception as exc:
+            print('[UP] refresh failed',type(exc).__name__,flush=True)
+        time.sleep(1800)
+
+
+def archive():
+    state = restore(CURRENT,PAGES)
+    return poll(restore(state,LIVE))

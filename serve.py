@@ -28,6 +28,8 @@ from datetime import datetime, timedelta, timezone, date
 
 import requests
 from requests.adapters import HTTPAdapter
+import base64
+import pickups
 import updates_source as UPDATES
 import owner_stats
 import crawl_health as health
@@ -539,6 +541,11 @@ if not STATIC_DATA_BASE.endswith('/'):
 @lru_cache(maxsize=2)
 def public_index_html(*, personal=False):
     return render_index(personal=personal).encode('utf-8')
+
+
+def publish_pickups():
+    UPDATES.reload_pickups()
+    public_index_html.cache_clear()
 
 
 # ---------------- 云端实时快照（由 GitHub Actions / 本地刷新进程上传） ----------------
@@ -2562,6 +2569,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/ping':
             self._send(200, json_bytes({'ok': True, 'app': 'qimai-live', 'offline': OFFLINE, 'time': time.time()}))
             return
+        if path == '/live/pickups.json':
+            self._send_cacheable(json_bytes(pickups.CURRENT))
+            return
         if path == '/live/status' or path == '/api/live/status':
             with LIVE_LOCK:
                 meta = dict(LIVE_META)
@@ -2569,6 +2579,8 @@ class Handler(BaseHTTPRequestHandler):
                 names = set(LIVE_FILES)
             data = json.loads(raw) if raw else {}
             expected = expected_trends(data)
+            meta['pickups'] = {k:{'checked':v['checked'],'latest':max(v['days'])}
+                               for k,v in pickups.CURRENT['feeds'].items()}
             meta.update(expected_count=1 + len(expected), full_ts=data.get('full_ts'),
                         hourly_gap=bool(data.get('hourly_gap')), rank_sig=data_rank_sig(data),
                         regions=region_signatures(data),
@@ -2613,6 +2625,10 @@ class Handler(BaseHTTPRequestHandler):
             name = path[len('/up/'):]
             if not re.match(r'^[0-9A-Za-z_\-]+\.png$', name):
                 self._send(404, json.dumps({'ok': False, 'error': 'not found'}))
+                return
+            encoded = pickups.CURRENT['images'].get(name)
+            if encoded:
+                self._send(200, base64.b64decode(encoded), 'image/png', {'Cache-Control':'public, max-age=86400'})
                 return
             fp = os.path.join(BASE, 'up', name)
             if not os.path.isfile(fp):
@@ -2748,6 +2764,7 @@ def main():
             def shutdown_stats(*_):
                 threading.Thread(target=httpd.shutdown, daemon=True).start()
             signal.signal(signal.SIGTERM, shutdown_stats)
+        threading.Thread(target=pickups.worker, args=(publish_pickups,STATIC_DATA_BASE), daemon=True).start()
         if COOKIE:
             threading.Thread(target=_hourly_worker, daemon=True).start()
         print('二游畅销榜云服务已启动: 0.0.0.0:%d' % port, flush=True)

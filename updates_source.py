@@ -62,6 +62,12 @@ _CACHE_TS = 0.0
 _UP_TIMELINES = None
 
 
+def reload_pickups():
+    global _UP_TIMELINES
+    with _LOCK:
+        _UP_TIMELINES = None
+
+
 def _read_up_timelines():
     global _UP_TIMELINES
     with _LOCK:
@@ -69,7 +75,8 @@ def _read_up_timelines():
             try:
                 with open(UP_TIMELINE_FILE, encoding='utf-8') as f:
                     raw = json.load(f)
-                _UP_TIMELINES = raw if isinstance(raw, dict) else {}
+                import pickups
+                _UP_TIMELINES = pickups.timeline(raw, pickups.CURRENT)[0] if isinstance(raw, dict) else {}
             except Exception:
                 _UP_TIMELINES = {}
         return _UP_TIMELINES
@@ -99,7 +106,7 @@ def _up_change_dates(aid, country='cn'):
 
 
 def _filter_by_up_timeline(aid, info, country='cn'):
-    """主流游戏只输出人工核对时间线里的新 UP 节点。
+    """使用已核对的时间线及云端同步的卡池节点。
     原始更新日期（维护、公告、复刻等）一律不再作为更新节点；
     没有 UP 时间线的游戏保持原逻辑。"""
     if not isinstance(info, dict):
