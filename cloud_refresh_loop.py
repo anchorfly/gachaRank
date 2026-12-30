@@ -134,6 +134,10 @@ def probe_rank_signature():
         return '', None, 'probe error (%s)' % type(exc).__name__
     if not maps:
         return '', None, err or 'rank list failed'
+    for country, group in maps.items():
+        if group.get('game_excluded'):
+            log('ignored untracked apps in game list %s positions=%s' % (
+                country, sorted(group['game_excluded'].values())))
     pairs = rank_list.pairs_from_maps(maps)
     if not pairs:
         return '', None, 'empty tracked pairs'

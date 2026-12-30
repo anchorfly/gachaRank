@@ -592,6 +592,36 @@ class IncrementTests(Isolated):
         self.assertEqual(rank_list.fetch_rank_maps(), (None, 'rate limited'))
         self.assertEqual(self.fetch.call_count, 1)
 
+    def test_untracked_app_in_game_page_only_counts_towards_coverage(self):
+        rows = self.pages['cn','6014',1]['rankInfo']
+        rows[0] = dict(app_id='888', index=1, genre_sub_id='6012',
+                       rank_b={'genre':'应用', 'ranking':4})
+        with patch.object(cloud, 'log') as logger:
+            sig, maps, err = cloud.probe_rank_signature()
+        self.assertFalse(err)
+        logger.assert_called_once()
+        self.assertNotIn('888', maps['cn']['game'])
+        self.assertEqual(maps['cn']['game_excluded'], {'888':1})
+        new = rank_list.apply_rank_maps(snapshot(), maps)
+        self.assertEqual(rank_list.pairs_from_data(new), {('cn', GAME):(None,2)})
+        self.assertEqual(rank_list.data_rank_sig(new), sig)
+        del maps['cn']['game_excluded']['888']
+        with self.assertRaises(ValueError):
+            rank_list.apply_rank_maps(snapshot(), maps)
+
+    def test_mixed_page_keeps_strict_validation(self):
+        rows = self.pages['cn','6014',1]['rankInfo']
+        app = dict(app_id='888', index='1', genre_sub_id='6012',
+                   rank_b={'genre':'应用', 'ranking':4})
+        for changes in [dict(index=2), dict(index=None), dict(genre_sub_id='7001'),
+                        dict(rank_b={'genre':'应用','ranking':None}),
+                        dict(app_id=self.pages['cn','6014',2]['rankInfo'][0]['app_id'])]:
+            rows[0] = dict(app, **changes)
+            self.assertIsNone(rank_list.fetch_rank_maps()[0])
+        rows[0] = app
+        serve.GAMES.append({'id':'888'})
+        self.assertIsNone(rank_list.fetch_rank_maps()[0])
+
     def test_apps_reuse_existing_total_pages_and_keep_category_separate(self):
         app = {'id':'37','kind':'app','name':'应用样例'}
         serve.GAMES.append(app)

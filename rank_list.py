@@ -109,13 +109,26 @@ def fetch_rank_maps(date_s=None, countries=None, workers=8):
             # 游戏排名只取游戏榜。应用排名随总榜返回，无需再请求一套分页。
             target, field = ('total', 'rank_a') if genre == '36' else ('game', 'rank_b')
             ranks = maps[country][target]
+            excluded = maps[country].setdefault('game_excluded', {}) if target == 'game' else {}
             for expected, item in enumerate(items, (page - 1) * PAGE_SIZE + 1):
                 aid = str(item.get('app_id') or '').strip() if isinstance(item, dict) else ''
                 if (not aid.isascii() or not aid.isdigit() or len(aid) > 12 or aid.startswith('0')
-                        or aid in ranks or _rank_value(item.get(field)) != expected):
+                        or aid in ranks or aid in excluded):
+                    return None, 'invalid list entry %s/%s p%s' % key
+                secondary = item.get('rank_b')
+                # 七麦偶尔将非游戏混入游戏榜，rank_b 此时是应用榜的名次。
+                # 仅将可核实的未收录应用计入页码完整性检查，绝不作为游戏排名。
+                if target == 'game' and isinstance(secondary, dict) and secondary.get('genre') == '应用':
+                    value = _rank_value(secondary)
+                    if (_rank_value(item.get('index')) != expected or not _app_genre_id(item.get('genre_sub_id'))
+                            or not value or value > PAGE_SIZE * MAX_PAGES
+                            or any(serve.appid_for(g['id'], country) == aid for g in serve.GAMES)):
+                        return None, 'invalid list entry %s/%s p%s' % key
+                    excluded[aid] = expected
+                    continue
+                if _rank_value(item.get(field)) != expected:
                     return None, 'invalid list entry %s/%s p%s' % key
                 ranks[aid] = expected
-                secondary = item.get('rank_b')
                 if genre == '36' and isinstance(secondary, dict) and secondary.get('genre') == '应用':
                     value = _rank_value(secondary)
                     if value and value <= expected:
@@ -255,8 +268,11 @@ def apply_rank_maps(data, maps, now_ts=None, now_str=None):
             raise ValueError('缺少地区快照 ' + country)
         for field in ('total', 'game'):
             ranks = maps.get(country, {}).get(field)
-            if (not isinstance(ranks, dict) or len(ranks) != MAX_PAGES * PAGE_SIZE
-                    or set(ranks.values()) != set(range(1, MAX_PAGES * PAGE_SIZE + 1))):
+            excluded = maps.get(country, {}).get('game_excluded', {}) if field == 'game' else {}
+            if (not isinstance(ranks, dict) or not ranks or not isinstance(excluded, dict)
+                    or ranks.keys() & excluded.keys()
+                    or len(ranks) + len(excluded) != MAX_PAGES * PAGE_SIZE
+                    or set(ranks.values()).union(excluded.values()) != set(range(1, MAX_PAGES * PAGE_SIZE + 1))):
                 raise ValueError('地区榜单不完整 ' + country + '/' + field)
         for g in cobj['games']:
             update_game(g, country)
