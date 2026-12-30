@@ -3145,6 +3145,8 @@
     if (m){
       const id = m[1];
       if (!state.detail || state.detail.id !== id){
+        // 只在进入新详情时回顶，切换时间范围或刷新图表时保留当前位置。
+        window.scrollTo(0, 0);
         state.detail = {id: id, country: curCountry(), range: 'week', custom: null, hourly: null, data: null, loading: true, error: null,
           cmps: [], pickerOpen: false, cmpQ: '', dateOpen: false, dateDraft: null, dayOpen: false, dayDraft: null};
         state.view = 'detail';
@@ -3159,12 +3161,14 @@
       state.view = 'list';
       state.detail = null;
       chooseAvailableChart();
-      if (wasView === 'detail' && savedListScroll > 0) restoreTo = savedListScroll;
+      if (wasView === 'detail') restoreTo = savedListScroll;
     }
     render();
     if (restoreTo != null){
       window.scrollTo(0, restoreTo);
-      setTimeout(()=> window.scrollTo(0, restoreTo), 0);
+      setTimeout(()=> {
+        if (state.view === 'list') window.scrollTo(0, restoreTo);
+      }, 0);
     }
   }
   window.addEventListener('hashchange', route);

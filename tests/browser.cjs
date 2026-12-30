@@ -6,6 +6,46 @@ const url = process.argv[2] || 'http://127.0.0.1:8788/';
 const origin = new URL(url).origin;
 assert.equal(new URL(url).hostname, '127.0.0.1');
 
+async function verifyDetailScroll(browser, width) {
+  const page = await browser.newPage({viewport:{width, height:850}, hasTouch:width<600});
+  page.setDefaultTimeout(5000);
+  await page.route('**/*', route=>new URL(route.request().url()).origin === origin
+    ? route.continue() : route.fulfill({status:204}));
+  await page.goto(url);
+  await page.waitForSelector('.row[data-id] a.gname');
+  await page.mouse.move(120,440);
+  await page.mouse.wheel(0,600);
+  await page.waitForFunction(()=>scrollY > 300);
+  const row = await page.locator('.row[data-id]').evaluateAll(rows=>
+    rows.find(el=>el.getBoundingClientRect().top > 200).dataset.id);
+  const offset = await page.evaluate(()=>scrollY);
+  const checkTop = async ()=>{
+    await page.waitForSelector('#chart svg, #chart .chempty');
+    assert.equal(await page.evaluate(()=>scrollY), 0, 'detail scroll at width '+width);
+    const bar = await page.locator('.dtop').boundingBox();
+    assert.ok(bar.y >= 0 && bar.y + bar.height <= 850);
+    await page.waitForSelector('#dCountry');
+  };
+  const checkList = async ()=>{
+    await page.waitForSelector('#gameSearch:visible');
+    await page.waitForFunction(y=>Math.abs(scrollY-y)<=1, offset);
+  };
+  for (const target of ['a.gname','.rkno']){
+    await page.click('.row[data-id="'+row+'"] '+target);
+    await checkTop();
+    if (target === 'a.gname'){
+      await page.goBack();
+      await checkList();
+      await page.goForward();
+      await checkTop();
+    }
+    await page.click('a.back');
+    await checkList();
+  }
+  await page.close();
+  console.log('Detail scroll OK', width);
+}
+
 async function verify(browser, width) {
   const page = await browser.newPage({viewport:{width, height:850}, hasTouch:width<600});
   page.setDefaultTimeout(5000);
@@ -458,6 +498,7 @@ async function verifyPages(browser) {
   ];
   const browser = await chromium.launch({executablePath:paths.find(p=>p && existsSync(p))});
   try {
+    for (const width of [1280,390,320]) await verifyDetailScroll(browser,width);
     for (const width of [1280,390,320]) await verifyApps(browser,width);
     for (const width of [1280,390,320]) await verifyHourlyUpdates(browser,width);
     await verifyPolling(browser);
