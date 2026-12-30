@@ -352,12 +352,25 @@ async function holoPage(browser, width, gid){
   return {page,row};
 }
 
+async function checkPortraitsOnly(page,row,icons){
+  const check = async group=>{
+    await group.waitFor();
+    assert.equal(await group.textContent(),'');
+    assert.equal(await group.getAttribute('title'),null);
+    assert.deepEqual(await group.locator('img').evaluateAll(imgs=>imgs.map(i=>i.dataset.ic)),icons);
+    assert.ok(await group.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  };
+  await row.scrollIntoViewIfNeeded();
+  await check(row.locator('.cup'));
+  await row.locator('a.gname').click();
+  await check(page.locator('.stat.up .up-char'));
+}
+
 async function verifyHolo(browser, width){
-  const gid = '6756641135', title = 'ときのそら / AZKi / 風真いろは';
+  const gid = '6756641135';
   const {page,row} = await holoPage(browser,width,gid);
   assert.equal(await row.locator('.u-date').textContent(),'2026-12-26');
-  assert.equal(await row.locator('.cup-nm').textContent(),title);
-  await row.locator('a.gname').click();
+  await checkPortraitsOnly(page,row,['holo_tokino_sora.png','holo_azki.png','holo_iroha.png']);
   await page.click('[data-range="year"]');
   const tags = page.locator('#chart .updtag[data-date]');
   await tags.first().waitFor();
@@ -421,8 +434,7 @@ async function verifyHolo(browser, width){
 async function verifyHoloJong(browser,width){
   const {page,row} = await holoPage(browser,width,'6762111285');
   assert.equal(await row.locator('.u-date').textContent(),'2026-12-29');
-  assert.equal(await row.locator('.cup-nm').textContent(),'響咲リオナ / 水宮枢 / ラプラス・ダークネス');
-  await row.locator('a.gname').click();
+  await checkPortraitsOnly(page,row,['hj_riona.png','hj_su.png','hj_laplus.png']);
   await page.click('[data-range="year"]');
   const tags = page.locator('#chart .up-column');
   await tags.first().waitFor();
