@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 """GitHub Actions 云端监视刷新循环。
 
-全天每 5 分钟探测一次，常规探测按开始时间计时。
+国服每 5 分钟探测一次，海外在北京时间每轮高峰内每 5 分钟、其余时间每 15 分钟探测。
 发现变化后独立等待 2 分钟复查，连续两次结果一致才发布。探测使用整榜接口
-/rank/index：每个国家总榜+游戏总榜各最多 4 页，所有地区一轮约 40 次请求，
-替代逐个游戏请求 /app/rank 的 138 次探测。
+/rank/index，每个地区的总榜和游戏榜各取 4 页，所有地区一轮约 40 次请求。
 
 榜单数值变化并稳定后，优先把已拿到的整榜结果增量上传到 Render，只更新
 data.json（并给主站已有趋势补当前点），不再每次变化都全量重抓几百个趋势；
@@ -127,10 +126,11 @@ def read_local_snapshot_sig():
         return ''
 
 
-def probe_rank_signature(countries=None):
+def probe_rank_signature(countries=None, confirming=()):
     """用七麦整榜接口探测榜单指纹，同时返回排名映射供增量上传复用。"""
     try:
-        maps, err = rank_list.fetch_rank_maps(countries=countries, workers=env_int('PROBE_WORKERS', 8))
+        maps, err = rank_list.fetch_rank_maps(countries=countries, workers=env_int('PROBE_WORKERS', 8),
+                                             confirming=confirming)
     except Exception as exc:
         return '', None, 'probe error (%s)' % type(exc).__name__
     if not maps:
@@ -219,6 +219,7 @@ def main():
     last_full_build = None
     last_sig = ''
     next_probe = start
+    anchor = now_bj()
     log('watch start max_minutes=%s probe=%ss confirm=%ss min_build=%ss max_cycles=%s now=%s' % (
         minutes, interval, CONFIRM_SECONDS, min_build, max_cycles,
         now_bj().strftime('%Y-%m-%d %H:%M:%S')))
@@ -237,8 +238,11 @@ def main():
         if started >= deadline:
             break
         regular = started >= next_probe
+        scheduled = set()
         if regular:
             next_probe += (int((started - next_probe) // interval) + 1) * interval
+            slot = anchor + timedelta(seconds=next_probe - interval - start)
+            scheduled.update(health.regular_regions(slot))
         # 不依赖排名是否变化。全量构建重新获取七麦 91 天小时窗口。
         health.gate.sync()
         if health.gate.blocked():
@@ -277,13 +281,21 @@ def main():
         baseline = status.get('regions') or {}
         if not baseline:
             last_sig = status.get('rank_sig') or fetch_current_signature() or last_sig
-        subset = None if regular or not baseline or '*' in pending else [c for c,v in pending.items() if v[1] <= started]
+        confirming = {c for c,v in pending.items() if v[1] <= started}
+        # 确认即使落在海外休眠时段也按原计划执行，与常规轮次重叠只查一次。
+        attempted = [c for c in health.REGIONS if c in scheduled or c in confirming]
+        if not baseline or '*' in pending:
+            attempted = health.REGIONS
+        if not attempted:
+            continue
         observed_at = time.time()
         try:
-            sig, maps, err = probe_rank_signature(subset) if subset else probe_rank_signature()
+            if baseline:
+                sig, maps, err = probe_rank_signature(attempted, confirming)
+            else:
+                sig, maps, err = probe_rank_signature()
         except Exception as exc:
             sig, maps, err = '', None, 'probe error (%s)' % type(exc).__name__
-        attempted = subset or health.REGIONS
         report = {c: int(c in (maps or {})) for c in attempted}
         if err:
             log('probe warning: ' + err[:200])
@@ -301,10 +313,13 @@ def main():
             continue
         rate_backoff = base_backoff
 
+        observation = {}
         if baseline:
             pending.pop('*', None)
             signatures = {c:rank_list.pairs_signature(rank_list.pairs_from_maps({c:m}))
                           for c,m in maps.items()}
+            observation = dict(ts=observed_at, regions={c:s for c,s in signatures.items()
+                                                        if s == baseline.get(c)})
             ready = select_updates(pending, baseline, signatures, attempted, started, time.monotonic())
             selected = {c:m for c,m in maps.items() if c in ready}
         else:
@@ -313,7 +328,7 @@ def main():
             ready = select_updates(pending, {'*':last_sig}, {'*':sig}, ['*'], started, time.monotonic())
             selected = maps if ready else {}
         if not selected:
-            health.gate.sync(report)
+            health.gate.sync(report, observation)
             log('probe ok=%s pending=%s' % (list(maps), list(pending)))
             continue
         try:
@@ -321,6 +336,8 @@ def main():
             last_sig = data_rank_sig(updated) or sig
             cycles += 1
             report.update({c:2 for c in selected if c in report})
+            if baseline:
+                observation['regions'].update({c:signatures[c] for c in selected})
             log('increment ok regions=%s cycles=%s fetched_at=%s' % (
                 list(selected), cycles, res.get('data_fetched_at')))
             continue
@@ -330,7 +347,7 @@ def main():
         except Exception as exc:
             log('increment update failed err=%s; try full build' % str(exc)[:160])
         finally:
-            health.gate.sync(report)
+            health.gate.sync(report, observation)
 
         if last_full_build is not None:
             cooldown_left = min_build - (time.monotonic() - last_full_build)
@@ -358,6 +375,7 @@ def main():
                 sleep_until_deadline(5 * 60)
             continue
 
+    health.gate.sync(final=True)
     log('watch end cycles=%s last_sig=%s' % (cycles, last_sig[:12] if last_sig else '-'))
     try:
         with open(refresh_once.LOG_PATH, encoding='utf-8', errors='replace') as f:

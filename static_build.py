@@ -103,7 +103,9 @@ def build_data(serve, out_dir):
             v_in.append({'path': '/app/version', 'params': {'appid': serve.appid_for(aid, vc) or aid, 'country': vc}})
         v_urls = serve.sign(v_in)
         with ThreadPoolExecutor(max_workers=8) as ex:
-            list(ex.map(lambda pair: serve.fetch_versions(pair[0], pre_url=pair[1], save=False), zip(stale_versions, v_urls)))
+            list(ex.map(lambda pair: health.call('build', serve.PRIMARY_COUNTRY.get(pair[0], 'cn'),
+                                                 serve.fetch_versions, pair[0], pre_url=pair[1], save=False),
+                        zip(stale_versions, v_urls)))
         serve.save_versions_cache()
         print('versions refreshed=%d in %.1fs' % (len(stale_versions), time.time() - tv), flush=True)
 
@@ -158,7 +160,7 @@ def build_data(serve, out_dir):
             for short in ('week','month') if c == 'cn' else ('week','month','3m'):
                 save(short, clip_daily(result, short, serve.TREND_DAYS_AGO[short]))
 
-    def batch(tasks, workers):
+    def batch(tasks, workers, kind='build'):
         inputs, offsets = [], {}
         for job in tasks:
             gid,c,rng = job
@@ -175,7 +177,7 @@ def build_data(serve, out_dir):
             # 每批最多一个工作池的请求在途。发现限流立即停止派发。
             for i in range(0,len(tasks),workers):
                 check_limit()
-                futures = {pool.submit(run, job, urls[offsets[job]]):job for job in tasks[i:i+workers]}
+                futures = {pool.submit(health.call, kind, job[1], run, job, urls[offsets[job]]):job for job in tasks[i:i+workers]}
                 for future in as_completed(futures):
                     job = futures[future]
                     try:
@@ -196,7 +198,7 @@ def build_data(serve, out_dir):
         failed = batch(tasks, 12)
         if failed:
             print('retrying', title, len(failed), flush=True)
-            failed = batch(failed, 6)
+            failed = batch(failed, 6, 'retry')
         if failed:
             raise SystemExit('incomplete %s: %s' % (title,failed[:4]))
         print('%s jobs=%d failed=0' % (title,len(tasks)), flush=True)
@@ -269,7 +271,7 @@ def main():
         try:
             build_site(args.output)
         finally:
-            health.gate.sync()
+            health.gate.sync(final=True)
     print('done ->', args.output, flush=True)
 
 

@@ -45,6 +45,12 @@ assert.equal(new URL(url).hostname,'127.0.0.1');
       await checkTheme('dark');
       assert.equal(await page.locator('#probes tr').count(),5);
       assert.match(await page.innerText('#crawlCount'),/^[0-9,]+$/);
+      await page.waitForSelector('#requestTrend svg');
+      assert.equal(await page.locator('#probes tr td').count(),20);
+      assert.ok(await page.locator('#requestKinds progress').count()>=5);
+      assert.equal(await page.locator('#requestKinds progress').evaluateAll(items=>items.reduce((n,i)=>n+i.value,0)),
+        Number((await page.innerText('#crawlCount')).replaceAll(',','')));
+      if(process.env.CRAWL_SHOTS)await page.locator('.crawl').screenshot({path:process.env.CRAWL_SHOTS+'/'+width+'-health.png'});
       await snap('panel-dark');
       const chartColor=()=>page.locator('#plot text').first().evaluate(n=>getComputedStyle(n).fill);
       const dark=await chartColor();

@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 from collections import Counter, OrderedDict, deque
+import crawl_health as health
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -90,11 +91,48 @@ def empty():
     return {'hours': {}, 'games': {}, 'regions': {}, 'errors': {}, 'bits': 0}
 
 
+def merge_meters(bucket, sources):
+    # 各任务累计计数会随实例切换写入不同分片。逐项取最大值，避免重复累计。
+    added = 0
+    for source, row in sources.items():
+        out = bucket.setdefault('meters', {}).setdefault(source, {})
+        for key, n in row.items():
+            old = out.get(key, 0)
+            if n > old:
+                added += n - old
+                out[key] = n
+    return added
+
+
+def crawl_summary(day, days, daily, probes, now):
+    kinds, regions = Counter(), Counter()
+    for row in day.get('meters', {}).values():
+        for key, n in row.items():
+            kind, region = key.split('.')
+            kinds[kind] += n
+            regions[region] += n
+    total = day.get('requests', 0)
+    legacy = total - sum(kinds.values())
+    if legacy > 0:
+        kinds['legacy'] = regions['legacy'] = legacy
+    history = [[d, days.get(d, {}).get('requests') or None] for d,_ in daily[-7:]]
+    late = {}
+    for c, row in probes.items():
+        stamp = row['success']
+        fast = c == 'cn' or health.peak(datetime.fromtimestamp(stamp, TZ))
+        late[c] = not stamp or now - stamp > (720 if fast else 1320)
+    return dict(requests=total, by_kind=kinds, by_region=regions, history=history,
+                probes=probes, late=late, peak=health.peak(datetime.fromtimestamp(now, TZ)))
+
+
 def merge(dst, src):
     for name in ('regions', 'games', 'errors'):
         for k, n in src[name].items():
             dst[name][k] = dst[name].get(k, 0) + n
-    dst['requests'] = dst.get('requests', 0) + src.get('requests', 0)
+    meters = src.get('meters', {})
+    legacy = src.get('requests', 0) - sum(sum(row.values()) for row in meters.values())
+    if meters or legacy:
+        dst['requests'] = dst.get('requests', 0) + legacy + merge_meters(dst, meters)
     for key, row in src.get('probes', {}).items():
         probes = dst.setdefault('probes', {})
         if row['at'] > probes.get(key, {}).get('at', 0):
@@ -200,10 +238,35 @@ class Traffic:
                     merge(state, source[date_key(when)])
         return state
 
-    def record_crawl(self, counts, probes, limit):
+    def record_crawl(self, counts, probes, limit, meter=None):
         now = int(time.time())
         today = date_key(now)
+        metered = {}
+        if meter is not None:
+            if (not isinstance(meter, dict) or not isinstance(meter.get('source'), str)
+                    or not re.fullmatch('[a-f0-9]{16}', meter['source'])
+                    or not isinstance(meter.get('days'), dict)):
+                raise ValueError('invalid meter')
+            for day, row in meter['days'].items():
+                if day not in (today, date_key(now-86400)):
+                    continue
+                if not isinstance(row, dict):
+                    raise ValueError('invalid meter row')
+                for key, n in row.items():
+                    kind, _, c = key.partition('.')
+                    if (kind not in health.KINDS or c not in (*health.REGIONS, 'unknown')
+                            or type(n) is not int or not 0 <= n <= 100000):
+                        raise ValueError('invalid counter')
+                if row:
+                    metered[day] = {meter['source']:row}
+        changed = False
         with self.lock:
+            for day, sources in metered.items():
+                bucket = self.current.setdefault(day, empty())
+                delta = merge_meters(bucket, sources)
+                if delta:
+                    bucket['requests'] = bucket.get('requests', 0) + delta
+                    changed = True
             for day, n in counts.items():
                 if day in (today, date_key(now-86400)) and type(n) is int and 0 < n <= 100000:
                     bucket = self.current.setdefault(day, empty())
@@ -219,7 +282,7 @@ class Traffic:
                         at=now, success=now if ok else prev.get('success', 0),
                         failures=0 if ok else prev.get('failures', 0)+1,
                         changed=now if ok == 2 else prev.get('changed', 0))
-            if counts or probes or limit:
+            if changed or counts or probes or limit:
                 self.version += 1
 
     def report(self, now=None):
@@ -257,7 +320,7 @@ class Traffic:
         bits = day['bits'].bit_count()
         return dict(now=now, start=self.start, first=min(days, default=today), synced=self.synced,
                     storage=self.storage, cpu=cpu, memory=memory, online=online, today=totals(day),
-                    crawl=dict(requests=day.get('requests', 0), probes=crawl.get('probes', {})),
+                    crawl=crawl_summary(day, days, daily, crawl.get('probes', {}), now),
                     visitors=round(-131072*math.log1p(-min(bits,131071)/131072)),
                     month=used, peak=max((r[2] for _, r in daily if r), default=0),
                     games=[[self.games[k], n] for k, n in hits],

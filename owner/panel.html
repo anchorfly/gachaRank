@@ -35,9 +35,15 @@
 <div><small>最近全量构建</small><b id="crawlFull">—</b></div>
 <div><small>限流冷却</small><b id="crawlLimit">—</b></div>
 </div>
-<table><thead><tr><th>地区</th><th>最近探测成功</th><th>最近确认变化</th><th>连续失败</th></tr></thead><tbody id="probes"></tbody></table>
+<div class="crawl-detail">
+<div><h3>近 7 天七麦请求量</h3><div id="requestTrend"></div><small id="trendHint"></small></div>
+<div><h3>今日请求分类</h3><div id="requestKinds"></div></div>
+</div>
+<div class="line crawl-regions"><h3>地区探测</h3><small id="cadence"></small></div>
+<table><thead><tr><th>地区</th><th>今日请求</th><th>探测成功</th><th>确认变化</th><th>连续失败</th></tr></thead><tbody id="probes"></tbody></table>
+<small id="unknownRegion"></small>
 <div id="hourlyHealth"></div>
-<small>按北京时间统计已上报的请求。探测超过 12 分钟未成功会标红。变化时间只记录确认并发布的增量更新。</small>
+<small>按北京时间统计。海外高峰从 00:50 起每 3 小时持续 1 小时。5 分钟和 15 分钟探测分别在 12 分钟和 22 分钟未成功时标红。重试单独计数，旧记录保留原总数。</small>
 </article>
 <footer>北京时间 · 每分钟自动更新 · 流量只统计本站公共 GET 响应正文，不含请求头、站主后台、自用榜单、外部图片、静态备用站文件和服务器主动请求。实际用量请以 Render 账单为准。</footer>
 </main>

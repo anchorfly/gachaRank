@@ -100,3 +100,14 @@ dialog::backdrop{background:#031018aa}dialog .line{margin-top:18px}
 .crawl-metrics div{padding:10px}.crawl-metrics b{font-size:14px}
 .crawl table,.crawl thead{font-size:12px}.crawl td{max-width:73px}
 }
+
+.crawl-detail{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:30px;padding:16px 0;border-block:1px solid var(--line)}
+.crawl h3{font-size:15px;margin:0}
+.crawl-regions{margin:16px 0 6px;flex-wrap:wrap}
+#requestTrend svg{width:100%;height:auto;display:block;overflow:hidden}
+#requestKinds .rank{display:grid;grid-template-columns:100px minmax(20px,1fr) 58px;gap:6px;min-height:25px;margin:7px 0}
+#requestKinds progress{width:100%;margin:0}
+#requestKinds b{text-align:right}
+#unknownRegion:empty{display:none}
+@media(max-width:800px){.crawl-detail{grid-template-columns:minmax(0,1fr);gap:18px}}
+@media(max-width:430px){.crawl th,.crawl td{font-size:11px;padding:10px 1px}.crawl td{overflow-wrap:anywhere}#requestKinds .rank{font-size:13px}}

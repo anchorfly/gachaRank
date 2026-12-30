@@ -84,6 +84,45 @@ function budget(){
   table('budget',[['今日响应正文',bytes(data.today[1])],['预计剩余',bytes(remaining)],['按近期用量可用',duration]]);
   txt('note',(calibrated?'已按 '+date(base.ts).slice(5,10)+' 账单校准。':'从 '+data.first+' 开始记录，未计入启用前用量。')+'按最近最多 7 个完整记录日估算，不计跨月重置。');
 }
+function requestChart(){
+  const box=el('requestTrend'), rows=data?.crawl?.history;
+  if(!rows?.length || box.clientWidth<100)return;
+  const w=box.clientWidth, height=167, left=24, step=(w-left*2)/6;
+  const top=Math.max(1,...rows.map(([,n])=>n||0));
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 '+w+' '+height);
+  svg.setAttribute('role','img');
+  svg.setAttribute('aria-label',rows.map(([d,n])=>d+' '+(n==null?'未记录':num(n)+'次')).join('，'));
+  function add(tag,attr,t){
+    const a=document.createElementNS(svg.namespaceURI,tag);
+    for(const [k,v] of Object.entries(attr))a.setAttribute(k,v);
+    if(t!=null)a.textContent=t;
+    svg.append(a);return a;
+  }
+  for(let i=0;i<=3;i++){
+    const y=26+i*35;
+    add('line',{x1:0,y1:y,x2:w,y2:y,stroke:'var(--grid)'});
+  }
+  let prev;
+  rows.forEach(([d,n],i)=>{
+    const x=left+step*i,y=131-105*(n||0)/top;
+    const attr={x,'text-anchor':'middle','font-size':w<370?10:11};
+    add('text',{...attr,y:155,fill:'var(--muted)'},d.slice(5).replace('-','/'));
+    if(n!=null){
+      if(prev)add('line',{x1:prev.x,y1:prev.y,x2:x,y2:y,stroke:'var(--bars)','stroke-width':2.5});
+      add('circle',{cx:x,cy:y,r:4,fill:'var(--current)'});
+      add('text',{...attr,y:y-10,fill:'var(--ink)','font-weight':600},num(n));
+      prev={x,y};
+    }else{
+      add('text',{...attr,y:120,fill:'var(--muted)'},'—');
+      prev=null;
+    }
+    const hit=add('rect',{x:x-step/2,y:0,width:step,height,fill:'transparent'});
+    hit.onpointerenter=hit.onclick=()=>txt('trendHint',d+' · '+(n==null?'尚无记录':num(n)+' 次')+(i===6?' · 今日累计':''));
+  });
+  box.replaceChildren(svg);
+  txt('trendHint','今日为截至当前的累计值，横线表示尚无记录。');
+}
 function crawlHealth(){
   const h=data.crawl;
   if(!h)return;
@@ -93,14 +132,26 @@ function crawlHealth(){
   txt('crawlFiles',h.files?h.files+' / '+h.expected:'暂无快照');
   txt('crawlFull',stamp(h.full));
   txt('crawlLimit',remain?Math.ceil(remain/60)+' 分钟 · 至 '+clock(h.limit.until):'未触发');
+  const kinds=h.by_kind||{}, counts=h.by_region||{};
+  const labels={probe:'常规探测',confirm:'变化确认',hourly:'小时补抓',build:'全量构建',retry:'失败与缺口重试',other:'其他请求',legacy:'旧版未分类'};
+  el('requestKinds').replaceChildren(...Object.entries(labels).filter(([k])=>k!=='legacy'&&k!=='other'||kinds[k]).map(([k,label])=>{
+    const n=kinds[k]||0, row=node('div','','rank'), bar=node('progress','');
+    bar.max=Math.max(1,h.requests);bar.value=n;
+    row.append(node('span',label),bar,node('b',num(n)));
+    return row;
+  }));
+  requestChart();
+  txt('cadence','国服 5 分钟 · 海外 '+(h.peak?'5 分钟（高峰）':'15 分钟'));
+  const unknown=(counts.legacy||0)+(counts.unknown||0);
+  txt('unknownRegion',unknown?'另有 '+num(unknown)+' 次未记录地区':'');
   let alert=0,waiting=0;
   const rows=['cn','jp','kr','tw','us'].map(c=>{
     const r=h.probes[c];
     const tr=node('tr','');
-    const stale=r&&(!r.success||data.now-r.success>720);
+    const stale=h.late?.[c];
     if(!r)waiting++;
     if(stale||r?.failures){tr.className='warn';alert++}
-    tr.append(node('th',regions[c]),node('td',r?stamp(r.success):'等待探测'),
+    tr.append(node('th',regions[c]),node('td',num(counts[c]||0)),node('td',r?stamp(r.success):'—'),
       node('td',stamp(r?.changed)),node('td',r?r.failures+' 次':'—'));
     return tr;
   });
@@ -110,7 +161,7 @@ function crawlHealth(){
     alert?alert+' 区待复查':checked&&data.now-checked>900?'巡检延迟':'';
   txt('crawlState',issue||(waiting||!checked?'等待探测':'运行正常'));
   el('crawlState').classList.toggle('warn',!!issue);
-  txt('hourlyHealth',checked?'小时巡检 '+stamp(checked)+' · 请求 '+h.requested+' 次 · 待复查 '+h.pending+
+  txt('hourlyHealth',checked?'小时巡检 '+stamp(checked)+' · 复用 '+(h.reused||0)+' 项 · 请求 '+h.requested+' 次 · 海外等待 '+(h.delayed||0)+' 项 · 待复查 '+h.pending+
     ' 项 · 细分类延后 '+(h.low||0)+' 项':'等待首次小时巡检');
 }
 function draw(){
@@ -175,6 +226,7 @@ el('baseline').onsubmit=e=>{
 };
 el('refresh').onclick=load;
 new ResizeObserver(plot).observe(el('plot'));
+new ResizeObserver(requestChart).observe(el('requestTrend'));
 document.addEventListener('visibilitychange',load);
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
 setInterval(load,60000);

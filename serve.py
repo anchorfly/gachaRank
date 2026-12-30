@@ -124,7 +124,7 @@ def sign(items):
 
 
 def http_get_json(url, timeout=None):
-    if not health.gate.reserve():
+    if not health.gate.reserve(url):
         return health.LIMITED.copy()
     try:
         r = SESSION.get(url, timeout=timeout or REQ_TIMEOUT, allow_redirects=False)
@@ -295,7 +295,8 @@ class Store:
         results = {}
         url_list = sign(items)
         with ThreadPoolExecutor(max_workers=12 if for_build else WORKERS) as ex:
-            fmap = {ex.submit(http_get_json, u): k for u, k in zip(url_list, keys)}
+            fmap = {ex.submit(health.call, 'build' if for_build else 'other', item['params']['country'],
+                              http_get_json, u): k for u, k, item in zip(url_list, keys, items)}
             for f in as_completed(fmap):
                 results[fmap[f]] = f.result()
 
@@ -313,7 +314,8 @@ class Store:
                     LOG.warning('无法准备补抓请求 (%s)', type(exc).__name__)
                     retry_urls = []
                 timeout = (3.0, 4.0) if for_build else (1.2, 1.2)
-                rfmap = {ex.submit(http_get_json, u, timeout): k for u, k in zip(retry_urls, bad)}
+                rfmap = {ex.submit(health.call, 'retry', requests_by_key[k]['params']['country'],
+                                   http_get_json, u, timeout): k for u, k in zip(retry_urls, bad)}
                 for f in as_completed(rfmap):
                     results[rfmap[f]] = f.result()
 
@@ -844,6 +846,7 @@ def _apply_live_bundle(body, persist=True, *, require_complete=False, restore=Fa
         LIVE_FILES.clear()
         LIVE_FILES.update(files)
         LIVE_META.clear()
+        _LIVE_API_CACHE.pop('observations', None)
         HOURLY_WAKE.set()
         LIVE_META.update(ts=time.time(), data_fetched_at=data.get('fetched_at', ''),
                          count=len(files), fetched_ts=data['fetched_ts'])
@@ -1512,21 +1515,64 @@ class _HourlyRetry:
             self.attempt = self.after = 0
 
 
+def _remember_probe(observation, now):
+    if not isinstance(observation, dict):
+        return
+    ts, signatures = observation.get('ts'), observation.get('regions')
+    if not is_timestamp(ts) or not 0 <= now-ts <= 1200 or not isinstance(signatures, dict):
+        return
+    with LIVE_LOCK:
+        if not _LIVE_API_CACHE.get('body'):
+            return
+        seen = _LIVE_API_CACHE.setdefault('observations', {})
+        for c, sig in signatures.items():
+            if c in COUNTRIES and isinstance(sig, str) and len(sig) == 64 and ts > seen.get(c, (0,))[0]:
+                seen[c] = (ts, sig)
+
+
+def _observed_regions(data, observations, hour):
+    # 仅完整、数值一致且不早于本区快照的观测可用于当小时。失败、待确认和过期值都跳过。
+    signatures = region_signatures(data)
+    return {c:datetime.fromtimestamp(ts, TZ8) for c,(ts,sig) in observations.items()
+            if int(ts//3600) == hour and sig == signatures.get(c)
+            and ts >= data.get('region_ts', {}).get(c, data['fetched_ts'])}
+
+
+def _reuse_hour(obj, ranks, dt):
+    # 指纹只覆盖总榜和游戏/应用榜。细分类和历史小时仍由七麦小时表补齐。
+    hour = int(dt.timestamp()//3600)
+    have = {str(s['id']) for s in obj['series'] if any(
+        t//3600000 == hour and v is not None for t,v in s['points'][-8:])}
+    values = {k:v for k,v in ranks.items() if k in ('36','6014','5000')
+              and k not in have and v is not None}
+    return bool(values) and _patch_trend(obj, 'hourly', values, dt)
+
+
 def _repair_hourly(now, retries):
     with LIVE_LOCK:
         files = LIVE_FILES.copy()
+        observations = dict(_LIVE_API_CACHE.get('observations', {}))
     if 'data.json' not in files:
         return
     hour = int((now.timestamp() - 300) // 3600)
     jobs = {}
     priority = {}
     deferred_low = 0
-    state = _rank_state_by_country_id(json.loads(files['data.json']))
+    data = json.loads(files['data.json'])
+    state = _rank_state_by_country_id(data)
+    observed = _observed_regions(data, observations, hour)
+    updates = {}
+    reused = set()
+    delayed = 0
     for (country, gid), (appid, ranks) in state.items():
         key = 'trends/%s_%s_hourly.json' % (gid, country)
         if key not in files or str(appid_for(gid, country)) != appid:
             continue
         obj = json.loads(files[key])
+        if country in observed and _reuse_hour(obj, ranks, observed[country]):
+            if _valid_trend(obj, key[7:]):
+                updates[key] = json_bytes(obj)
+                reused.add(key)
         missing = _missing_hours(obj, ranks, hour)
         if not missing:
             continue
@@ -1536,6 +1582,10 @@ def _repair_hourly(now, retries):
         # 仅有细分类缺失时，按编号分散到每三小时一次。主榜补抓仍顺带合并所有分类。
         if tier == 2 and (hour + 8) % 3 != int(gid) % 3:
             deferred_low += 1
+            continue
+        # 海外总榜常比游戏榜晚一刻钟。仅推迟当小时，历史缺口立即修复。
+        if (country != 'cn' and missing == {hour} and now.timestamp() < hour*3600 + 1200):
+            delayed += 1
             continue
         priority[key] = tier
         jobs[key] = (gid, country, missing)
@@ -1548,7 +1598,6 @@ def _repair_hourly(now, retries):
     due = [key for key, (_, _, hours) in jobs.items()
            if retries.setdefault(key, _HourlyRetry()).due(hours, ts)]
     due.sort(key=priority.get)
-    updates = {}
     limited = health.gate.blocked()
     requested = 0
     if due and not limited:
@@ -1556,7 +1605,8 @@ def _repair_hourly(now, retries):
             jobs[key][0], jobs[key][1], 2)} for key in due])
         with ThreadPoolExecutor(max_workers=4) as pool:
             for start in range(0, len(due), 8):
-                batch = {pool.submit(fetch_hourly_window_payload, *jobs[key][:2], 2, urls[i]): key
+                batch = {pool.submit(health.call, 'retry' if retries[key].attempt else 'hourly',
+                                     jobs[key][1], fetch_hourly_window_payload, *jobs[key][:2], 2, urls[i]): key
                          for i, key in enumerate(due[start:start + 8], start)}
                 requested += len(batch)
                 for fut, key in batch.items():
@@ -1568,7 +1618,7 @@ def _repair_hourly(now, retries):
                     if not _valid_trend(fresh, key[7:]):
                         retry.record(missing, hour, ts, failed=True)
                         continue
-                    obj = json.loads(files[key])
+                    obj = json.loads(updates.get(key, files[key]))
                     if _fill_hours(obj, fresh, missing):
                         if not _valid_trend(obj, key[7:]):
                             retry.record(missing, hour, ts, failed=True)
@@ -1584,7 +1634,7 @@ def _repair_hourly(now, retries):
     unresolved = sum(bool(r.pending) or k in unattempted for k, r in retries.items())
     with LIVE_LOCK:
         # 榜单增量可能与补抓同时提交。仅丢弃被并发替换的文件。
-        conflicts = {k for k in jobs if LIVE_FILES.get(k) is not files[k]}
+        conflicts = {k for k in set(jobs) | reused if LIVE_FILES.get(k) is not files[k]}
         for key in conflicts:
             updates.pop(key, None)
             retries.pop(key, None)
@@ -1600,11 +1650,12 @@ def _repair_hourly(now, retries):
         if (not limited and state and not conflicts and not any(r.failed for r in retries.values())
                 and LIVE_FILES.get('data.json') is files['data.json']):
             LIVE_META['hourly_verified_ts'] = ts
-            if not unresolved:
+            if not unresolved and not delayed:
                 LIVE_META['hourly_ok_ts'] = ts
         LIVE_META.update(hourly_checked_at=now.isoformat(), hourly_candidates=len(jobs),
                          hourly_requested=requested, hourly_unresolved=unresolved,
-                         hourly_low_priority=deferred_low,
+                         hourly_low_priority=deferred_low, hourly_delayed=delayed,
+                         hourly_reused=len(reused-conflicts),
                          hourly_deferred=sum(bool(r.pending) for k, r in retries.items() if k not in due),
                          hourly_conflicts=len(conflicts), hourly_rate_limited=limited,
                          hourly_repaired=len(updates))
@@ -2589,6 +2640,8 @@ class Handler(BaseHTTPRequestHandler):
                         pending=LIVE_META.get('hourly_unresolved'),
                         requested=LIVE_META.get('hourly_requested'),
                         low=LIVE_META.get('hourly_low_priority'),
+                        reused=LIVE_META.get('hourly_reused', 0),
+                        delayed=LIVE_META.get('hourly_delayed', 0),
                         gap=bool(data.get('hourly_gap')),
                         files=len(LIVE_FILES), expected=len(expected_trends(data))+1)
 
@@ -2629,8 +2682,10 @@ class Handler(BaseHTTPRequestHandler):
                 before = health.gate.state()
                 health.gate.adopt(limit)
                 current = health.gate.state()
-                STATS.record_crawl(counts, probes, current if current != before else {})
-                self._send(200, json_bytes(dict(ok=True, limit=current)))
+                meter = packet.get('meter')
+                STATS.record_crawl(counts, probes, current if current != before else {}, meter=meter)
+                _remember_probe(packet.get('observation'), time.time())
+                self._send(200, json_bytes(dict(ok=True, limit=current, ack=(meter or {}).get('source'))))
                 return
             if path == '/api/ingest-export':
                 with LIVE_LOCK:

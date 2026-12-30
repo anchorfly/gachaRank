@@ -6,6 +6,7 @@
 的探测与实时榜单更新；详情趋势仍由每日一次的全量构建刷新。
 """
 import hashlib
+import crawl_health as health
 import json
 import os
 import time
@@ -58,7 +59,7 @@ def _page_params(country, genre, page, date_s):
     }
 
 
-def _fetch_pages(country_genre_pages, date_s, workers):
+def _fetch_pages(country_genre_pages, date_s, workers, confirming=()):
     """抓取给定 (country, genre, page) 列表，返回 ({key: response}, err)。"""
     import serve
     items = [{'path': '/rank/index', 'params': _page_params(c, g, p, date_s)}
@@ -70,7 +71,8 @@ def _fetch_pages(country_genre_pages, date_s, workers):
     results = {}
     try:
         with ThreadPoolExecutor(max_workers=workers) as ex:
-            fmap = {ex.submit(serve.http_get_json, u, (4, 12)): key
+            fmap = {ex.submit(health.call, 'confirm' if key[0] in confirming else 'probe',
+                              key[0], serve.http_get_json, u, (4, 12)): key
                     for u, key in zip(urls, country_genre_pages)}
             for fut in as_completed(fmap):
                 results[fmap[fut]] = fut.result()
@@ -79,7 +81,7 @@ def _fetch_pages(country_genre_pages, date_s, workers):
     return results, ''
 
 
-def fetch_rank_maps(date_s=None, countries=None, workers=8):
+def fetch_rank_maps(date_s=None, countries=None, workers=8, confirming=()):
     """读取总榜、游戏榜，并复用总榜中明确标为应用的分类排名。"""
     import serve
     countries = tuple(countries or serve.COUNTRIES)
@@ -93,7 +95,7 @@ def fetch_rank_maps(date_s=None, countries=None, workers=8):
         keys = [(c, g, p) for c in maps for g, _ in GENRES for p in pages]
         if not keys:
             break
-        results, err = _fetch_pages(keys, date_s, workers)
+        results, err = _fetch_pages(keys, date_s, workers, confirming)
         if err:
             return None, err
         if any(limited(resp) for resp in results.values()):
