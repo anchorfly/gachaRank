@@ -49,6 +49,8 @@ def download(url, limit=5_000_000, *, form=None):
         time.sleep(max(0, _next_wiki_request-time.monotonic()))
         _next_wiki_request = time.monotonic()+3
     with requests.Session() as s:
+        if urlsplit(url).hostname in ('bannerhistory.app','assets.bannerhistory.app'):
+            s.headers['User-Agent'] = 'GachaRank/1.0 (+https://github.com/anchorfly/gachaRank)'
         retry = Retry(total=2, backoff_factor=1, status_forcelist=(502,503,504),
                       respect_retry_after_header=False)
         s.mount('https://', requests.adapters.HTTPAdapter(max_retries=retry))
@@ -57,6 +59,8 @@ def download(url, limit=5_000_000, *, form=None):
                 raise ValueError('unexpected news endpoint')
             s.headers['Referer']='https://nikke.qq.com/news-list.html'
         with s.request('GET' if form is None else 'POST',url,data=form,stream=True,allow_redirects=False,timeout=(5,15)) as response:
+            if response.status_code in (403,429):
+                raise PermissionError(f'{urlsplit(url).hostname} returned {response.status_code}')
             if response.status_code != 200:
                 raise ValueError(f'{urlsplit(url).hostname} returned {response.status_code}')
             data = bytearray()

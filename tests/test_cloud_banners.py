@@ -20,6 +20,15 @@ def group(**overrides):
 
 
 class BannerTests(unittest.TestCase):
+    @patch('cloud_banners.shutil.which',return_value=None)
+    def test_declined_calendar_does_not_repeat_requests_across_games(self, _):
+        download = Mock(side_effect=PermissionError('unavailable'))
+        read = c.reader(NOW,download,None,None)
+        for key in c.CALENDARS:
+            with self.assertRaises(PermissionError):
+                read(key)
+        download.assert_called_once()
+
     def test_every_timeline_has_a_reader_seed_and_expiry_metadata(self):
         base = json.loads((pickups.ROOT/'up_timeline.json').read_bytes())
         expected = {gid+'/'+k for gid,rows in base.items()

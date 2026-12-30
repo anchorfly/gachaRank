@@ -1,7 +1,11 @@
 """Other CN and overseas calendars. All external requests go through pickup_sources.download."""
 from datetime import datetime, timedelta, timezone
 import json
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 from urllib.parse import unquote
 from functools import lru_cache
 
@@ -311,13 +315,43 @@ def hi3(cn, global_updates, now):
             yield stamp[:10], name, icon, stops.get(v) if global_updates is None else None
 
 
+def render_calendar(browser, url):
+    """Read the public Next.js calendar in the Pages runner's installed browser."""
+    if url not in (SOURCES[k] for k in CALENDARS):
+        raise ValueError('unexpected calendar')
+    with tempfile.TemporaryDirectory() as home:
+        child = subprocess.run([browser,'--headless','--disable-background-networking',
+                                '--blink-settings=imagesEnabled=false','--dump-dom',url],
+                               env={'HOME':home,'PATH':os.environ['PATH'],'LANG':'C.UTF-8'},
+                               capture_output=True,timeout=25,cwd=home)
+    if child.returncode:
+        raise RuntimeError('calendar browser unavailable')
+    if len(child.stdout)>10_000_000:
+        raise ValueError('oversize calendar')
+    html = child.stdout.decode('utf-8')
+    if 'self.__next_f.push([1,' not in html:
+        raise PermissionError('public calendar not available in browser')
+    return html
+
+
 def reader(now, download, blue_archive, data):
     def get(url):
         return download(url).decode('utf-8')
 
+    blocked = False
+    browser = shutil.which('google-chrome') if os.getenv('GITHUB_WORKFLOW')=='Deploy static rank page' else None
+
     @lru_cache(None)
     def banners(key):
-        return embedded(get(SOURCES[key]),'pickups' if key==NIK+'/default' else 'rows')
+        nonlocal blocked
+        if blocked:
+            raise PermissionError('calendar unavailable, waiting for next poll')
+        try:
+            html = render_calendar(browser,SOURCES[key]) if browser else get(SOURCES[key])
+        except (PermissionError,subprocess.SubprocessError,RuntimeError):
+            blocked = True
+            raise
+        return embedded(html,'pickups' if key==NIK+'/default' else 'rows')
 
     @lru_cache(None)
     def endfield():
