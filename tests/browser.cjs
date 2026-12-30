@@ -441,6 +441,26 @@ async function verifyHolo(browser, width){
   const range = ()=>page.locator('#datePop .dp-field b').allTextContents();
   const month = ()=>page.locator('#datePop .dp-mtitle').first().textContent();
   await open();
+  assert.equal(await page.locator('[data-dp="launch"]').textContent(),'开服日期');
+  assert.equal(await page.locator('[data-dp="pools"]').textContent(),'当期UP');
+  await pick('pools');
+  const pools = page.locator('#datePop .dp-pool');
+  assert.equal(await pools.count(),16);
+  assert.equal(await pools.first().getAttribute('data-date'),'2026-12-26');
+  assert.equal(await pools.locator('img').count(),60);
+  assert.doesNotMatch(await page.locator('.dp-pool-list').textContent(),/AZKi/);
+  assert.ok(await page.locator('.dp-pool-list').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  if (process.env.QA_DIR) await page.locator('#datePop').screenshot({path:process.env.QA_DIR+'/'+width+'-pools.png'});
+  await pools.first().click();
+  assert.deepEqual(await range(),['2026-12-26','2026-12-30']);
+  await pick('pools');
+  await pools.last().click();
+  assert.deepEqual(await range(),['2026-07-28','2026-12-30']);
+  assert.equal(await month(),'2026年12月');
+  assert.equal(await page.locator('.dp-field.active').getAttribute('data-dp'),'end');
+  await pick('pools');
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await range(),['2026-07-28','2026-12-30']);
   await pick('launch');
   assert.deepEqual(await range(),['2026-07-23','2026-12-30']);
   assert.equal(await month(),'2026年12月');
@@ -512,10 +532,22 @@ async function verifyLaunchRegions(browser){
   for (const [code,expected] of [['cn','2026-04-23'],['jp','2026-04-29'],['tw','2026-04-29'],['all','2026-04-23']]){
     await page.click('#dCountry [data-country="'+code+'"]');
     await page.click('#dRange [data-range="custom"]');
+    await page.click('#datePop [data-dp="pools"]');
+    const latest = page.locator('.dp-pool').first();
+    assert.equal(await latest.getAttribute('data-date'),code==='cn'?'2026-12-17':'2026-12-23');
+    assert.ok((await latest.locator('b').textContent()).length);
+    await latest.click();
     await page.click('#datePop [data-dp="launch"]');
     assert.equal(await page.locator('.dp-field b').first().textContent(),expected);
     await page.keyboard.press('Escape');
   }
+  await page.click('#dCountry [data-country="cn"]');
+  await page.click('#dRange [data-range="custom"]');
+  await page.click('[data-dp="pools"]');
+  await page.click('.dp-pool[data-date="2026-12-17"]');
+  await page.click('[data-dp="day"][data-date="2026-12-24"]');
+  await page.click('[data-dp="apply"]');
+  assert.match(await page.locator('#dRange .chip.on').textContent(),/2026\.12\.17-12\.24/);
   await page.close();
   console.log('Launch dates by region OK');
 }

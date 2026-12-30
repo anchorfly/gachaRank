@@ -236,9 +236,28 @@
   .dp-field.active{border-color:var(--accent);box-shadow:0 0 0 2px rgba(244,81,30,.10)}
   button.dp-field{font:inherit;text-align:left;cursor:pointer}
   button.dp-field:hover{border-color:var(--accent)}
-  .dp-shortcuts{display:flex;gap:6px}
-  .dp-shortcuts button{border:1px solid var(--line);border-radius:9px;background:var(--surface-2);font:inherit;font-weight:650;color:var(--ink);padding:0 9px;height:30px;cursor:pointer}
-  .dp-shortcuts button:hover,.dp-shortcuts [aria-pressed="true"]{color:var(--accent);background:var(--accent-soft);border-color:var(--accent)}
+  .dp-shortcuts{display:flex;gap:5px}
+  .dp-shortcuts button{border:1px solid var(--line);border-radius:9px;background:var(--surface-2);font:inherit;font-weight:650;color:var(--ink);padding:0 7px;height:30px;cursor:pointer;white-space:nowrap}
+  .dp-shortcuts button:hover,.dp-shortcuts [aria-pressed="true"],.dp-shortcuts [aria-expanded="true"]{color:var(--accent);background:var(--accent-soft);border-color:var(--accent)}
+  .dp-shortcuts [data-dp="pools"]::after{content:"";display:inline-block;margin:0 0 2px 5px;border:4px solid transparent;border-bottom:0;border-top-color:currentColor}
+  .dp-shortcuts [aria-expanded="true"]::after{transform:rotate(180deg)}
+  .dp-picking .dp-arrow{visibility:hidden}
+  .dp-pool-list{max-height:min(274px,45vh);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;display:grid;gap:4px}
+  .dp-pool{display:flex;gap:9px;align-items:center;width:100%;border:1px solid transparent;border-radius:10px;padding:7px;background:transparent;color:var(--ink);font:inherit;text-align:left;cursor:pointer;min-height:46px}
+  .dp-pool:hover,.dp-pool:focus-visible{background:var(--surface-2);border-color:var(--line)}
+  .dp-pool[aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent)}
+  .dp-pool time{flex:none;font-weight:650;font-variant-numeric:tabular-nums}
+  .dp-pool small{display:block;color:var(--accent);font-weight:700;font-size:11px}
+  .dp-pool>span{display:flex;flex-wrap:wrap;gap:3px;min-width:0}
+  .dp-pool img{border-radius:8px;object-fit:cover}
+  .dp-pool b{min-width:0;overflow-wrap:anywhere;font-weight:600;display:flex;flex-wrap:wrap;gap:4px 10px}
+  .dp-pool b span{display:flex;align-items:center;gap:6px}
+  .dp-pool b img{flex:none}
+  @media(max-width:365px){
+    .dp-shortcuts{gap:3px}
+    .dp-shortcuts button{font-size:12px;padding:0 4px}
+    .dp-pool{gap:6px;padding:6px 4px}
+  }
   .dp-to{color:var(--muted);flex:none}
   .dp-nav{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
   .dp-arrow{width:30px;height:30px;border-radius:9px;border:1px solid var(--line);background:var(--surface-2);color:var(--ink);cursor:pointer;font-size:16px;line-height:1;font-family:inherit;display:inline-grid;place-items:center;padding:0}
@@ -716,10 +735,10 @@
       const ends = windows[day];
       const names = label.split(' / ');
       icons.forEach((icon,i)=>{
-        if (ends && now < ends[i]) active.push({icon,name:names[i]});
+        if (ends && now < ends[i]) active.push({icon,name:names[i],day});
       });
     }
-    return active.length ? {name:active.map(a=>a.name).join(' / '),icons:active.map(a=>a.icon)} : null;
+    return active.length ? {name:active.map(a=>a.name).join(' / '),icons:active.map(a=>a.icon),dates:new Set(active.map(a=>a.day))} : null;
   }
   const UP_PAGES_BASE = 'https://anchorfly.github.io/gachaRank/up/';
   const UP_CDN_BASE = 'https://cdn.jsdelivr.net/gh/anchorfly/gachaRank@main/up/';
@@ -769,7 +788,7 @@
     const add = arr => {
       if (!Array.isArray(arr)) return;
       arr.forEach(it=>{
-        if (!Array.isArray(it) || !it[0] || !dateSet.has(it[0])) return;
+        if (!Array.isArray(it) || !it[0] || (dateSet && !dateSet.has(it[0]))) return;
         if (!buckets.has(it[0])) buckets.set(it[0], []);
         buckets.get(it[0]).push(it);
       });
@@ -1416,8 +1435,31 @@
       '<div class="dp-week"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>'+
       '<div class="dp-days">'+cells+'</div></div>';
   }
-  function rangePopHtml(draft, bounds, ariaLabel, launch=''){
+  function selectablePools(dt, bounds){
+    const country = dt.country || curCountry();
+    return [...upEventsOnDates(dt.id, country).values()]
+      .filter(pool=>pool.date >= bounds.min && pool.date <= bounds.max)
+      .sort((a,b)=>b.date.localeCompare(a.date));
+  }
+  function poolListHtml(dt, pools){
+    const country = dt.country || curCountry();
+    const current = country==='all' && !Array.isArray(upRawFor(dt.id)) ? null : currentUp(dt.id,country);
+    const rows = pools.map(pool=>{
+      const active = current?.date===pool.date || current?.dates?.has(pool.date);
+      const icons = pool.icons.map(ic=>'<img width="30" height="30" alt="" loading="lazy" decoding="async" src="'+esc(upAsset(ic))+'" data-ic="'+esc(ic)+'" onerror="upImgError(this)">');
+      const names = pool.name.split(' / ');
+      const roster = pool.stacked ? '<span>'+icons.join('')+'</span>' :
+        '<b>'+names.map((name,i)=>'<span>'+(icons[i] || '')+esc(name)+'</span>').join('')+'</b>';
+      return '<button type="button" class="dp-pool" data-dp="pool" data-date="'+pool.date+'" aria-pressed="'+(dt.dateDraft.start===pool.date)+'">'+
+        '<time>'+pool.date+(active?'<small>当期</small>':'')+'</time>'+
+        roster+'</button>';
+    }).join('');
+    return '<div class="dp-mtitle">选择开池日作为开始日期</div><div class="dp-pool-list" role="group" aria-label="选择开池日">'+rows+'</div>';
+  }
+  function rangePopHtml(draft, bounds, ariaLabel, launch='', dt=null){
     if (!draft) return '';
+    const pools = dt ? selectablePools(dt,bounds) : [];
+    const picking = draft.poolsOpen && pools.length;
     const next = shiftMonth(draft.y, draft.m, 1);
     const minP = bounds.min.split('-').map(Number), maxP = bounds.max.split('-').map(Number);
     const minK = monthKey(minP[0], minP[1]), maxK = monthKey(maxP[0], maxP[1]);
@@ -1433,21 +1475,23 @@
     };
     const fields = '<div class="dp-head">'+field('start','开始日期')+'<span class="dp-to">—</span>'+field('end','结束日期')+'</div>';
     const shortcuts = draft.field ? '<div class="dp-shortcuts">'+
-      (launch ? '<button type="button" data-dp="launch" aria-pressed="'+(draft.start===launch)+'" title="开服日期 '+launch+'">开服日期 · '+launch.slice(5)+'</button>' : '')+
+      (launch ? '<button type="button" data-dp="launch" aria-pressed="'+(draft.start===launch)+'">开服日期</button>' : '')+
+      (pools.length ? '<button type="button" data-dp="pools" aria-expanded="'+!!picking+'">当期UP</button>' : '')+
       '<button type="button" data-dp="today" aria-label="结束日期选今天">今天</button></div>' : '';
     return '<div class="dp-backdrop" data-dp="cancel"></div>'+
-      '<div class="date-pop'+(hasNext?'':' single')+'" id="datePop" role="dialog" aria-label="'+ariaLabel+'">'+
+      '<div class="date-pop'+(hasNext?'':' single')+(picking?' dp-picking':'')+'" id="datePop" role="dialog" aria-label="'+ariaLabel+'">'+
       fields+
       '<div class="dp-nav"><button type="button" class="dp-arrow" data-dp="prev" aria-label="上个月"'+(curK > minK ? '' : ' disabled')+'>‹</button>'+
       shortcuts+'<button type="button" class="dp-arrow" data-dp="next" aria-label="下个月"'+(curK < maxK ? '' : ' disabled')+'>›</button></div>'+
+      (picking ? poolListHtml(dt,pools)+'<div class="dp-foot"><button type="button" class="btn" data-dp="calendar">返回日历</button></div>' :
       '<div class="dp-months'+(hasNext?'':' single')+'">'+monthsHtml+'</div>'+
       '<div class="dp-foot"><button type="button" class="btn" data-dp="cancel">取消</button>'+
-      '<button type="button" class="btn dp-apply" data-dp="apply"'+((draft.start && draft.end)?'':' disabled')+'>确定</button></div>'+
+      '<button type="button" class="btn dp-apply" data-dp="apply"'+((draft.start && draft.end)?'':' disabled')+'>确定</button></div>')+
       '</div>';
   }
   function datePopHtml(dt){
     const bounds = customBounds();
-    return rangePopHtml(dt.dateDraft, bounds, '选择日期范围', launchDate(dt,bounds));
+    return rangePopHtml(dt.dateDraft, bounds, '选择日期范围', launchDate(dt,bounds), dt);
   }
   function hourlyPopHtml(dt){
     return rangePopHtml(dt.dayDraft, hourlyBounds(), '选择小时范围');
@@ -1530,13 +1574,21 @@
       return;
     }
     const bounds = isHourly ? hourlyBounds() : customBounds();
-    if (!isHourly && ['start','end','launch','today','day'].includes(action)){
+    if (!isHourly && (action === 'pools' || action === 'calendar')){
+      draft.poolsOpen = action === 'pools' && !draft.poolsOpen;
+      renderDatePopHost();
+      document.querySelector(draft.poolsOpen ? '#datePop .dp-pool' : '#datePop [data-dp="pools"]')?.focus({preventScroll:true});
+      return;
+    }
+    if (!isHourly && ['start','end','launch','pool','today','day'].includes(action)){
+      if (action === 'pool' && !selectablePools(dt,bounds).some(pool=>pool.date===date)) return;
+      draft.poolsOpen = false;
       if (action === 'start' || action === 'end'){
         draft.field = action;
       } else if (action === 'today'){
         draft.end = bounds.max;
         draft.field = 'end';
-      } else if (action === 'launch' || draft.field === 'start'){
+      } else if (action === 'launch' || action === 'pool' || draft.field === 'start'){
         const start = action === 'launch' ? launchDate(dt,bounds) : date;
         if (!start || start < bounds.min || start > bounds.max) return;
         draft.start = start;
@@ -2717,7 +2769,10 @@
     if (dt.dayOpen) closeHourlyPop();
   }, true);
   document.addEventListener('keydown', e=>{
-    if (e.key === 'Escape' && state.detail && state.detail.dateOpen) closeDatePop();
+    if (e.key === 'Escape' && state.detail?.dateOpen){
+      if (state.detail.dateDraft?.poolsOpen) handleDatePopAction('calendar');
+      else closeDatePop();
+    }
     if (e.key === 'Escape' && state.detail && state.detail.dayOpen) closeHourlyPop();
   });
 
