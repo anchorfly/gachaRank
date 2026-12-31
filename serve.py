@@ -538,54 +538,9 @@ if not STATIC_DATA_BASE.endswith('/'):
     STATIC_DATA_BASE += '/'
 
 
-_ASSET_VERSIONS = {}
-_ASSET_VERSIONS_LOCK = threading.Lock()
-
-
-def image_asset_versions():
-    """up 文件与内嵌头像的内容哈希：既是图片地址的版本号，也决定页面缓存是否更新。"""
-    versions = {}
-    try:
-        entries = list(os.scandir(os.path.join(BASE, 'up')))
-    except OSError:
-        entries = []
-    seen = set()
-    with _ASSET_VERSIONS_LOCK:
-        for entry in entries:
-            name = entry.name
-            if not name.endswith('.png'):
-                continue
-            try:
-                st = entry.stat()
-            except OSError:
-                continue
-            seen.add(name)
-            old = _ASSET_VERSIONS.get(name)
-            if old and old[0] == st.st_mtime_ns and old[1] == st.st_size:
-                versions[name] = old[2]
-                continue
-            try:
-                with open(entry.path, 'rb') as f:
-                    digest = _digest(f.read())
-            except OSError:
-                continue
-            _ASSET_VERSIONS[name] = (st.st_mtime_ns, st.st_size, digest)
-            versions[name] = digest
-        for name in list(_ASSET_VERSIONS):
-            if name not in seen:
-                del _ASSET_VERSIONS[name]
-    for name, encoded in (pickups.CURRENT.get('images') or {}).items():
-        versions[name] = _digest(base64.b64decode(encoded))
-    return versions
-
-
-@lru_cache(maxsize=4)
-def _public_index_html(personal, assets):
-    return render_index(personal=personal, versions=dict(assets)).encode('utf-8')
-
-
+@lru_cache(maxsize=2)
 def public_index_html(*, personal=False):
-    return _public_index_html(personal, tuple(sorted(image_asset_versions().items())))
+    return render_index(personal=personal).encode('utf-8')
 
 
 @lru_cache(maxsize=1)
@@ -597,7 +552,7 @@ def pickup_packet():
 def publish_pickups():
     UPDATES.reload_pickups()
     pickup_packet.cache_clear()
-    _public_index_html.cache_clear()
+    public_index_html.cache_clear()
 
 
 # ---------------- 云端实时快照（由 GitHub Actions / 本地刷新进程上传） ----------------
@@ -2489,16 +2444,6 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(200, body, ctype, extra)
 
-    def _send_image(self, body, cache):
-        # 图片带弱验证器：每次回源确认的路径在内容未变时只返回 304，不再重传整张图。
-        tag = _validator(body) if len(body) <= 512 * 1024 else 'W/"%s"' % _digest(body)
-        extra = {'ETag': tag, 'Cache-Control': cache}
-        tags = self.headers.get('If-None-Match', '').split(',')
-        if any(t.strip() in ('*', tag, tag[2:]) for t in tags):
-            self._send(304, b'', 'image/png', extra)
-        else:
-            self._send(200, body, 'image/png', extra)
-
     def _send_window(self, data, window):
         try:
             part = _hourly_slice(data, window)
@@ -2713,24 +2658,19 @@ class Handler(BaseHTTPRequestHandler):
                 return
             encoded = pickups.CURRENT['images'].get(name)
             if encoded:
-                buf = base64.b64decode(encoded)
-            else:
-                fp = os.path.join(BASE, 'up', name)
-                if not os.path.isfile(fp):
-                    if OFFLINE:
-                        self._send(404, b'')
-                        return
-                    self._send(302, b'', 'text/plain; charset=utf-8', {'Location': STATIC_DATA_BASE + 'up/' + name})
+                self._send(200, base64.b64decode(encoded), 'image/png', {'Cache-Control':'public, max-age=86400'})
+                return
+            fp = os.path.join(BASE, 'up', name)
+            if not os.path.isfile(fp):
+                if OFFLINE:
+                    self._send(404, b'')
                     return
-                with open(fp, 'rb') as f:
-                    buf = f.read()
-            private = self.path.startswith('/admin/')
-            # 地址里的版本号与当前内容一致时缓存一天并带 ETag；否则每次回源确认，未变返回 304。
-            if q.get('v') == [_digest(buf)]:
-                cache = ('private' if private else 'public') + ', max-age=86400'
-            else:
-                cache = ('private' if private else 'public') + ', no-cache'
-            self._send_image(buf, cache)
+                self._send(302, b'', 'text/plain; charset=utf-8', {'Location': STATIC_DATA_BASE + 'up/' + name})
+                return
+            with open(fp, 'rb') as f:
+                buf = f.read()
+            cache = 'private, no-cache' if self.path.startswith('/admin/') else 'public, max-age=86400'
+            self._send(200, buf, 'image/png', {'Cache-Control': cache})
             return
         if path == '/favicon.ico':
             self._send(204, b'')
