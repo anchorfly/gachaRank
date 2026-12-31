@@ -2444,6 +2444,16 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(200, body, ctype, extra)
 
+    def _send_image(self, body, cache):
+        # 图片带弱验证器：每次回源确认的路径在内容未变时只返回 304，不再重传整张图。
+        tag = _validator(body) if len(body) <= 512 * 1024 else 'W/"%s"' % _digest(body)
+        extra = {'ETag': tag, 'Cache-Control': cache}
+        tags = self.headers.get('If-None-Match', '').split(',')
+        if any(t.strip() in ('*', tag, tag[2:]) for t in tags):
+            self._send(304, b'', 'image/png', extra)
+        else:
+            self._send(200, body, 'image/png', extra)
+
     def _send_window(self, data, window):
         try:
             part = _hourly_slice(data, window)
@@ -2656,9 +2666,10 @@ class Handler(BaseHTTPRequestHandler):
             if not re.match(r'^[0-9A-Za-z_\-]+\.png$', name):
                 self._send(404, json.dumps({'ok': False, 'error': 'not found'}))
                 return
+            cache = 'private, no-cache' if self.path.startswith('/admin/') else 'public, max-age=86400'
             encoded = pickups.CURRENT['images'].get(name)
             if encoded:
-                self._send(200, base64.b64decode(encoded), 'image/png', {'Cache-Control':'public, max-age=86400'})
+                self._send_image(base64.b64decode(encoded), cache)
                 return
             fp = os.path.join(BASE, 'up', name)
             if not os.path.isfile(fp):
@@ -2669,8 +2680,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             with open(fp, 'rb') as f:
                 buf = f.read()
-            cache = 'private, no-cache' if self.path.startswith('/admin/') else 'public, max-age=86400'
-            self._send(200, buf, 'image/png', {'Cache-Control': cache})
+            self._send_image(buf, cache)
             return
         if path == '/favicon.ico':
             self._send(204, b'')

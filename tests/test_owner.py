@@ -133,6 +133,48 @@ class TestOwner(unittest.TestCase):
             get(base+'/api/data',401)
             self.assertIn(b'login.js',get(base+'/'))
 
+    def test_images_revalidate_with_304_without_redownload(self):
+        auth = owner.Auth(base64.b64encode(os.urandom(84)))
+        data = str(int(time.time()) + 3600) + '.' + secrets.token_hex(16)
+        cookie = {'Cookie': owner.COOKIE + '=' + data + '.' + auth.sign(data)}
+        name = '1467190251.png'
+        raw = (Path(serve.BASE) / 'up' / name).read_bytes()
+        inline = b'\x89PNG\r\n\x1a\nimg'
+        with patch.multiple(serve, OWNER=auth, STATS=self.stats, OFFLINE=True), ExitStack() as stack:
+            stack.enter_context(patch.dict(serve.pickups.CURRENT['images'], {'auto_test.png': base64.b64encode(inline).decode()}))
+            srv = stack.enter_context(serve.ThreadingHTTPServer(('127.0.0.1',0),serve.Handler))
+            threading.Thread(target=srv.serve_forever,kwargs={'poll_interval':0.02},daemon=True).start()
+            stack.callback(srv.shutdown)
+            def get(path, headers):
+                conn = http.client.HTTPConnection('127.0.0.1',srv.server_port,timeout=6)
+                try:
+                    conn.request('GET', path, headers=headers)
+                    res = conn.getresponse()
+                    return res.status, res.headers, res.read()
+                finally:
+                    conn.close()
+            cases = [
+                ('/admin/test/up/' + name, cookie, 'private, no-cache', raw),
+                ('/up/' + name, {}, 'public, max-age=86400', raw),
+                ('/admin/test/up/auto_test.png', cookie, 'private, no-cache', inline),
+                ('/up/auto_test.png', {}, 'public, max-age=86400', inline),
+            ]
+            for path, headers, cache, body in cases:
+                status, res, got = get(path, headers)
+                self.assertEqual((status, got), (200, body), path)
+                self.assertEqual(res['Cache-Control'], cache, path)
+                tag = res['ETag']
+                # 内容未变时回源只拿 304，不重传图片正文。
+                status, res, got = get(path, dict(headers, **{'If-None-Match': tag}))
+                self.assertEqual((status, got, res['ETag']), (304, b'', tag), path)
+                # 内容变化（验证器不再匹配）时仍然返回新图片。
+                status, res, got = get(path, dict(headers, **{'If-None-Match': 'W/"old"'}))
+                self.assertEqual((status, got), (200, body), path)
+                if path.startswith('/admin/'):
+                    self.assertNotIn('Access-Control-Allow-Origin', res)
+                else:
+                    self.assertEqual(res['Access-Control-Allow-Origin'], '*')
+
     def test_login_and_logout(self):
         password = secrets.token_hex()
         salt = os.urandom(20)
