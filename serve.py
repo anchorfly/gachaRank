@@ -2666,7 +2666,7 @@ class Handler(BaseHTTPRequestHandler):
             if not re.match(r'^[0-9A-Za-z_\-]+\.png$', name):
                 self._send(404, json.dumps({'ok': False, 'error': 'not found'}))
                 return
-            cache = 'private, no-cache' if self.path.startswith('/admin/') else 'public, max-age=86400'
+            cache = 'private, no-cache' if self.path.startswith('/admin/') else 'public, no-cache'
             encoded = pickups.CURRENT['images'].get(name)
             if encoded:
                 self._send_image(base64.b64decode(encoded), cache)

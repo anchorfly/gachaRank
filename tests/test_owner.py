@@ -155,9 +155,9 @@ class TestOwner(unittest.TestCase):
                     conn.close()
             cases = [
                 ('/admin/test/up/' + name, cookie, 'private, no-cache', raw),
-                ('/up/' + name, {}, 'public, max-age=86400', raw),
+                ('/up/' + name, {}, 'public, no-cache', raw),
                 ('/admin/test/up/auto_test.png', cookie, 'private, no-cache', inline),
-                ('/up/auto_test.png', {}, 'public, max-age=86400', inline),
+                ('/up/auto_test.png', {}, 'public, no-cache', inline),
             ]
             for path, headers, cache, body in cases:
                 status, res, got = get(path, headers)
@@ -174,6 +174,39 @@ class TestOwner(unittest.TestCase):
                     self.assertNotIn('Access-Control-Allow-Origin', res)
                 else:
                     self.assertEqual(res['Access-Control-Allow-Origin'], '*')
+
+    def test_replaced_image_returns_new_bytes_immediately(self):
+        auth = owner.Auth(base64.b64encode(os.urandom(84)))
+        data = str(int(time.time()) + 3600) + '.' + secrets.token_hex(16)
+        cookie = {'Cookie': owner.COOKIE + '=' + data + '.' + auth.sign(data)}
+        with tempfile.TemporaryDirectory() as tmp, patch.multiple(serve, OWNER=auth, STATS=self.stats, OFFLINE=True, BASE=tmp), ExitStack() as stack:
+            up = Path(tmp) / 'up'
+            up.mkdir()
+            fp = up / 'replace_me.png'
+            srv = stack.enter_context(serve.ThreadingHTTPServer(('127.0.0.1',0),serve.Handler))
+            threading.Thread(target=srv.serve_forever,kwargs={'poll_interval':0.02},daemon=True).start()
+            stack.callback(srv.shutdown)
+            def get(path, headers):
+                conn = http.client.HTTPConnection('127.0.0.1',srv.server_port,timeout=6)
+                try:
+                    conn.request('GET', path, headers=headers)
+                    res = conn.getresponse()
+                    return res.status, res.headers, res.read()
+                finally:
+                    conn.close()
+            for prefix, headers in [('/admin/test', cookie), ('', {})]:
+                fp.write_bytes(b'old-image')
+                status, res, body = get(prefix + '/up/replace_me.png', headers)
+                old_tag = res['ETag']
+                self.assertEqual((status, body), (200, b'old-image'))
+                fp.write_bytes(b'new-image-bytes')
+                # 同名文件被替换后，旧 ETag 不再命中 304，直接拿到最新内容和新验证器。
+                status, res, body = get(prefix + '/up/replace_me.png', dict(headers, **{'If-None-Match': old_tag}))
+                self.assertEqual((status, body), (200, b'new-image-bytes'))
+                new_tag = res['ETag']
+                self.assertNotEqual(new_tag, old_tag)
+                status, res, body = get(prefix + '/up/replace_me.png', dict(headers, **{'If-None-Match': new_tag}))
+                self.assertEqual((status, body), (304, b''))
 
     def test_login_and_logout(self):
         password = secrets.token_hex()
