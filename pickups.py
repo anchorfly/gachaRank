@@ -58,6 +58,13 @@ def validate(day, name, end):
         raise ValueError('invalid name')
 
 
+def referenced_images(feeds, images):
+    """仅保留仍在时间线上的图，含其他区服或历史池共用的旧头像。"""
+    used = {icon for feed in feeds.values() for group in feed['days'].values()
+            for _, icon, _ in group}
+    return {name: data for name, data in images.items() if name in used}
+
+
 def refresh(state, now, read, *, force=False):
     result = copy.deepcopy(state)
     stamp = int(now.timestamp())
@@ -86,17 +93,24 @@ def refresh(state, now, read, *, force=False):
                 if hit:
                     if end is not None:
                         hit[2] = end
+                    # 上游可能在相同日期、角色名和网址下更正头像。只复查在用的自动图。
+                    active = day == max(old['days']) if hit[2] is None else hit[2] > stamp
+                    if active and hit[1] in state['images']:
+                        try:
+                            hit[1] = portrait(url, images)
+                        except Exception as exc:
+                            print('[UP]', key, 'keeping previous portrait:', type(exc).__name__, flush=True)
                 else:
                     if len(group)>=10 or len(images)>=64:
                         raise ValueError('unexpected number of portraits')
                     group.append([name,portrait(url,images),end])
             if latest < max(old['days']):
                 raise ValueError('empty or outdated schedule')
-            merged = {**result['images'],**images}
+            feeds = {**result['feeds'], key: {'checked':stamp,'days':days}}
+            merged = referenced_images(feeds, {**result['images'], **images})
             if sum(map(len,merged.values())) > LIMIT-1_000_000:
                 raise ValueError('backup size limit')
-            result['images'] = merged
-            result['feeds'][key] = {'checked':stamp,'days':days}
+            result = {'feeds': feeds, 'images': merged}
             print('[UP]',key,'latest',max(days),flush=True)
         except Exception as exc:
             print('[UP]',key,'keeping previous schedule:',type(exc).__name__,str(exc)[:120],flush=True)
@@ -150,6 +164,7 @@ def restore(state, url):
                 result['feeds'][key]['checked'] = feed['checked']
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError) as exc:
             print('[UP]',key,'backup skipped',type(exc).__name__,flush=True)
+    result['images'] = referenced_images(result['feeds'], result['images'])
     return result
 
 

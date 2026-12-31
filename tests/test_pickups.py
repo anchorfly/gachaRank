@@ -192,6 +192,35 @@ class PickupTests(unittest.TestCase):
         with patch.object(source,'download',return_value=b'{}'):
             self.assertEqual(pickups.restore(saved,'offline'),saved)
 
+    def test_active_portrait_replaced_at_same_url(self):
+        state = {'feeds':{JONG:pickups.SEED[JONG]},'images':{}}
+        stamp = int(NOW.timestamp())
+        rows = [('2027-01-30','甲',ICON,stamp+86400)]
+        def poll(old, hour, blob):
+            with patch.object(source, 'download', return_value=blob) as download:
+                new = pickups.refresh(old, NOW.replace(hour=hour), lambda _:rows)
+                download.assert_called_once_with(ICON, 2_000_000)
+                return new
+        first = poll(state, 4, (rank_io.BASE/'up/hj_su.png').read_bytes())
+        replacement = (rank_io.BASE/'up/hj_laplus.png').read_bytes()
+        second = poll(first, 7, replacement)
+        self.assertTrue(first['images'].keys().isdisjoint(second['images']))
+        self.assertEqual(len(second['images']), 1)
+        self.assertNotEqual(rank_io.pickup_view(first)['version'], rank_io.pickup_view(second)['version'])
+        for hour, blob in [(10, replacement), (13, b'broken')]:
+            checked = poll(second, hour, blob)
+            self.assertEqual(checked['images'], second['images'])
+            self.assertEqual(rank_io.pickup_view(checked), rank_io.pickup_view(second))
+            self.assertGreater(checked['feeds'][JONG]['checked'], second['feeds'][JONG]['checked'])
+            second = checked
+        rows.append(('2027-01-29','乙',ICON,stamp-1))
+        with patch.object(source, 'download', return_value=(rank_io.BASE/'up/hj_su.png').read_bytes()):
+            shared = pickups.refresh(state, NOW, lambda _:rows)
+        updated = poll(shared, 7, replacement)
+        self.assertEqual(updated['images'], {**first['images'], **second['images']})
+        self.assertEqual(updated['feeds'][JONG]['days']['2027-01-29'],
+                         shared['feeds'][JONG]['days']['2027-01-29'])
+
     def test_image_failure_and_poll_interval(self):
         invalid = [('2027-01-07','A','https://invalid.example/x',int(NOW.timestamp()))]
         self.assertEqual(pickups.refresh(pickups.CURRENT,NOW,lambda _:invalid),pickups.CURRENT)
