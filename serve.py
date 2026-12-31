@@ -35,7 +35,7 @@ import owner_stats
 import crawl_health as health
 from rank_list import data_rank_sig, trend_ranks, region_signatures
 from rank_io import (expected_trends, ARCHIVE_NAME, MAX_UPLOAD, RETIRED_IDS, STATIC_DIR, TREND_NAME, atomic_write_bytes, atomic_write_json, has_ranks,
-                     is_timestamp, json_bytes, load_cookie, render_index)
+                     is_timestamp, json_bytes, load_cookie, pickup_view, render_index)
 
 TZ8 = timezone(timedelta(hours=8))
 LOG = logging.getLogger(__name__)
@@ -543,8 +543,15 @@ def public_index_html(*, personal=False):
     return render_index(personal=personal).encode('utf-8')
 
 
+@lru_cache(maxsize=1)
+def pickup_packet():
+    view = pickup_view()
+    return view['version'], json_bytes(view)
+
+
 def publish_pickups():
     UPDATES.reload_pickups()
+    pickup_packet.cache_clear()
     public_index_html.cache_clear()
 
 
@@ -1050,7 +1057,8 @@ def merge_hourly_payloads(gid, country, recent, archives, start_d, end_d):
                 if (isinstance(point, list) and len(point) == 2 and type(point[0]) is int
                         and 0 < point[0] < 253402214400000
                         and (point[1] is None or (type(point[1]) is int and point[1] > 0))):
-                    target[point[0]] = point[1]
+                    if point[1] is not None or point[0] not in target:
+                        target[point[0]] = point[1]
     lo = int(datetime(start_d.year, start_d.month, start_d.day, tzinfo=TZ8).timestamp() * 1000)
     hi = int((datetime(end_d.year, end_d.month, end_d.day, tzinfo=TZ8) + timedelta(days=1)).timestamp() * 1000) - 1
     all_ts = sorted({ts for m in maps.values() for ts in m if lo <= ts <= hi})
@@ -1537,12 +1545,22 @@ def _remember_probe(observation, now):
                 seen[c] = (ts, sig)
 
 
-def _observed_regions(data, observations, hour):
+def _verified_stamps(data, observations):
     # 仅完整、数值一致且不早于本区快照的观测可用于当小时。失败、待确认和过期值都跳过。
     signatures = region_signatures(data)
-    return {c:datetime.fromtimestamp(ts, TZ8) for c,(ts,sig) in observations.items()
-            if int(ts//3600) == hour and sig == signatures.get(c)
+    return {c:ts for c,(ts,sig) in observations.items()
+            if sig == signatures.get(c)
             and ts >= data.get('region_ts', {}).get(c, data['fetched_ts'])}
+
+
+def _observed_regions(data, observations, hour):
+    return {c:datetime.fromtimestamp(ts, TZ8) for c,ts in _verified_stamps(data, observations).items()
+            if int(ts//3600) == hour}
+
+
+@lru_cache(maxsize=4)
+def _verified_header(body, observations):
+    return json.dumps(_verified_stamps(json.loads(body), dict(observations)), separators=(',', ':'))
 
 
 def _reuse_hour(obj, ranks, dt):
@@ -2392,20 +2410,29 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _send_ranks(self, body, query):
+        extra = {}
         if query.get('compact') == ['1']:
             with LIVE_LOCK:
-                generation = LIVE_META.get('ts', 0) if _LIVE_API_CACHE.get('body') is body else 0
+                live = _LIVE_API_CACHE.get('body') is body
+                generation = LIVE_META.get('ts', 0) if live else 0
+                observations = tuple(_LIVE_API_CACHE.get('observations', {}).items()) if live else ()
+            # 204 也携带独立变化的卡池版本和分区核对时间，不改排名时间或曲线缓存键。
+            extra['X-Pickup-Version'] = pickup_packet()[0]
+            if observations:
+                extra['X-Rank-Checked'] = _verified_header(body, observations)
+            if not self.path.startswith('/admin/'):
+                extra['Access-Control-Expose-Headers'] = 'X-Pickup-Version, X-Rank-Checked'
             packets = _rank_packets(body, generation)
             if packets:
                 version, base, full, changes = packets
                 if query.get('base') == [base]:
                     if query.get('v') == [version]:
-                        self._send(204, b'')
+                        self._send(204, b'', extra=extra)
                         return
                     body = changes
                 else:
                     body = full
-        self._send(200, body)
+        self._send(200, body, extra=extra)
 
     def _send_cacheable(self, body, ctype='application/json; charset=utf-8'):
         # 要求每次复核，浏览器可复用未改变的页面和曲线。压缩与原文共享弱验证器。
@@ -2491,7 +2518,7 @@ class Handler(BaseHTTPRequestHandler):
                 'X-Robots-Tag': 'noindex, nofollow',
                 'Content-Security-Policy': "frame-ancestors 'none'; base-uri 'none'; object-src 'none'; connect-src 'self'",
             })
-        elif path in ('/api/data', '/api/trend', '/api/hourly', '/api/history') or path.startswith('/up/'):
+        elif path in ('/api/data', '/api/trend', '/api/hourly', '/api/history', '/api/pickups') or path.startswith('/up/'):
             self._public_get(path, q)
         else:
             self._send(404, json_bytes({'ok': False, 'error': 'not found'}))
@@ -2568,6 +2595,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == '/api/ping':
             self._send(200, json_bytes({'ok': True, 'app': 'qimai-live', 'offline': OFFLINE, 'time': time.time()}))
+            return
+        if path == '/api/pickups':
+            self._send_cacheable(pickup_packet()[1])
             return
         if path == '/live/pickups.json':
             self._send_cacheable(json_bytes(pickups.CURRENT))
@@ -2754,6 +2784,9 @@ def local_server():
 def main():
     # Render / 云平台：按平台注入的 PORT 监听公网地址
     env_port = os.environ.get('PORT')
+    if OFFLINE or not env_port:
+        pickups.CURRENT = pickups.restore(pickups.CURRENT, STATIC_DIR / 'pickups.json')
+        publish_pickups()
     if env_port and not OFFLINE:
         port = int(env_port)
         httpd = ThreadingHTTPServer(('0.0.0.0', port), Handler)

@@ -107,7 +107,7 @@ class TestOwner(unittest.TestCase):
                 return body
             base = '/admin/test'
             self.assertIn(b'login.js', get(base+'/',headers={}))
-            for path in ['/api/data','/api/hourly','/api/history','/up/a.png']:
+            for path in ['/api/data','/api/hourly','/api/history','/api/pickups','/up/a.png']:
                 get(base+path,401,headers={})
             self.assertIn(b"PERSONAL_BASE = '/admin/test'", get(base))
             self.assertEqual(get(base), get(base+'/'))
@@ -116,6 +116,7 @@ class TestOwner(unittest.TestCase):
             get(base+'/api/trend?id=123')
             get(base+'/api/hourly?id=123')
             get(base+'/api/history')
+            self.assertIn('windows',json.loads(get(base+'/api/pickups')))
             get(base+'/api/trend?id=bad',400)
             get(base+'/up/missing.png',404)
             get(base+'/live/status',404)

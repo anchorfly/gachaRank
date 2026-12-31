@@ -1,4 +1,5 @@
 """榜单服务和静态构建共用的文件读写与校验。"""
+import hashlib
 import json
 import re
 import os
@@ -86,13 +87,20 @@ def has_ranks(data):
     return found
 
 
-def render_index(static=False, hourly_files=(), *, personal=False, pickup_state=None):
-    """运行时页面和静态页面使用同一个模板和 UP 时间线。"""
+def pickup_view(pickup_state=None):
+    """页面与增量同步共享同一版本。单纯的来源巡检不改变版本。"""
     import pickups
-    html = (BASE / 'index.html').read_text(encoding='utf-8')
     timeline = json.loads((BASE / 'up_timeline.json').read_text(encoding='utf-8'))
     timeline, windows = pickups.timeline(timeline,pickup_state or pickups.CURRENT)
-    encoded = json_bytes(timeline).decode('utf-8').replace('<', r'\u003c')
+    version = hashlib.sha256(json_bytes([timeline, windows])).hexdigest()[:20]
+    return dict(ok=True, version=version, timelines=timeline, windows=windows)
+
+
+def render_index(static=False, hourly_files=(), *, personal=False, pickup_state=None):
+    """运行时页面和静态页面使用同一个模板和 UP 时间线。"""
+    html = (BASE / 'index.html').read_text(encoding='utf-8')
+    view = pickup_view(pickup_state)
+    encoded = json_bytes(view['timelines']).decode('utf-8').replace('<', r'\u003c')
     placeholders = {
         'const STATIC_SITE = false;': 'const STATIC_SITE = %s;' % ('true' if static else 'false'),
         'const RETIRED_IDS = new Set();': 'const RETIRED_IDS = new Set(%s);' % json.dumps(sorted(RETIRED_IDS)),
@@ -100,7 +108,8 @@ def render_index(static=False, hourly_files=(), *, personal=False, pickup_state=
             name for name in hourly_files if TREND_NAME.fullmatch(name) and name.endswith('_hourly.json')
             and name.split('_', 1)[0] not in RETIRED_IDS)),
         'const UP_TIMELINES = {};': 'const UP_TIMELINES = %s;' % encoded,
-        'const UP_WINDOWS = {};': 'const UP_WINDOWS = %s;' % json.dumps(windows,separators=(',',':')),
+        'const UP_WINDOWS = {};': 'const UP_WINDOWS = %s;' % json.dumps(view['windows'],separators=(',',':')),
+        "let pickupVersion = '';": "let pickupVersion = '%s';" % view['version'],
     }
     if personal:
         placeholders['<head>'] = '<head>\n<link rel="icon" href="data:,">'

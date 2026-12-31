@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from pathlib import Path
 import json
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +15,46 @@ ICON = 'https://pamyun.com/avatar.jpg'
 
 
 class PickupTests(unittest.TestCase):
+    def test_frontend_rebuild_preserves_local_pickups(self):
+        import static_build
+        stamp = int(NOW.timestamp())
+        days = {'2027-01-22':[['已归档角色','hj_su.png',stamp+86400]]}
+        with tempfile.TemporaryDirectory() as folder, patch.object(pickups.time,'time',return_value=stamp), \
+                patch.dict(static_build.os.environ,GITHUB_ACTIONS='false'), patch.object(source,'download') as get:
+            path = Path(folder)/'pickups.json'
+            path.write_bytes(rank_io.json_bytes({'feeds':{JONG:dict(checked=stamp,days=days)},'images':{}}))
+            static_build.write_frontend(folder)
+            self.assertIn('已归档角色',(Path(folder)/'index.html').read_text('utf-8'))
+            self.assertIn('2027-01-22',json.loads(path.read_bytes())['feeds'][JONG]['days'])
+            get.assert_not_called()
+
+    def test_startup_retries_unavailable_backup_after_successful_poll(self):
+        initial = {'feeds':{JONG:pickups.SEED[JONG]},'images':{}}
+        current = {'feeds':{JONG:dict(pickups.SEED[JONG],checked=1)},'images':{}}
+        with patch.object(pickups,'CURRENT',initial), \
+                patch.object(pickups,'restore',side_effect=[initial,dict(current)]) as restore, \
+                patch.object(pickups,'poll',return_value=current), \
+                patch.object(pickups.time,'sleep',side_effect=[None,None,StopIteration]):
+            with self.assertRaises(StopIteration):
+                pickups.worker(lambda:None,'offline/')
+            self.assertEqual(restore.call_count,2)
+
+    def test_bad_portrait_isolated_and_older_mirror_fills_gaps(self):
+        stamp = int(NOW.timestamp())
+        bad = source.DREAMS
+        state = {'feeds':{bad:pickups.SEED[bad],JONG:dict(pickups.SEED[JONG],checked=stamp)},'images':{}}
+        valid = [['甲','hj_su.png',stamp+86400]]
+        backup = {'feeds':{
+            bad:dict(checked=stamp,days={'2027-01-22':valid,'2027-01-23':[['乙','bad.png',stamp]]}),
+            JONG:dict(checked=stamp-1,days={'2027-01-22':valid})},'images':{}}
+        with patch.object(source,'download',return_value=json.dumps(backup).encode()), \
+                patch.object(pickups.time,'time',return_value=stamp):
+            result = pickups.restore(state,'offline')
+        self.assertEqual(result['feeds'][bad], state['feeds'][bad])
+        self.assertEqual(result['feeds'][JONG]['days']['2027-01-22'],valid)
+        self.assertEqual(result['feeds'][JONG]['checked'],stamp)
+        self.assertNotIn('2027-01-22',state['feeds'][JONG]['days'])
+
     def test_hoyo_checks_character_history_date_and_debut(self):
         for game,_ in source.HOYO.values():
             heading,grade = ('S级代理人','S级代理人') if game=='zzz' else ('五星角色','5星角色')

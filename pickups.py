@@ -106,14 +106,29 @@ def refresh(state, now, read, *, force=False):
 def restore(state, url):
     """Merge by service and day. A stale mirror must never erase more recent entries."""
     try:
-        payload = json.loads(src.download(url,LIMIT))
-        result = copy.deepcopy(state)
-        for key, previous in state['feeds'].items():
-            feed = payload['feeds'].get(key)
-            if not feed or not previous['checked'] < feed['checked'] <= time.time()+300:
+        if isinstance(url, Path):
+            if not url.is_file() or url.stat().st_size > LIMIT:
+                return state
+            payload = json.loads(url.read_bytes())
+        else:
+            payload = json.loads(src.download(url,LIMIT))
+        feeds = payload['feeds']
+        if not isinstance(feeds,dict):
+            raise ValueError('invalid feeds')
+    except Exception as exc:
+        print('[UP] backup unavailable',type(exc).__name__,flush=True)
+        return state
+    result = copy.deepcopy(state)
+    for key, previous in state['feeds'].items():
+        try:
+            feed = feeds.get(key)
+            if not feed or not 0 < feed['checked'] <= time.time()+300:
                 continue
+            # 备份的巡检时间可能更早，但仍有主站重启后丢失的历史池。
+            newer = feed['checked'] > previous['checked']
+            days, images = {}, {}
             for day, group in feed['days'].items():
-                if day <= max(SEED[key]['days']):
+                if day <= max(SEED[key]['days']) or (not newer and day in previous['days']):
                     continue
                 if not 1 <= len(group) <= 10:
                     raise ValueError('empty or oversized day')
@@ -124,15 +139,18 @@ def restore(state, url):
                         raw = base64.b64decode(encoded,validate=True)
                         if icon_name(raw)!=icon or not raw.startswith(b'\x89PNG\r\n\x1a\n'):
                             raise ValueError('damaged backup image')
-                        result['images'][icon] = encoded
+                        images[icon] = encoded
                     elif not re.fullmatch(r'[a-zA-Z0-9_-]+\.png',icon) or not (ROOT/'up'/icon).is_file():
                         raise ValueError('unknown image')
-                result['feeds'][key]['days'][day] = group
-            result['feeds'][key]['checked'] = feed['checked']
-        return result
-    except Exception as exc:
-        print('[UP] backup unavailable',type(exc).__name__,flush=True)
-        return state
+                days[day] = group
+            # 同一分服验证完成后再提交，单张损坏的头像不能阻断其他游戏恢复。
+            result['images'].update(images)
+            result['feeds'][key]['days'].update(days)
+            if newer:
+                result['feeds'][key]['checked'] = feed['checked']
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError) as exc:
+            print('[UP]',key,'backup skipped',type(exc).__name__,flush=True)
+    return result
 
 
 def timeline(base, state):
@@ -170,6 +188,7 @@ def poll(state):
 
 def worker(publish, pages):
     global CURRENT
+    restored = False
     def install(new):
         global CURRENT
         if new != CURRENT:
@@ -177,8 +196,11 @@ def worker(publish, pages):
             publish()
     while True:
         try:
-            if any(not item['checked'] for item in CURRENT['feeds'].values()):
-                install(restore(CURRENT,pages+'pickups.json'))
+            # 首次启动时备份站可能暂不可用。即使当期抓取成功，也要重试恢复历史。
+            if not restored or any(not item['checked'] for item in CURRENT['feeds'].values()):
+                backup = restore(CURRENT,pages+'pickups.json')
+                restored = backup is not CURRENT
+                install(backup)
             install(poll(CURRENT))
         except Exception as exc:
             print('[UP] refresh failed',type(exc).__name__,flush=True)

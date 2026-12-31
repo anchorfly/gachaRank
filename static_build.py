@@ -67,7 +67,7 @@ def write_frontend(out_dir, stage=None):
     if stage:
         hourly.update(p.name for p in (stage / 'trends').glob('*_hourly.json'))
     cloud = os.getenv('GITHUB_ACTIONS') == 'true' and os.getenv('GITHUB_WORKFLOW') == 'Deploy static rank page'
-    state = pickups.archive() if cloud else pickups.CURRENT
+    state = pickups.archive() if cloud else pickups.restore(pickups.CURRENT, out_dir/'pickups.json')
     html = render_index(static=True, hourly_files=hourly, pickup_state=state)
     up_src = Path(BASE) / 'up'
     if up_src.is_dir():

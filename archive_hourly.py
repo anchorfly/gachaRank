@@ -150,7 +150,9 @@ def merge_hourly_payload(payload, pair, today, out_dir):
         for ts, vals in new_ts.items():
             row = merged.setdefault(ts, {})
             for sid, val in vals.items():
-                row[sid] = val
+                # 一条曲线补到新值时，同一时间的另一条曲线可能暂缺。
+                if val is not None or sid not in row:
+                    row[sid] = val
         # 过滤掉两条曲线都为空的时刻。
         merged = {ts: vals for ts, vals in merged.items() if any(v is not None for v in vals.values())}
         if _series_signature(merged, all_names) == old_signature and existing is not None:

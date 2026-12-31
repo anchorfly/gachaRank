@@ -140,6 +140,20 @@ class DailyTests(Isolated):
 
 
 class DataTests(Isolated):
+    def test_regional_store_ids_used_for_daily_hourly_and_probes(self):
+        stores = {
+            '1143402987': {'jp':'1172809651', 'kr':'1286705196', 'tw':'1233055283', 'us':'1336342304'},
+            '1522617722': {'tw':'1579631419', 'us':'1601586278'},
+            '1611712418': {'tw':'6448025123', 'us':'1672933190'},
+        }
+        for gid, regions in stores.items():
+            for country, appid in regions.items():
+                with self.subTest(game=gid, country=country):
+                    self.assertEqual(serve.trend_request_params(gid,'year',country)['appid'], appid)
+                    self.assertEqual(serve.hourly_window_request_params(gid,country,6)['appid'], appid)
+                    pairs = rank_list.pairs_from_maps({country:{'game':{appid:7}}})
+                    self.assertEqual(pairs[country,appid], (None,7))
+
     def test_rank_normalization(self):
         raw = [None, True, -2, 0, 1.5, float('inf'), float('nan'), '#12', '²', '5', '8'*5000]
         self.assertEqual([serve._rank_val(v) for v in raw], [None]*7 + [12, None, 5, None])
@@ -1050,6 +1064,12 @@ class ArchiveTests(Isolated):
         self.assertEqual(changed2, [GAME + '_cn_2026-02.json'])
         feb2 = json.loads((out / (GAME + '_cn_2026-02.json')).read_text('utf-8'))
         self.assertEqual(feb2['series'][0]['points'], [[ts2, None], [ts4, 9], [ts3, 7]])
+        # 乱序到达的游戏榜补点不能用空值覆盖已归档的总榜。
+        payload['series'][1]['points'] = [[ts3, None]]
+        payload['series'][2]['points'] = [[ts3, 17]]
+        archive_hourly.merge_hourly_payload(payload, (GAME, 'cn'), date(2026, 3, 1), out)
+        updated = json.loads((out / (GAME + '_cn_2026-02.json')).read_bytes())
+        self.assertEqual([s['points'][-1] for s in updated['series']], [[ts3, 7], [ts3, 17]])
 
     def test_archive_refuses_corrupt_month_file(self):
         out = self.temp / 'arc'
@@ -1096,7 +1116,7 @@ class ArchiveTests(Isolated):
                   'update_dates': ['2026-02-28', '2026-03-01'],
                   'fetched_at': '2026-03-01 12:00:00', 'series': [
                       {'id': '7002', 'name': '游戏-冒险(畅销)', 'points': [[ts_feb, 1], [ts_mar, 1]]},
-                      {'id': '36', 'name': '总榜', 'points': [[ts_feb, 7], [ts_mar, 6]]},
+                      {'id': '36', 'name': '总榜', 'points': [[ts_jan, None], [ts_feb, 7], [ts_mar, 6]]},
                       {'id': '6014', 'name': '游戏(总榜)', 'points': [[ts_feb, 19], [ts_mar, 18]]},
                   ]}
         self.stack.enter_context(patch.multiple(
@@ -1165,6 +1185,17 @@ class HttpTests(Isolated):
             self.assertEqual((status, body), (204, b''))
             self.assertEqual(headers['Access-Control-Allow-Origin'], '*')
             self.assertNotIn('Content-Length', headers)
+            view = json.loads(self.call('/api/pickups')[2])
+            self.assertEqual(headers['X-Pickup-Version'], view['version'])
+            self.assertIn('X-Pickup-Version', headers['Access-Control-Expose-Headers'])
+            self.assertNotIn('images', view)
+            self.assertIn(view['version'].encode(), self.call('/')[2])
+            serve._remember_probe(dict(ts=110, regions=rank_list.region_signatures(snapshot(100))), 115)
+            status, headers, body = self.call(check)
+            self.assertEqual((status, body), (204, b''))
+            self.assertEqual(json.loads(headers['X-Rank-Checked']), {'cn':110})
+            serve._remember_probe(dict(ts=120, regions=rank_list.region_signatures(snapshot(100, 2))), 125)
+            self.assertEqual(json.loads(self.call(check)[1]['X-Rank-Checked']), {})
             self.assertIn('catalog', json.loads(self.call(path + '&v=' + first['rankVersion'])[2]))
             # 小时巡检仅修复曲线时，客户端仍应得到新的版本。
             serve.LIVE_META['ts'] += 1

@@ -830,6 +830,67 @@ async function verifyPolling(browser){
   console.log('Polling / delta / cache recovery OK',pages ? 'Pages' : 'Render');
 }
 
+async function verifyCalendarRefresh(browser){
+  const page = await browser.newPage({viewport:{width:390,height:850}});
+  page.setDefaultTimeout(5000);
+  const html = await (await page.request.get(url)).text();
+  const pages = html.includes('const STATIC_SITE = true;');
+  const stamp = Date.parse('2026-12-31T15:57:10Z')/1000;
+  const id = '1611712418', day = '2026-12-31', icon = 'auto_123456789012345678901234.png';
+  const game = {id,appid:id,name:'重返未来',cols:['总榜','游戏']};
+  let checks=0, downloads=0;
+  const windows=[], errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.clock.install({time:new Date(stamp*1000)});
+  await page.route('**/*',route=>{
+    const req=route.request(),u=new URL(req.url());
+    if(req.isNavigationRequest())return route.fulfill({contentType:'text/html',body:html});
+    if(u.pathname.endsWith('/data.json'))return route.fulfill({status:503});
+    if(u.pathname==='/api/data'){
+      checks++;
+      if(checks>1)return route.fulfill({status:204,headers:{
+        'X-Pickup-Version':'changed','X-Rank-Checked':JSON.stringify({cn:stamp+60}),
+        'Access-Control-Expose-Headers':'X-Pickup-Version, X-Rank-Checked'}});
+      return route.fulfill({json:{ok:true,fetched_ts:stamp-7200,rankVersion:'v',rankBase:'b',
+        catalog:{cn:[game]},ranks:{cn:[[id,[3,1],'']]}}});
+    }
+    if(u.pathname==='/api/pickups'){
+      downloads++;
+      return route.fulfill({json:{ok:true,version:'changed',timelines:{[id]:{cn:[[day,'新角色',icon]]}},
+        windows:{[id+'/cn']:{[day]:[stamp+100]}}}});
+    }
+    if(req.resourceType()==='image')return route.fulfill({contentType:'image/svg+xml',
+      body:'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"></svg>'});
+    const hourly=u.pathname.includes('hourly');
+    if(hourly)windows.push(u.searchParams.get('window'));
+    return route.fulfill({json:{ok:true,range:hourly?'hourly':'week',game_id:id,country:'cn',
+      series:[{id:'36',name:'总榜',points:[[(stamp-3600)*1000,4],[stamp*1000,3]]}]}});
+  });
+  try {
+    await page.goto(pages?'https://anchorfly.github.io/gachaRank/':url);
+    await page.waitForSelector('.row a.gname');
+    await page.clock.fastForward(61000);
+    await page.waitForSelector('.cup-nm');
+    assert.equal(await page.innerText('.cup-nm'),'新角色');
+    assert.match(await page.innerText('#syncStatus'),/上次核对 2026-12-31 23:58:10/);
+    if(pages)assert.equal(await page.getAttribute('.cup-ic','src'),'https://gacharank.onrender.com/up/'+icon);
+    await page.click('.row a.gname');
+    await page.waitForSelector('.stat.up strong');
+    await page.waitForSelector('#chart svg path');
+    await page.clock.fastForward(61000);
+    await page.waitForSelector('.stat.up',{state:'detached'});
+    await page.click('[data-range="hourly"]');
+    await page.waitForSelector('#chart svg path');
+    await page.clock.fastForward(61000);
+    await page.waitForFunction(()=>history.state.detail.hourly.end==='2027-01-01');
+    await page.waitForSelector('#chart svg path');
+    assert.deepEqual(windows,['2026-12-29~2026-12-31','2026-12-30~2027-01-01']);
+    assert.equal(downloads,1);
+    assert.deepEqual(errors,[]);
+    console.log('Live pickups / verified time / expiry / midnight OK',pages?'Pages':'Render');
+  } finally {await page.close()}
+}
+
 // 用本地生成的页面模拟 Pages 域名，拦截全部请求，不访问线上服务。
 async function verifyPages(browser) {
   const page = await browser.newPage();
@@ -872,6 +933,7 @@ async function verifyPages(browser) {
   ];
   const browser = await chromium.launch({executablePath:paths.find(p=>p && existsSync(p))});
   try {
+    await verifyCalendarRefresh(browser);
     for (const width of [1280,390]) await verifySharedPickups(browser,width);
     for (const width of [1280,390,320]) await verifyDetailScroll(browser,width);
     for (const width of [1280,390,320]) await verifyApps(browser,width);

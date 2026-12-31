@@ -701,6 +701,39 @@
   const HOLOJONG = '6762111285';
   const UP_ICONS_ONLY = new Set(['6756641135',HOLOJONG]);
   const UP_WINDOWS = {};
+  let pickupVersion = '';
+  let pickupPending = false, pickupDirty = false;
+  // 卡池独立于排名发布。只在版本变化时拉取时间线，不下载整份头像备份。
+  async function syncPickups(version){
+    if (!version || version === pickupVersion || pickupPending) return;
+    pickupPending = true;
+    try {
+      const view = await fetchJson(API_BASE + '/api/pickups', 8000);
+      if (view.version !== version || !view.timelines || !view.windows) return;
+      const changes = [];
+      for (const [key, windows] of Object.entries(view.windows)){
+        const [id, region] = key.split('/');
+        const shared = region === 'all';
+        const rows = shared ? view.timelines[id] : view.timelines[id]?.[region];
+        const old = shared ? UP_TIMELINES[id] : UP_TIMELINES[id]?.[region];
+        if (!Array.isArray(rows) || !rows.length || !rows.every(r=>Array.isArray(r) &&
+            typeof r[0] === 'string' && typeof r[1] === 'string') ||
+            !windows || !Object.values(windows).every(Array.isArray)) return;
+        // 服务刚重启时可能暂时只有种子数据。保留页面已有的较新日程。
+        if (old?.length && old.at(-1)[0] > rows.at(-1)[0]) continue;
+        changes.push({key, id, region, shared, rows, windows});
+      }
+      for (const {key,id,region,shared,rows,windows} of changes){
+        if (shared) UP_TIMELINES[id] = rows;
+        else (UP_TIMELINES[id] ||= {})[region] = rows;
+        UP_WINDOWS[key] = windows;
+      }
+      pickupVersion = version;
+      pickupDirty = true;
+      refreshCalendar();
+    } catch(e){ /* 保留内嵌日程，下次榜单轮询重试 */ }
+    finally { pickupPending = false; }
+  }
   const UP_ALIAS = {'1569029742':'1467190251','6475038985':'1523037824','6503421200':'1606359076','6478398975':'6450693428'};
   // 每个日期一个卡池，名称后可依次列出同池角色图标。
   function upEntry(row){
@@ -748,6 +781,7 @@
   function upAsset(name){
     const n = encodeURIComponent(name || '');
     if (!n) return '';
+    if (STATIC_SITE && API_BASE && n.startsWith('auto_')) return API_BASE + '/up/' + n;
     return (PERSONAL_BASE ? PERSONAL_BASE + '/up/' : 'up/') + n;
   }
   function upImgError(el){
@@ -1297,7 +1331,7 @@
   }
   function defaultHourlyRange(){
     const end = todayDateStr();
-    return {start: addDaysStr(end, -2), end: end};
+    return {start: addDaysStr(end, -2), end, rolling:true};
   }
   function hourlyRangeKey(r){
     return (r && r.start && r.end) ? (r.start + '~' + r.end) : '';
@@ -1835,6 +1869,16 @@
     else if (gp) picked = {pts: gp, label: '游戏榜'};
     return picked ? applyLiveToPicked(picked, data, country, dt) : null;
   }
+  function emptyTrendText(data, dt, fallback){
+    if (data.empty_reason) return data.empty_reason;
+    const other = data.series?.some(s=>{
+      const pts = seriesPoints(s);
+      if (!pts) return false;
+      return dt.range !== 'custom' || !!filterSeriesByRange(pts, dt.custom.start, dt.custom.end);
+    });
+    return other && findGame(dt.id)?.kind !== 'app' ?
+      '该时段仅有细分类排名，暂无总榜或游戏榜数据' : fallback;
+  }
   function computeLabelIdx(vals, updIdxs, onlyBest){
     const n = vals.length;
     const out = new Set();
@@ -1998,7 +2042,7 @@
       });
     }
     if (!entries.length){
-      box.innerHTML = '<div class="chempty">'+esc(d.empty_reason || '所选时段暂无小时排名数据')+'</div>';
+      box.innerHTML = '<div class="chempty">'+esc(emptyTrendText(d, dt, '所选时段暂无小时排名数据'))+'</div>';
       if (legendEl) legendEl.innerHTML = '';
       return;
     }
@@ -2464,7 +2508,8 @@
     const pts = picked ? picked.pts : null;
     const legendEl = document.getElementById('clegend');
     if (!pts){
-      box.innerHTML = '<div class="chempty">'+(dt.range === 'custom' ? '所选日期暂无排名数据' : '暂无排名趋势数据')+'</div>';
+      const fallback = dt.range === 'custom' ? '所选日期暂无排名数据' : '暂无排名趋势数据';
+      box.innerHTML = '<div class="chempty">'+esc(emptyTrendText(d, dt, fallback))+'</div>';
       if (legendEl) legendEl.innerHTML = '';
       return;
     }
@@ -2850,13 +2895,17 @@
   function syncText(){
     const j = state.data;
     if (!j) return state.loading ? '正在加载榜单…' : '';
-    const stamp = j.region_ts?.[state.detail?.country || curCountry()] || j.fetched_ts;
+    const region = state.detail?.country || curCountry();
+    const snapshot = j.region_ts?.[region] || j.fetched_ts;
+    const checked = j.checkedRegions?.[region];
+    const verified = Number.isFinite(checked) && checked > snapshot && !state.error && !j.stale && !j.offline;
+    const stamp = verified ? checked : snapshot;
     const ts = stamp === j.fetched_ts && j.fetched_at ? j.fetched_at :
       new Date((stamp + 28800) * 1000).toISOString().slice(0,19).replace('T',' ');
     const old = state.error || j.stale || Date.now() - stamp * 1000 > 3600000;
     const missing = j.need_rank - j.ok_rank;
     const label = j.offline ? '离线快照' : state.loading || j.refreshing ? '更新中' :
-      missing > 0 ? missing + ' 条排名未更新' : old ? '上次快照' : '榜单更新于';
+      missing > 0 ? missing + ' 条排名未更新' : verified ? '上次核对' : old ? '上次快照' : '榜单更新于';
     const game = state.detail && state.detail.country !== 'all' ? findGame(state.detail.id) : null;
     const status = game?.rank_status === 'cached' ? ' · 沿用上次排名' :
       (game?.rank_status === 'unavailable' ? ' · 本次未取得排名' : '');
@@ -2919,7 +2968,12 @@
       params.set('base', prev.rankBase);
       params.set('v', prev.rankVersion);
     }
-    const packet = await fetchJson(API_BASE + '/api/data?' + params, timeout, reuse ? prev : null);
+    let checkedRegions;
+    const packet = await fetchJson(API_BASE + '/api/data?' + params, timeout, reuse ? prev : null, headers=>{
+      syncPickups(headers.get('X-Pickup-Version'));
+      try { checkedRegions = JSON.parse(headers.get('X-Rank-Checked') || '{}'); } catch {}
+    });
+    packet.checkedRegions = checkedRegions;
     if (params.has('open')) opening = false;
     if (packet === prev) return prev;
     try {
@@ -2983,10 +3037,10 @@
         applyData(j);
         saveDataCache(j);
       } else {
-        Object.assign(prev, {refreshing:j.refreshing, stale:j.stale, error:j.error});
+        Object.assign(prev, {refreshing:j.refreshing, stale:j.stale, error:j.error, checkedRegions:j.checkedRegions});
       }
       state.error = j.error || null;
-      if (changed || state.detail?.error){
+      if (changed || state.detail?.error || state.detail?.cmps.some(item=>item.error)){
         if (!state.detail){
           render();
         } else if (state.detail.loading || (!state.detail.pickerOpen && !state.detail.dateOpen && !state.detail.dayOpen)){
@@ -3024,7 +3078,7 @@
   function trendKey(id, range, country, date){
     return trendPrefix(id, country) + '|' + range + ((range === 'hourly' && date) ? '|' + date : '');
   }
-  async function fetchJson(url, timeout=15000, unchanged=null){
+  async function fetchJson(url, timeout=15000, unchanged=null, readHeaders=null){
     const ctl = new AbortController();
     const timer = setTimeout(()=>ctl.abort(), timeout);
     try {
@@ -3033,6 +3087,7 @@
         location.reload();
         throw new Error('请重新登录站主中心');
       }
+      if (res.ok && readHeaders) readHeaders(res.headers);
       if (res.status === 204 && unchanged) return unchanged;
       const data = await res.json().catch(()=>null);
       if (!res.ok || data?.ok !== true) throw new Error(data?.error || '无法加载数据（HTTP ' + res.status + '）');
@@ -3370,7 +3425,7 @@
     if (!valid(period?.start) || !valid(period?.end) || period.start>period.end || period.end>todayDateStr()) return;
     if (range === 'custom' && period.start < customBounds().min) return;
     dt.range = range;
-    dt[range] = period;
+    dt[range] = range === 'hourly' && period.rolling ? defaultHourlyRange() : period;
   }
   function route(initial=false){
     const h = location.hash || '';
@@ -3476,8 +3531,7 @@
           return;
         }
         if (dt.loading) return;
-        const def = defaultHourlyRange();
-        setDetailHourly(def.start, def.end);
+        setDetailRange('hourly', defaultHourlyRange());
         return;
       }
       if (dt.loading) return;
@@ -3578,11 +3632,28 @@
   });
 
   /* ===== 启动：本地快照先秒开，再静默请求一次最新数据 ===== */
+  let calendarDay = todayDateStr(), calendarTime = Date.now()/1000;
+  function refreshCalendar(){
+    const dt = state.detail;
+    if (document.hidden || dt?.pickerOpen || dt?.dayOpen || dt?.dateOpen) return;
+    const now = Date.now()/1000, day = todayDateStr();
+    const expired = Object.values(UP_WINDOWS).some(days=>Object.values(days).some(ends=>
+      ends.some(end=>end > calendarTime && end <= now)));
+    calendarTime = now;
+    if (!pickupDirty && !expired && day === calendarDay) return;
+    calendarDay = day;
+    pickupDirty = false;
+    if (!state.data) return;
+    applyData(state.data);
+    if (dt?.hourly?.rolling && dt.hourly.end !== day) setDetailRange('hourly', defaultHourlyRange());
+    else render();
+  }
   document.getElementById('themeToggle').setAttribute('aria-pressed', String(isDark()));
   restoreDataCache();
   route(true);
   loadData(false);
   function refreshVisibleView(){
+    refreshCalendar();
     const dt = state.detail;
     if (!state.error && Date.now() - lastCheck < 10000) return;
     if (document.hidden || state.data?.offline || dt?.loading || dt?.pickerOpen || dt?.dayOpen || dt?.dateOpen) return;
