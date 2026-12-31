@@ -538,9 +538,54 @@ if not STATIC_DATA_BASE.endswith('/'):
     STATIC_DATA_BASE += '/'
 
 
-@lru_cache(maxsize=2)
+_ASSET_VERSIONS = {}
+_ASSET_VERSIONS_LOCK = threading.Lock()
+
+
+def image_asset_versions():
+    """up 文件与内嵌头像的内容哈希：既是图片地址的版本号，也决定页面缓存是否更新。"""
+    versions = {}
+    try:
+        entries = list(os.scandir(os.path.join(BASE, 'up')))
+    except OSError:
+        entries = []
+    seen = set()
+    with _ASSET_VERSIONS_LOCK:
+        for entry in entries:
+            name = entry.name
+            if not name.endswith('.png'):
+                continue
+            try:
+                st = entry.stat()
+            except OSError:
+                continue
+            seen.add(name)
+            old = _ASSET_VERSIONS.get(name)
+            if old and old[0] == st.st_mtime_ns and old[1] == st.st_size:
+                versions[name] = old[2]
+                continue
+            try:
+                with open(entry.path, 'rb') as f:
+                    digest = _digest(f.read())
+            except OSError:
+                continue
+            _ASSET_VERSIONS[name] = (st.st_mtime_ns, st.st_size, digest)
+            versions[name] = digest
+        for name in list(_ASSET_VERSIONS):
+            if name not in seen:
+                del _ASSET_VERSIONS[name]
+    for name, encoded in (pickups.CURRENT.get('images') or {}).items():
+        versions[name] = _digest(base64.b64decode(encoded))
+    return versions
+
+
+@lru_cache(maxsize=4)
+def _public_index_html(personal, assets):
+    return render_index(personal=personal, versions=dict(assets)).encode('utf-8')
+
+
 def public_index_html(*, personal=False):
-    return render_index(personal=personal).encode('utf-8')
+    return _public_index_html(personal, tuple(sorted(image_asset_versions().items())))
 
 
 @lru_cache(maxsize=1)
@@ -552,7 +597,7 @@ def pickup_packet():
 def publish_pickups():
     UPDATES.reload_pickups()
     pickup_packet.cache_clear()
-    public_index_html.cache_clear()
+    _public_index_html.cache_clear()
 
 
 # ---------------- 云端实时快照（由 GitHub Actions / 本地刷新进程上传） ----------------
@@ -2666,20 +2711,25 @@ class Handler(BaseHTTPRequestHandler):
             if not re.match(r'^[0-9A-Za-z_\-]+\.png$', name):
                 self._send(404, json.dumps({'ok': False, 'error': 'not found'}))
                 return
-            cache = 'private, no-cache' if self.path.startswith('/admin/') else 'public, no-cache'
             encoded = pickups.CURRENT['images'].get(name)
             if encoded:
-                self._send_image(base64.b64decode(encoded), cache)
-                return
-            fp = os.path.join(BASE, 'up', name)
-            if not os.path.isfile(fp):
-                if OFFLINE:
-                    self._send(404, b'')
+                buf = base64.b64decode(encoded)
+            else:
+                fp = os.path.join(BASE, 'up', name)
+                if not os.path.isfile(fp):
+                    if OFFLINE:
+                        self._send(404, b'')
+                        return
+                    self._send(302, b'', 'text/plain; charset=utf-8', {'Location': STATIC_DATA_BASE + 'up/' + name})
                     return
-                self._send(302, b'', 'text/plain; charset=utf-8', {'Location': STATIC_DATA_BASE + 'up/' + name})
-                return
-            with open(fp, 'rb') as f:
-                buf = f.read()
+                with open(fp, 'rb') as f:
+                    buf = f.read()
+            private = self.path.startswith('/admin/')
+            # 地址里的版本号与当前内容一致时内容不可变，浏览器可长期缓存；否则每次回源确认，未变返回 304。
+            if q.get('v') == [_digest(buf)]:
+                cache = ('private' if private else 'public') + ', max-age=31536000, immutable'
+            else:
+                cache = ('private' if private else 'public') + ', no-cache'
             self._send_image(buf, cache)
             return
         if path == '/favicon.ico':

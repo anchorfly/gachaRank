@@ -164,6 +164,16 @@ class TestOwner(unittest.TestCase):
                 self.assertEqual((status, got), (200, body), path)
                 self.assertEqual(res['Cache-Control'], cache, path)
                 tag = res['ETag']
+                # 地址带当前内容哈希时按不可变资源长期缓存。
+                version = hashlib.sha256(body).hexdigest()[:24]
+                scope = 'private' if path.startswith('/admin/') else 'public'
+                status, res, got = get(path + '?v=' + version, headers)
+                self.assertEqual((status, got), (200, body), path)
+                self.assertEqual(res['Cache-Control'], scope + ', max-age=31536000, immutable', path)
+                # 版本号过期时退回每次回源确认。
+                status, res, got = get(path + '?v=stale', headers)
+                self.assertEqual((status, got), (200, body), path)
+                self.assertEqual(res['Cache-Control'], scope + ', no-cache', path)
                 # 内容未变时回源只拿 304，不重传图片正文。
                 status, res, got = get(path, dict(headers, **{'If-None-Match': tag}))
                 self.assertEqual((status, got, res['ETag']), (304, b'', tag), path)
@@ -194,19 +204,39 @@ class TestOwner(unittest.TestCase):
                     return res.status, res.headers, res.read()
                 finally:
                     conn.close()
+            old_ver = hashlib.sha256(b'old-image').hexdigest()[:24]
+            new_ver = hashlib.sha256(b'new-image-bytes').hexdigest()[:24]
+            fp.write_bytes(b'old-image')
+            html_before = serve.public_index_html(personal=True)
             for prefix, headers in [('/admin/test', cookie), ('', {})]:
+                scope = 'private' if prefix else 'public'
                 fp.write_bytes(b'old-image')
+                status, res, body = get(prefix + '/up/replace_me.png?v=' + old_ver, headers)
+                self.assertEqual((status, body), (200, b'old-image'))
+                self.assertEqual(res['Cache-Control'], scope + ', max-age=31536000, immutable')
                 status, res, body = get(prefix + '/up/replace_me.png', headers)
                 old_tag = res['ETag']
                 self.assertEqual((status, body), (200, b'old-image'))
                 fp.write_bytes(b'new-image-bytes')
-                # 同名文件被替换后，旧 ETag 不再命中 304，直接拿到最新内容和新验证器。
+                # 同名文件被替换后，旧版本号和旧 ETag 都不再命中，直接拿到最新内容和新验证器。
+                status, res, body = get(prefix + '/up/replace_me.png?v=' + old_ver, headers)
+                self.assertEqual((status, body), (200, b'new-image-bytes'))
+                self.assertEqual(res['Cache-Control'], scope + ', no-cache')
+                status, res, body = get(prefix + '/up/replace_me.png?v=' + new_ver, headers)
+                self.assertEqual((status, body), (200, b'new-image-bytes'))
+                self.assertEqual(res['Cache-Control'], scope + ', max-age=31536000, immutable')
                 status, res, body = get(prefix + '/up/replace_me.png', dict(headers, **{'If-None-Match': old_tag}))
                 self.assertEqual((status, body), (200, b'new-image-bytes'))
                 new_tag = res['ETag']
                 self.assertNotEqual(new_tag, old_tag)
                 status, res, body = get(prefix + '/up/replace_me.png', dict(headers, **{'If-None-Match': new_tag}))
                 self.assertEqual((status, body), (304, b''))
+            # 页面内嵌的版本表随文件内容变化，用户刷新页面就会拿到新版本号的图片地址。
+            html_after = serve.public_index_html(personal=True)
+            self.assertIn(old_ver.encode(), html_before)
+            self.assertNotIn(new_ver.encode(), html_before)
+            self.assertIn(new_ver.encode(), html_after)
+            self.assertNotEqual(html_before, html_after)
 
     def test_login_and_logout(self):
         password = secrets.token_hex()
