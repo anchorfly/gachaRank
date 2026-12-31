@@ -776,26 +776,19 @@
     if (!active.length && windows[latest.date].includes(null)) return {...latest,unconfirmed:true};
     return active.length ? {name:active.map(a=>a.name).join(' / '),icons:active.map(a=>a.icon),dates:new Set(active.map(a=>a.day))} : null;
   }
-  const UP_ASSET_VERSIONS = {};
   const UP_PAGES_BASE = 'https://anchorfly.github.io/gachaRank/up/';
   const UP_CDN_BASE = 'https://cdn.jsdelivr.net/gh/anchorfly/gachaRank@main/up/';
-  function upVer(name){
-    const v = UP_ASSET_VERSIONS[name];
-    return v ? '?v=' + v : '';
-  }
   function upAsset(name){
     const n = encodeURIComponent(name || '');
     if (!n) return '';
-    const q = upVer(name);
-    if (STATIC_SITE && API_BASE && n.startsWith('auto_')) return API_BASE + '/up/' + n + q;
-    return (PERSONAL_BASE ? PERSONAL_BASE + '/up/' : 'up/') + n + q;
+    if (STATIC_SITE && API_BASE && n.startsWith('auto_')) return API_BASE + '/up/' + n;
+    return (PERSONAL_BASE ? PERSONAL_BASE + '/up/' : 'up/') + n;
   }
   function upImgError(el){
     if (!el) return;
     const ic = el.dataset.ic || '';
     const step = parseInt(el.dataset.fb || '0', 10);
-    const v = upVer(ic);
-    const urls = state.data?.offline ? [] : [UP_PAGES_BASE + encodeURIComponent(ic) + v, UP_CDN_BASE + encodeURIComponent(ic) + v];
+    const urls = state.data?.offline ? [] : [UP_PAGES_BASE + encodeURIComponent(ic), UP_CDN_BASE + encodeURIComponent(ic)];
     if (step < urls.length && urls[step] !== el.src){
       el.dataset.fb = String(step + 1);
       el.src = urls[step];
@@ -807,8 +800,7 @@
     if (!el) return;
     const ic = el.getAttribute('data-ic') || '';
     const step = parseInt(el.getAttribute('data-fb') || '0', 10);
-    const v = upVer(ic);
-    const urls = state.data?.offline ? [] : [UP_PAGES_BASE + encodeURIComponent(ic) + v, UP_CDN_BASE + encodeURIComponent(ic) + v];
+    const urls = state.data?.offline ? [] : [UP_PAGES_BASE + encodeURIComponent(ic), UP_CDN_BASE + encodeURIComponent(ic)];
     if (step < urls.length && urls[step] !== el.getAttribute('href')){
       el.setAttribute('data-fb', String(step + 1));
       el.setAttribute('href', urls[step]);
