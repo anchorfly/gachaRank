@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import os
+from functools import lru_cache
 from pathlib import Path
 import tempfile
 
@@ -96,6 +97,15 @@ def pickup_view(pickup_state=None):
     return dict(ok=True, version=version, timelines=timeline, windows=windows)
 
 
+@lru_cache(maxsize=1)
+def bundled_portrait_versions(directory):
+    """随部署固定的文件只扫描一次。动态头像的文件名已包含内容摘要。"""
+    versions = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()[:16]
+                for p in sorted(directory.glob('*.png'))
+                if re.fullmatch(r'[0-9A-Za-z_-]+\.png', p.name)}
+    return json_bytes(versions).decode('ascii')
+
+
 def render_index(static=False, hourly_files=(), *, personal=False, pickup_state=None):
     """运行时页面和静态页面使用同一个模板和 UP 时间线。"""
     html = (BASE / 'index.html').read_text(encoding='utf-8')
@@ -108,6 +118,7 @@ def render_index(static=False, hourly_files=(), *, personal=False, pickup_state=
             name for name in hourly_files if TREND_NAME.fullmatch(name) and name.endswith('_hourly.json')
             and name.split('_', 1)[0] not in RETIRED_IDS)),
         'const UP_TIMELINES = {};': 'const UP_TIMELINES = %s;' % encoded,
+        'const UP_VERSIONS = {};': 'const UP_VERSIONS = %s;' % bundled_portrait_versions(BASE / 'up'),
         'const UP_WINDOWS = {};': 'const UP_WINDOWS = %s;' % json.dumps(view['windows'],separators=(',',':')),
         "let pickupVersion = '';": "let pickupVersion = '%s';" % view['version'],
     }

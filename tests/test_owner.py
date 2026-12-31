@@ -79,6 +79,48 @@ class TestOwner(unittest.TestCase):
                 self.assertEqual(next_stats.report()['today'][:2],[2,30])
                 self.assertEqual(next_stats.report()['regions'], {'jp':1,'us':1})
 
+    def test_portrait_cache(self):
+        auth = owner.Auth(base64.b64encode(os.urandom(84)))
+        data = str(int(time.time()) + 3600) + '.' + secrets.token_hex(16)
+        cookie = {'Cookie': owner.COOKIE + '=' + data + '.' + auth.sign(data)}
+        name = '1467190251.png'
+        raw = (Path(serve.BASE) / 'up' / name).read_bytes()
+        version = hashlib.sha256(raw).hexdigest()[:16]
+        auto = serve.pickups.icon_name(raw)
+        with patch.multiple(serve, OWNER=auth, STATS=self.stats, OFFLINE=True), ExitStack() as stack:
+            stack.enter_context(patch.dict(serve.pickups.CURRENT['images'], {auto:base64.b64encode(raw).decode()}))
+            srv = stack.enter_context(serve.ThreadingHTTPServer(('127.0.0.1', 0), serve.Handler))
+            threading.Thread(target=srv.serve_forever, kwargs={'poll_interval':0.02}, daemon=True).start()
+            stack.callback(srv.shutdown)
+            conn = http.client.HTTPConnection('127.0.0.1', srv.server_port, timeout=6)
+            stack.callback(conn.close)
+
+            def get(path, status=200, headers=cookie):
+                conn.request('GET', path, headers=headers)
+                res = conn.getresponse()
+                body = res.read()
+                self.assertEqual(res.status, status, path)
+                return res.headers, body
+
+            for base, scope in [('/admin/test', 'private'), ('', 'public')]:
+                headers, html = get(base or '/')
+                self.assertIn(json.dumps(name) + ':' + json.dumps(version), html.decode())
+                if base:
+                    self.assertIn('no-store', headers['Cache-Control'])
+                for icon in [name + '?v=' + version, auto]:
+                    path = base + '/up/' + icon
+                    if base:
+                        get(path, 401, {})
+                    headers, image = get(path)
+                    self.assertEqual(image, raw)
+                    self.assertEqual(headers['Cache-Control'], scope + ', max-age=31536000, immutable')
+                    check, body = get(path, 304, {**cookie, 'If-None-Match':headers['ETag']})
+                    self.assertEqual(body, b'')
+                    self.assertEqual(check['Cache-Control'], headers['Cache-Control'])
+                path = base + '/up/' + name
+                self.assertEqual(get(path)[0]['Cache-Control'], scope + ', max-age=86400')
+                self.assertEqual(get(path+'?v=old')[0]['Cache-Control'], scope + ', no-cache')
+
     def test_personal_ranking_is_private_and_not_counted(self):
         auth = owner.Auth(base64.b64encode(os.urandom(84)))
         data = str(int(time.time()) + 3600) + '.' + secrets.token_hex(16)

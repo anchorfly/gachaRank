@@ -776,10 +776,15 @@
     if (!active.length && windows[latest.date].includes(null)) return {...latest,unconfirmed:true};
     return active.length ? {name:active.map(a=>a.name).join(' / '),icons:active.map(a=>a.icon),dates:new Set(active.map(a=>a.day))} : null;
   }
+  const UP_VERSIONS = {};
   const UP_PAGES_BASE = 'https://anchorfly.github.io/gachaRank/up/';
   const UP_CDN_BASE = 'https://cdn.jsdelivr.net/gh/anchorfly/gachaRank@main/up/';
+  function upFilename(name){
+    const version = UP_VERSIONS[name];
+    return encodeURIComponent(name || '') + (version ? '?v=' + version : '');
+  }
   function upAsset(name){
-    const n = encodeURIComponent(name || '');
+    const n = upFilename(name);
     if (!n) return '';
     if (STATIC_SITE && API_BASE && n.startsWith('auto_')) return API_BASE + '/up/' + n;
     return (PERSONAL_BASE ? PERSONAL_BASE + '/up/' : 'up/') + n;
@@ -788,7 +793,7 @@
     if (!el) return;
     const ic = el.dataset.ic || '';
     const step = parseInt(el.dataset.fb || '0', 10);
-    const urls = state.data?.offline ? [] : [UP_PAGES_BASE + encodeURIComponent(ic), UP_CDN_BASE + encodeURIComponent(ic)];
+    const urls = state.data?.offline ? [] : [UP_PAGES_BASE + upFilename(ic), UP_CDN_BASE + upFilename(ic)];
     if (step < urls.length && urls[step] !== el.src){
       el.dataset.fb = String(step + 1);
       el.src = urls[step];
@@ -800,7 +805,7 @@
     if (!el) return;
     const ic = el.getAttribute('data-ic') || '';
     const step = parseInt(el.getAttribute('data-fb') || '0', 10);
-    const urls = state.data?.offline ? [] : [UP_PAGES_BASE + encodeURIComponent(ic), UP_CDN_BASE + encodeURIComponent(ic)];
+    const urls = state.data?.offline ? [] : [UP_PAGES_BASE + upFilename(ic), UP_CDN_BASE + upFilename(ic)];
     if (step < urls.length && urls[step] !== el.getAttribute('href')){
       el.setAttribute('data-fb', String(step + 1));
       el.setAttribute('href', urls[step]);

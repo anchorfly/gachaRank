@@ -2437,10 +2437,27 @@ class Handler(BaseHTTPRequestHandler):
     def _send_cacheable(self, body, ctype='application/json; charset=utf-8'):
         # 要求每次复核，浏览器可复用未改变的页面和曲线。压缩与原文共享弱验证器。
         tag = _validator(body) if len(body) <= 512 * 1024 else 'W/"%s"' % _digest(body)
-        extra = {'ETag': tag, 'Cache-Control': 'private, no-cache'}
+        self._send_validated(body, ctype, tag, 'private, no-cache')
+
+    def _send_portrait(self, name, body, query):
+        digest = _digest(body)
+        scope = 'private' if self.path.startswith('/admin/') else 'public'
+        # 只长期缓存与实际内容匹配的地址，避免发布切换期间把旧图缓存到新地址。
+        if query.get('v') == [digest[:16]] or name == 'auto_' + digest + '.png':
+            cache = scope + ', max-age=31536000, immutable'
+        elif 'v' in query:
+            cache = scope + ', no-cache'
+        else:
+            cache = scope + ', max-age=86400'
+        self._send_validated(body, 'image/png', 'W/"%s"' % digest, cache)
+
+    def _send_validated(self, body, ctype, tag, cache):
+        extra = {'ETag': tag, 'Cache-Control': cache}
         tags = self.headers.get('If-None-Match', '').split(',')
         if any(t.strip() in ('*', tag, tag[2:]) for t in tags):
-            self._send(304, b'', ctype, dict(extra, Vary='Accept-Encoding'))
+            if ctype.startswith(('application/json', 'text/')) and len(body) >= 1024:
+                extra['Vary'] = 'Accept-Encoding'
+            self._send(304, b'', ctype, extra)
         else:
             self._send(200, body, ctype, extra)
 
@@ -2658,7 +2675,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             encoded = pickups.CURRENT['images'].get(name)
             if encoded:
-                self._send(200, base64.b64decode(encoded), 'image/png', {'Cache-Control':'public, max-age=86400'})
+                self._send_portrait(name, base64.b64decode(encoded), q)
                 return
             fp = os.path.join(BASE, 'up', name)
             if not os.path.isfile(fp):
@@ -2669,8 +2686,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             with open(fp, 'rb') as f:
                 buf = f.read()
-            cache = 'private, no-cache' if self.path.startswith('/admin/') else 'public, max-age=86400'
-            self._send(200, buf, 'image/png', {'Cache-Control': cache})
+            self._send_portrait(name, buf, q)
             return
         if path == '/favicon.ico':
             self._send(204, b'')
