@@ -725,7 +725,15 @@
       }
       for (const {key,id,region,shared,rows,windows} of changes){
         if (shared) UP_TIMELINES[id] = rows;
-        else (UP_TIMELINES[id] ||= {})[region] = rows;
+        else {
+          const groups = (UP_TIMELINES[id] ||= {});
+          // 新游可能只接通一个区服，保留显式空日程以免跨服套用。
+          for (const scope of ['cn','default']){
+            const source = view.timelines[id][scope];
+            if (Array.isArray(source) && !source.length) groups[scope] ||= [];
+          }
+          groups[region] = rows;
+        }
         UP_WINDOWS[key] = windows;
       }
       pickupVersion = version;

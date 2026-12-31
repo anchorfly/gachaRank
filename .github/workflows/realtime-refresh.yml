@@ -12,6 +12,8 @@ on:
       - 'refresh_once.py'
       - 'static_build.py'
       - 'games.json'
+      - 'auto_games.json'
+      - 'launch_catalog.py'
       - 'country_appids.json'
       - 'retired_games.json'
       - 'daily_jobs.py'
@@ -21,6 +23,10 @@ on:
     - cron: '0 * * * *'
   workflow_dispatch:
     inputs:
+      catalog_changed:
+        description: Restart with the newly confirmed game catalog
+        type: boolean
+        default: false
       max_minutes:
         description: Optional loop minutes for testing
         required: false
@@ -53,7 +59,7 @@ env:
 concurrency:
   group: gacharank-realtime-refresh
   # 只有监测配置或循环代码发布时才替换运行中的旧任务。定时和自动接续仍排队。
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  cancel-in-progress: ${{ github.event_name == 'push' || inputs.catalog_changed == true }}
 
 jobs:
   refresh:

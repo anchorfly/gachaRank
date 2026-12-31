@@ -13,9 +13,11 @@ from urllib.parse import urlsplit
 from PIL import Image
 import pickup_sources as src
 import cloud_banners
+import launch_catalog
 
 ROOT = Path(__file__).resolve().parent
 SEED = json.loads((ROOT/'pickup_seed.json').read_bytes())
+SEED.update({key: {'days': {}, 'checked': 0} for key in launch_catalog.CALENDARS})
 CURRENT = {'feeds': SEED, 'images': {}}
 INTERVAL = 3*3600
 PAGES = 'https://anchorfly.github.io/gachaRank/pickups.json'
@@ -74,7 +76,7 @@ def refresh(state, now, read, *, force=False):
         try:
             images = {}
             days = copy.deepcopy(old['days'])
-            cutoff = max(SEED[key]['days'])
+            cutoff = max(SEED[key]['days'], default='')
             latest = ''
             known = {item[0]:day for day,group in days.items() for item in group} if key==src.WUWA else {}
             schedule = read(key)
@@ -94,7 +96,7 @@ def refresh(state, now, read, *, force=False):
                     if end is not None:
                         hit[2] = end
                     # 上游可能在相同日期、角色名和网址下更正头像。只复查在用的自动图。
-                    active = day == max(old['days']) if hit[2] is None else hit[2] > stamp
+                    active = day == max(old['days'], default='') if hit[2] is None else hit[2] > stamp
                     if active and hit[1] in state['images']:
                         try:
                             hit[1] = portrait(url, images)
@@ -104,7 +106,7 @@ def refresh(state, now, read, *, force=False):
                     if len(group)>=10 or len(images)>=64:
                         raise ValueError('unexpected number of portraits')
                     group.append([name,portrait(url,images),end])
-            if latest < max(old['days']):
+            if not days or latest < max(old['days'], default=''):
                 raise ValueError('empty or outdated schedule')
             feeds = {**result['feeds'], key: {'checked':stamp,'days':days}}
             merged = referenced_images(feeds, {**result['images'], **images})
@@ -142,7 +144,7 @@ def restore(state, url):
             newer = feed['checked'] > previous['checked']
             days, images = {}, {}
             for day, group in feed['days'].items():
-                if day <= max(SEED[key]['days']) or (not newer and day in previous['days']):
+                if day <= max(SEED[key]['days'], default='') or (not newer and day in previous['days']):
                     continue
                 if not 1 <= len(group) <= 10:
                     raise ValueError('empty or oversized day')
@@ -173,6 +175,14 @@ def timeline(base, state):
     windows = {}
     for key, feed in state['feeds'].items():
         gid,region = key.split('/')
+        if key in launch_catalog.CALENDARS:
+            # Explicit empty scopes keep CN-only banners out of overseas storefronts.
+            if region == 'all':
+                timelines.setdefault(gid, [])
+            else:
+                timelines.setdefault(gid, {'cn': [], 'default': []}).setdefault(region, [])
+            if not feed['days']:
+                continue
         if gid not in timelines:
             continue
         base_rows = timelines[gid] if region=='all' else timelines[gid][region]

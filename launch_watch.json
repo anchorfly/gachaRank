@@ -1,0 +1,15 @@
+[
+  {
+    "name": "无限大",
+    "aliases": ["ANANTA", "無限大", "무한대"],
+    "not_before": "2027-01-15T10:00:00+08:00",
+    "regions": {
+      "cn": ["6761252217", "com.netease.ananta"],
+      "jp": ["6776533126", "com.netease.anantana"],
+      "kr": ["6776533126", "com.netease.anantana"],
+      "tw": ["6780335064", "com.heartcore.ananta.tw"],
+      "us": ["6776533126", "com.netease.anantana"]
+    },
+    "calendars": {}
+  }
+]

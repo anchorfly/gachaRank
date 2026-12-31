@@ -38,7 +38,6 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 UPDATES_FILE = os.path.join(BASE, 'updates_cache.json')
 MAP_FILE = os.path.join(BASE, 'taptap_map.json')
 VERSIONS_FILE = os.path.join(BASE, 'versions_cache.json')
-GAMES_FILE = os.path.join(BASE, 'games.json')
 UP_TIMELINE_FILE = os.path.join(BASE, 'up_timeline.json')
 
 TTL = 12 * 3600
@@ -85,8 +84,8 @@ def _read_up_timelines():
 def _timeline_array(raw, country='cn'):
     if isinstance(raw, dict):
         arr = raw.get(country) if country else None
-        if not arr:
-            arr = raw.get('default') or raw.get('cn') or []
+        if arr is None:
+            arr = raw.get('default', raw.get('cn', []))
         return arr if isinstance(arr, list) else []
     return raw if isinstance(raw, list) else []
 
@@ -147,11 +146,8 @@ def _load_cache():
 
 
 def _read_games():
-    try:
-        with open(GAMES_FILE, encoding='utf-8') as f:
-            return json.load(f)
-    except Exception:
-        return []
+    from launch_catalog import GAMES
+    return GAMES
 
 
 def updates_due(games):
@@ -639,6 +635,7 @@ def _build_one(g, today, taptap_map, versions_cache):
 
 
 def build_updates_cache(games=None):
+    from launch_catalog import CALENDARS
     games = games or _read_games()
     today = now_bj().date()
     try:
@@ -663,7 +660,8 @@ def build_updates_cache(games=None):
             aid = game['id']
             if ALIAS_APPID.get(aid) in ids:
                 continue
-            if _up_change_dates(aid):
+            # 新接入的分服日程可能不全，未接入的区服继续使用版本日期。
+            if _up_change_dates(aid) and not any(k.startswith(aid + '/') for k in CALENDARS):
                 out[aid] = _filter_by_up_timeline(aid, {})
             else:
                 futures[ex.submit(_build_one, game, today, taptap_map, versions_cache)] = aid

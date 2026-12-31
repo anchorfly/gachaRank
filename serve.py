@@ -30,6 +30,7 @@ import requests
 from requests.adapters import HTTPAdapter
 import base64
 import pickups
+import launch_catalog
 import updates_source as UPDATES
 import owner_stats
 import crawl_health as health
@@ -47,18 +48,13 @@ def now_bj():
 
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-with open(os.path.join(BASE, 'games.json'), encoding='utf-8') as _f:
-    GAMES = json.load(_f)
+GAMES = launch_catalog.GAMES
 PRIMARY_COUNTRY = {str(g['id']): (g.get('primary') or 'cn') for g in GAMES}
 OWNER = owner_stats.Auth(os.environ.pop('OWNER_AUTH', ''))
 STATS = owner_stats.Traffic(GAMES)
 STATS_KEY = os.environ.pop('STATS_DEPLOY_KEY', '')
 COUNTRIES = ('cn', 'jp', 'kr', 'tw', 'us')
-try:
-    with open(os.path.join(BASE, 'country_appids.json'), encoding='utf-8') as _f:
-        COUNTRY_APPIDS = json.load(_f)
-except Exception:
-    COUNTRY_APPIDS = {}
+COUNTRY_APPIDS = launch_catalog.STORES
 
 
 def appid_for(game_id, country):
@@ -2626,7 +2622,7 @@ class Handler(BaseHTTPRequestHandler):
                 names = set(LIVE_FILES)
             data = json.loads(raw) if raw else {}
             expected = expected_trends(data)
-            meta['pickups'] = {k:{'checked':v['checked'],'latest':max(v['days'])}
+            meta['pickups'] = {k:{'checked':v['checked'],'latest':max(v['days'], default=None)}
                                for k,v in pickups.CURRENT['feeds'].items()}
             meta.update(expected_count=1 + len(expected), full_ts=data.get('full_ts'),
                         hourly_gap=bool(data.get('hourly_gap')), rank_sig=data_rank_sig(data),

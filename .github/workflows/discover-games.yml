@@ -1,0 +1,79 @@
+name: Discover anime game releases
+
+on:
+  schedule:
+    - cron: '17 */2 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'launch_watch.json'
+      - 'launch_catalog.py'
+      - 'discover_games.py'
+      - 'verify_launches.py'
+      - '.github/workflows/discover-games.yml'
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: discover-releases
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install -r requirements.txt
+      - name: Check charts, releases and pickup calendars
+        id: discover
+        run: |
+          python discover_games.py --apply
+          if ! git diff --quiet -- auto_games.json; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Verify new regions can supply ranking and trend data
+        if: steps.discover.outputs.changed == 'true'
+        env:
+          QIMAI_COOKIE: ${{ secrets.QIMAI_COOKIE }}
+        run: python verify_launches.py
+      - name: Validate and publish only confirmed catalog additions
+        if: steps.discover.outputs.changed == 'true'
+        id: publish
+        run: |
+          if git diff --quiet -- auto_games.json; then exit 0; fi
+          python -m unittest tests.test_launches tests.test_cloud_banners tests.test_pickups
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- auto_games.json
+          git commit -m "Add verified game releases and character calendars" -- auto_games.json
+          git push origin HEAD:main
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      - name: Refresh the cloud runner and build a full snapshot
+        if: steps.publish.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dispatch() {
+            for attempt in 1 2 3; do
+              if gh workflow run "$@" --ref main; then return 0; fi
+              sleep 10
+            done
+            return 1
+          }
+          rc=0
+          dispatch realtime-refresh.yml -f catalog_changed=true || rc=1
+          dispatch pages.yml || rc=1
+          exit "$rc"

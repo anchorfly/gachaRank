@@ -44,7 +44,7 @@ class BannerTests(unittest.TestCase):
                     for k in (rows if isinstance(rows,dict) else ['all'])}
         merged,windows = pickups.timeline(base,pickups.CURRENT)
         self.assertEqual(expected,set(windows))
-        self.assertEqual(expected-{source.UMA+'/default'},set(source.SOURCES))
+        self.assertEqual((expected-{source.UMA+'/default'}) | set(c.launch_catalog.CALENDARS),set(source.SOURCES))
         self.assertEqual(set(source.SOURCES),set(pickups.SEED))
         for key, dates in windows.items():
             gid,region = key.split('/')

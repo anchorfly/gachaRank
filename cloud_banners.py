@@ -7,6 +7,7 @@ from urllib.parse import unquote
 from functools import lru_cache
 
 from bs4 import BeautifulSoup
+import launch_catalog
 
 CN = timezone(timedelta(hours=8))
 BH = 'https://bannerhistory.app'
@@ -22,6 +23,7 @@ HI = '1143402987'
 GF = '1590274853'
 WIKI = 'https://wiki.biligame.com'
 CALENDARS = {
+    **launch_catalog.CALENDARS,
     END:'endfield', NTE+'/default':'nte', ARK:'arknights', NIK+'/default':'nikke',
     GF+'/cn':'gf2-cn', GF+'/default':'gf2', '1611712418/cn':'re1999-cn',
     '1611712418/default':'re1999', '6754017631/all':'azur', '6758292180/all':'silverpalace',
