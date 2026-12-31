@@ -1,4 +1,5 @@
 """榜单服务和静态构建共用的文件读写与校验。"""
+import base64
 import hashlib
 import json
 import re
@@ -96,10 +97,31 @@ def pickup_view(pickup_state=None):
     return dict(ok=True, version=version, timelines=timeline, windows=windows)
 
 
-def render_index(static=False, hourly_files=(), *, personal=False, pickup_state=None):
+def _asset_digest(body):
+    return hashlib.sha256(body).hexdigest()[:24]
+
+
+def image_versions(pickup_state=None):
+    """up 目录与内嵌头像的内容摘要，作为图片地址的版本参数。"""
+    import pickups
+    state = pickup_state or pickups.CURRENT
+    versions = {}
+    up_dir = BASE / 'up'
+    if up_dir.is_dir():
+        for entry in sorted(up_dir.iterdir()):
+            if entry.is_file() and entry.name.endswith('.png'):
+                versions[entry.name] = _asset_digest(entry.read_bytes())
+    for name, encoded in (state.get('images') or {}).items():
+        versions[name] = _asset_digest(base64.b64decode(encoded))
+    return versions
+
+
+def render_index(static=False, hourly_files=(), *, personal=False, pickup_state=None, versions=None):
     """运行时页面和静态页面使用同一个模板和 UP 时间线。"""
     html = (BASE / 'index.html').read_text(encoding='utf-8')
     view = pickup_view(pickup_state)
+    if versions is None:
+        versions = image_versions(pickup_state)
     encoded = json_bytes(view['timelines']).decode('utf-8').replace('<', r'\u003c')
     placeholders = {
         'const STATIC_SITE = false;': 'const STATIC_SITE = %s;' % ('true' if static else 'false'),
@@ -109,6 +131,7 @@ def render_index(static=False, hourly_files=(), *, personal=False, pickup_state=
             and name.split('_', 1)[0] not in RETIRED_IDS)),
         'const UP_TIMELINES = {};': 'const UP_TIMELINES = %s;' % encoded,
         'const UP_WINDOWS = {};': 'const UP_WINDOWS = %s;' % json.dumps(view['windows'],separators=(',',':')),
+        'const UP_ASSET_VERSIONS = {};': 'const UP_ASSET_VERSIONS = %s;' % json.dumps(versions, separators=(',', ':'), sort_keys=True),
         "let pickupVersion = '';": "let pickupVersion = '%s';" % view['version'],
     }
     if personal:
